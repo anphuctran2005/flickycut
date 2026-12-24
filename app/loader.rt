@@ -102,5 +102,7 @@ fn look(path: String, tag: u64) -> Answer {
     let duration = from_100ns(info.duration);
     if duration < crate::timeline::MIN_LEN { return Answer::Refused { path, tag, why: String::from("video quá ngắn") }; }
     let audio = Media::open(&path, 2).is_ok();
-    Answer::Found { path, tag, duration, w: info.w, h: info.h, audio }
+    // As it is seen: a phone writes a tall video as a wide one with a note to turn it.
+    let (w, h) = if info.turns % 2 == 1 { (info.h, info.w) } else { (info.w, info.h) };
+    Answer::Found { path, tag, duration, w, h, audio }
 }

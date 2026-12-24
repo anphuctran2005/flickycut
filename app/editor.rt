@@ -354,7 +354,19 @@ impl Editor {
             if let Some(m) = self.project.find(c.media) { if m.missing { self.say("Có clip bị thiếu file. Hãy tìm lại file trước khi xuất"); return; } }
         }
         self.player.set_playing(false);
+        self.shape();
         self.dialog = Dialog::Options;
+    }
+    /// Turns the exported picture the way the first clip is.
+    pub fn shape(&mut self) {
+        if let Some(c) = self.project.track.clips.first() {
+            let tall = match self.project.find(c.media) { Some(m) => m.h > m.w, None => false };
+            self.turn(tall);
+        }
+    }
+    fn turn(&mut self, tall: bool) {
+        let (w, h) = (self.size.w, self.size.h);
+        if tall != (h > w) { self.size.w = h; self.size.h = w; }
     }
     fn start_export(&mut self) {
         let path = match platform::save_dialog(platform::MP4, &format!("{}.mp4", self.name())) { Some(p) => p, None => return };
@@ -429,7 +441,7 @@ impl Editor {
         self.timeline(Rect::new(0.0, h - foot, w, foot));
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
-        if self.dialog != Dialog::None { self.dialogs(); }
+        if self.dialog != Dialog::None { self.toast = None; self.dialogs(); }
         if let Some((s, _)) = &self.toast {
             let s = s.clone();
             let tw = self.canvas.width(&s, 14.0) + 32.0 * k;
@@ -796,20 +808,24 @@ impl Editor {
         self.canvas.live = true;
         self.canvas.cursor = 0;
         self.canvas.rect(Rect::new(0.0, 0.0, w, h), 0xA000_0000, 0.0);
-        let r = Rect::new(w / 2.0 - 190.0 * k, h / 2.0 - 120.0 * k, 380.0 * k, 240.0 * k);
+        let r = Rect::new(w / 2.0 - 190.0 * k, h / 2.0 - 142.0 * k, 380.0 * k, 284.0 * k);
         self.canvas.rect(r, PANEL, 12.0 * k);
         let at = |x: f32, y: f32, w: f32| Rect::new(r.x + x * k, r.y + y * k, w * k, 34.0 * k);
         if self.dialog == Dialog::Options {
             self.canvas.label("Xuất video", 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
             self.canvas.label("Độ phân giải", 13.0, r.x + 24.0 * k, r.y + 83.0 * k, 110.0 * k, DIM);
-            let (hd, fast) = (self.size.h == 1080, self.size.fps == 60);
-            if self.canvas.button(at(136.0, 66.0, 104.0), "1080p", "", true, hd) { self.size.w = 1920; self.size.h = 1080; }
-            if self.canvas.button(at(248.0, 66.0, 104.0), "720p", "", true, !hd) { self.size.w = 1280; self.size.h = 720; }
+            let (tall, fast) = (self.size.h > self.size.w, self.size.fps == 60);
+            let hd = self.size.w + self.size.h == 3000;
+            if self.canvas.button(at(136.0, 66.0, 104.0), "1080p", "", true, hd) { self.size.w = 1920; self.size.h = 1080; self.turn(tall); }
+            if self.canvas.button(at(248.0, 66.0, 104.0), "720p", "", true, !hd) { self.size.w = 1280; self.size.h = 720; self.turn(tall); }
             self.canvas.label("Khung/giây", 13.0, r.x + 24.0 * k, r.y + 127.0 * k, 110.0 * k, DIM);
             if self.canvas.button(at(136.0, 110.0, 104.0), "30", "", true, !fast) { self.size.fps = 30; }
             if self.canvas.button(at(248.0, 110.0, 104.0), "60", "", true, fast) { self.size.fps = 60; }
-            if self.canvas.button(at(136.0, 182.0, 104.0), "Hủy", "", true, false) { self.dialog = Dialog::None; }
-            if self.canvas.button(at(248.0, 182.0, 104.0), "Xuất…", "", true, true) { self.start_export(); }
+            self.canvas.label("Khung hình", 13.0, r.x + 24.0 * k, r.y + 171.0 * k, 110.0 * k, DIM);
+            if self.canvas.button(at(136.0, 154.0, 104.0), "Ngang 16:9", "", true, !tall) { self.turn(false); }
+            if self.canvas.button(at(248.0, 154.0, 104.0), "Dọc 9:16", "", true, tall) { self.turn(true); }
+            if self.canvas.button(at(136.0, 226.0, 104.0), "Hủy", "", true, false) { self.dialog = Dialog::None; }
+            if self.canvas.button(at(248.0, 226.0, 104.0), "Xuất…", "", true, true) { self.start_export(); }
         } else {
             let (part, hardware) = match &self.export { Some(e) => (e.part(), e.hardware()), None => (1.0, true) };
             self.canvas.label("Đang xuất video", 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
@@ -819,7 +835,7 @@ impl Editor {
             let s = format!("{}%", (part * 100.0) as i32);
             self.canvas.label(&s, 14.0, r.x + 24.0 * k, r.y + 122.0 * k, 80.0 * k, TEXT);
             if !hardware { self.canvas.label("Không dùng được GPU để nén, nên sẽ chậm hơn", 12.0, r.x + 24.0 * k, r.y + 148.0 * k, r.w - 48.0 * k, DIM); }
-            if self.canvas.button(at(248.0, 182.0, 104.0), "Hủy", "", true, false) { if let Some(e) = &self.export { e.cancel(); } }
+            if self.canvas.button(at(248.0, 226.0, 104.0), "Hủy", "", true, false) { if let Some(e) = &self.export { e.cancel(); } }
         }
     }
 }

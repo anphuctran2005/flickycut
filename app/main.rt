@@ -78,7 +78,7 @@ fn run(o: &Options, started: Instant) -> i32 {
         report_memory("loaded");
         if o.seeks > 0 { return seek_bench(&mut e, o.seeks); }
         if o.bench > 0 { e.player.toggle(); }
-        if let Some(p) = &o.export { e.export_to(p); }
+        if let Some(p) = &o.export { e.shape(); e.export_to(p); }
     }
 
     let begin = Instant::now();

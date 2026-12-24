@@ -38,6 +38,21 @@ Màu của file xuất lệch tối đa 2/255 so với màu gốc.
 - App mở file của clip kế tiếp ngay từ đầu clip hiện tại và giữ nó, tốn khoảng 100 MB trên Intel (311-334 MB khi phát). Giờ chỉ mở khi còn 2 giây.
 - Mở project khác có thể nhận nhầm ảnh thu nhỏ của project trước.
 
+## Thử với một video quay bằng điện thoại
+
+H.264 1280x720 xoay 90°, tốc độ khung thay đổi (trung bình 59), 11 giây, keyframe cách nhau khoảng 5 giây.
+
+| | NVIDIA | Intel |
+|---|---|---|
+| Bỏ khung khi phát | 2/645 (0,3%) | **12/645 (1,9%)** |
+| Tua, 60 lần | **130 ms**, p95 190 | 74 ms, p95 111 |
+| Xuất 1080x1920, 30 khung/giây | 1,2 giây | 2,4 giây |
+
+110 khung của file xuất được so với bản gốc: khung nào cũng là đúng khung phải hiện ở thời điểm đó. Tiếng lệch 0 ms.
+
+- Đã sửa: video dọc bị xuất trong khung ngang với hai dải đen lớn. Giờ khung xuất theo hướng của clip đầu tiên, và chọn lại được trong hộp thoại.
+- Chưa đạt mục tiêu: tua trên NVIDIA (keyframe thưa nên phải giải mã nhiều khung), bỏ khung trên Intel.
+
 ## Chưa giải thích được
 
 Một lần phát 18 giây trên Intel bỏ 53/809 khung, có lần vẽ mất 671 ms. Lúc đó một phép thử xuất video khác có thể đang chạy cùng lúc. Chạy riêng ba lần thì bỏ 2/590, 0/592 và 6/591 khung (0-1%) trong 10 giây đầu, nên trên Intel vẫn có lần vượt mức 0,5%.

@@ -13,6 +13,8 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
   delegate bool E(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(E e, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, E e, IntPtr l);
@@ -60,10 +62,12 @@ $p = Start-Process @start
 $null = $p.Handle
 Start-Sleep -Milliseconds 1800
 $h = $p.MainWindowHandle
+$null = [W]::SetWindowPos($h, [IntPtr]1, 0, 0, 0, 0, 0x13)   # under the other windows, out of the way of who uses the computer
 function Send($m, $w, $x, $y) { $null = [W]::PostMessage($h, $m, [IntPtr][int]$w, [IntPtr](([int]$y -shl 16) -bor ([int]$x -band 0xFFFF))); Start-Sleep -Milliseconds 40 }
 foreach ($s in $Steps.Split(';')) {
     $a = $s.Trim().Split(' ')
     if ($p.HasExited) { "exited early with $($p.ExitCode), before: $s"; break }
+    if ([W]::IsIconic($h)) { "the window was minimized, before: $s"; $p.Kill(); break }
     switch ($a[0]) {
         'click' { Send 0x200 0 $a[1] $a[2]; Send 0x201 1 $a[1] $a[2]; Send 0x202 0 $a[1] $a[2] }
         'down' { Send 0x200 0 $a[1] $a[2]; Send 0x201 1 $a[1] $a[2] }
