@@ -75,7 +75,7 @@ impl Voice {
         while done < frames {
             if self.index >= self.all.len() { quiet(out, done, frames); self.pos += (frames - done) as i64; return; }
             if !self.entered { self.enter(); }
-            let (start, end, from, sound, gain) = { let s = &self.all[self.index]; (s.s_start, s.s_end, s.s_from, s.sound, s.gain) };
+            let (start, end, from, sound, gain, fade) = { let s = &self.all[self.index]; (s.s_start, s.s_end, s.s_from, s.sound, s.gain, s.fade) };
             let left = end - self.pos;
             if left <= 0 {
                 let n = self.index + 1;
@@ -106,7 +106,12 @@ impl Voice {
             }
             let skip = (want - self.at) as usize;
             let k = if self.len - skip < room { self.len - skip } else { room };
-            for i in 0..k * 2 { out[done * 2 + i] = self.chunk[skip * 2 + i] * gain; }
+            for i in 0..k {
+                let left = end - self.pos - i as i64;
+                let g = if left < fade { gain * left as f32 / fade as f32 } else { gain };
+                out[(done + i) * 2] = self.chunk[(skip + i) * 2] * g;
+                out[(done + i) * 2 + 1] = self.chunk[(skip + i) * 2 + 1] * g;
+            }
             done += k;
             self.pos += k as i64;
         }

@@ -153,6 +153,20 @@ RE_API int32_t re_wait_events(ReEvent* out, uint32_t cap, uint32_t timeout_ms, u
     *count = n;
     return RE_OK;
 }
+RE_API size_t re_clipboard(char* out, size_t cap) {
+    if (!OpenClipboard(g_hwnd)) return 0;
+    size_t n = 0;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (auto s = (const wchar_t*)GlobalLock(h)) {
+            size_t len = wcsnlen(s, GlobalSize(h) / 2);
+            int need = len && len < cap ? WideCharToMultiByte(CP_UTF8, 0, s, (int)len, nullptr, 0, nullptr, nullptr) : 0;
+            if (need > 0 && (size_t)need <= cap) n = WideCharToMultiByte(CP_UTF8, 0, s, (int)len, out, need, nullptr, nullptr);
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return n;
+}
 RE_API uint32_t re_only_copy() {
     static HANDLE m = CreateMutexW(nullptr, TRUE, L"Local\\RattleEdit");  // held until the process ends
     static bool only = m && GetLastError() != ERROR_ALREADY_EXISTS;

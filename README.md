@@ -2,17 +2,20 @@
 
 Trình sửa video nhẹ cho Windows 11, viết bằng [Rattle](https://github.com/anthropics/rattle). Mục tiêu: ít RAM, nhanh, dễ dùng.
 
-**Trạng thái:** ghép, cắt, tách, sắp xếp video, thêm nhạc nền, chỉnh âm lượng và xuất MP4 được. Đang làm giai đoạn 3; chưa có chữ, đổi tốc độ, hiệu ứng.
+**Trạng thái:** ghép, cắt, tách, sắp xếp video, thêm nhạc nền và chữ, chỉnh âm lượng và xuất MP4 được. Đang làm giai đoạn 3; chưa có đổi tốc độ, hiệu ứng.
 
 ## Dùng
 
-Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt. Kéo nhạc (MP3, M4A, WAV...) vào dải bên dưới các clip; thả một video vào đó thì chỉ lấy tiếng.
+Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt. Kéo nhạc (MP3, M4A, WAV...) vào dải bên dưới các clip; thả một video vào đó thì chỉ lấy tiếng. Chọn nhạc rồi bấm **Nhỏ dần** để tiếng tắt dần trong 2 giây cuối.
+
+Bấm **+ Chữ** để đặt chữ tại đầu phát, gõ nội dung ở bảng bên trái, kéo chữ trên video để đổi chỗ, kéo mép trên timeline để đổi thời lượng. Nút **16:9 / 9:16** dưới video đổi khung ngang hoặc dọc.
 
 | Phím | Việc |
 |---|---|
 | Space | Phát, dừng |
 | Ctrl+B | Tách tại đầu phát |
-| Delete, M | Xóa, tắt tiếng clip đã chọn |
+| Delete, M | Xóa phần đã chọn, tắt tiếng |
+| Esc | Gõ xong chữ |
 | Ctrl+Z, Ctrl+Y | Hoàn tác, làm lại |
 | ←, → | Lùi, tiến một khung |
 | Ctrl+I, Ctrl+E | Thêm video, xuất MP4 |
@@ -23,7 +26,7 @@ Dự án dùng bản Rattle cho Windows của cộng đồng [rattle-foundation]
 
 ## Build
 
-Cần Windows 11 x86-64 và `ffmpeg` trên `PATH` (chỉ để tạo file thử).
+Cần Windows 11 x86-64 và `ffmpeg` trên `PATH` và Python có `numpy` (chỉ để tạo file thử và chạy test).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1        # tải hai bộ công cụ, kiểm tra SHA-256

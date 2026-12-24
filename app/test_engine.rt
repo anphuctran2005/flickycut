@@ -12,14 +12,15 @@ mod project;
 mod sequence;
 mod source;
 mod timeline;
+mod title;
 
 use export::{Export, Outcome, Size};
 use player::{drop_pic, Player, SECOND};
 use project::Project;
-use sequence::{duration, music, segments};
+use sequence::{captions, duration, music, segments};
 use std::sync::Arc;
 use std::time::Instant;
-use timeline::{from_100ns, Edit, Sound, TICKS};
+use timeline::{from_100ns, Edit, Sound, Title, FADE, TICKS};
 
 fn add(p: &mut Project, path: &str) -> u32 {
     let m = platform::Media::open(path, 1).ok().unwrap();
@@ -110,7 +111,7 @@ fn samples(p: &Project) {
 fn exporting(p: &Project) {
     for (name, size) in [("e1080.mp4", Size { w: 1920, h: 1080, fps: 60 }), ("e720.mp4", Size { w: 1280, h: 720, fps: 30 })] {
         let start = Instant::now();
-        let e = Export::start(segments(p), music(p), name, size);
+        let e = Export::start(segments(p), music(p), captions(p), name, size);
         while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
         if let Outcome::Failed(why) = e.outcome() { println!("{}", why); }
         assert!(e.outcome() == Outcome::Done && e.part() == 1.0);
@@ -119,10 +120,10 @@ fn exporting(p: &Project) {
     let mut q = Project::new();
     let a = add(&mut q, "media/sync.mp4");
     assert!(q.insert_media(a, 0));
-    let e = Export::start(segments(&q), music(&q), "esync.mp4", Size { w: 1280, h: 720, fps: 30 });
+    let e = Export::start(segments(&q), music(&q), captions(&q), "esync.mp4", Size { w: 1280, h: 720, fps: 30 });
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
-    let e = Export::start(segments(p), music(p), "cancelled.mp4", Size { w: 1920, h: 1080, fps: 60 });
+    let e = Export::start(segments(p), music(p), captions(p), "cancelled.mp4", Size { w: 1920, h: 1080, fps: 60 });
     std::thread::sleep(std::time::Duration::from_millis(100));
     e.cancel();
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
@@ -183,10 +184,55 @@ fn with_music() {
         }
         assert!((peaks[1] / peaks[0] - 0.5).abs() < 0.01 && (peaks[2] / peaks[1] - 1.0).abs() < 0.01);
         if name.ends_with("mp3") {
-            let e = Export::start(segments(&p), music(&p), "emusic.mp4", Size { w: 1280, h: 720, fps: 30 });
+            let e = Export::start(segments(&p), music(&p), captions(&p), "emusic.mp4", Size { w: 1280, h: 720, fps: 30 });
             while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
             assert!(e.outcome() == Outcome::Done);
         }
+    }
+}
+/// The last 2 s of a sound that goes on past the end of the clips fade out by that end.
+fn fading() {
+    let mut p = Project::new();
+    let v = add(&mut p, "media/vfr_silent.mp4");
+    assert!(p.insert_media(v, 0));
+    let end = p.track.duration();
+    let a = p.add_media("media/ticks.mp3", 150 * TICKS, 0, 0, true);
+    p.insert_music(a, 0).unwrap();
+    let mut heard = Vec::new();
+    for fade in [0, FADE] {
+        let len = end + 5 * TICKS;
+        let s = p.track.music[0];
+        assert!(p.run(Edit::SetSound { sound: Sound { fade, len, ..s } }));
+        let mut m = mixer::Mixer::new();
+        m.start(Arc::new(segments(&p)), Arc::new(music(&p)), 0);
+        let mut b = vec![0.0f32; 300_000 * 2];
+        m.fill(&mut b, 300_000);
+        heard.push(b);
+    }
+    let last = timeline::to_samples(end);
+    let mut loud = 0;
+    for i in 0..300_000i64 {
+        let (plain, faded) = (heard[0][i as usize * 2 + 1], heard[1][i as usize * 2 + 1]);
+        let left = last - i;
+        let want = if left <= 0 { 0.0 } else if left < 96_000 { plain * left as f32 / 96_000.0 } else { plain };
+        assert!((faded - want).abs() < 1e-5);
+        if left < 90_000 && plain.abs() > 0.1 { loud += 1; }
+    }
+    assert!(loud > 1000);
+}
+/// Exports the silent file with a title from 1 to 2 s, upright and lying. `tests/titles.py` looks at them.
+fn with_titles() {
+    let mut p = Project::new();
+    let v = add(&mut p, "media/vfr_silent.mp4");
+    assert!(p.insert_media(v, 0));
+    let id = p.insert_title("Chữ Việt: Ộ Ẵ", TICKS).unwrap();
+    let t = p.track.titles[0].clone();
+    assert!(t.id == id && p.run(Edit::SetTitle { title: Title { len: TICKS, color: 0xFF_00FF, x: 3000, y: 2500, ..t } }));
+    for (name, w, h, titles) in [("title_wide.mp4", 1920, 1080, true), ("title_small.mp4", 1280, 720, true), ("title_tall.mp4", 1080, 1920, true),
+        ("plain_wide.mp4", 1920, 1080, false), ("plain_small.mp4", 1280, 720, false), ("plain_tall.mp4", 1080, 1920, false)] {
+        let e = Export::start(segments(&p), music(&p), if titles { captions(&p) } else { Vec::new() }, name, Size { w, h, fps: 30 });
+        while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert!(e.outcome() == Outcome::Done);
     }
 }
 /// 150 s that take several parts: the tone that begins each second is where it should be, read through or after a seek.
@@ -289,6 +335,8 @@ fn main() {
     samples(&p);
     together();
     with_music();
+    fading();
+    with_titles();
     long_mp3();
     damaged();
     missing(&mut p);

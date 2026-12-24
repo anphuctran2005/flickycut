@@ -1,6 +1,7 @@
 # Runs the app and works it by messages to its own window; the real mouse isn't moved. -Steps is a list separated by ';':
 #   click X Y | drag X1 Y1 X2 Y2 | down X Y | move X Y | up X Y | key CODE | wait MS | shot NAME | close | kill
 #   answer ID (a message box: 6 yes, 7 no, 2 cancel) | file PATH (a file dialog) | drop PATH X Y
+#   type TEXT (as an input method sends it; \uXXXX, \b and \r are understood)
 #   ctrl CODE: a key with Ctrl, set in the key state of the app's own thread only
 # Shots go to out\shots.
 param([string]$AppArgs = '', [string]$Steps, [string]$Log = 'log')
@@ -11,7 +12,7 @@ public static class W {
   public struct R { public int L, T, Rr, B; }
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
@@ -79,6 +80,7 @@ foreach ($s in $Steps.Split(';')) {
             Send 0x202 0 $a[3] $a[4]
         }
         'key' { Send 0x100 $a[1] 0 0 }
+        'type' { foreach ($c in [regex]::Unescape($s.Trim().Substring(5)).ToCharArray()) { Send 0x102 ([int]$c) 0 0 } }
         'ctrl' { if (-not [W]::Ctrl($h, [int]$a[1])) { "could not send: $s" }; Start-Sleep -Milliseconds 100 }
         'wait' { Start-Sleep -Milliseconds $a[1] }
         'shot' {

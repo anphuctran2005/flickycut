@@ -8,6 +8,7 @@ pub const DOWN: u32 = 4;
 pub const UP: u32 = 5;
 pub const WHEEL: u32 = 6;
 pub const KEY: u32 = 7;
+pub const CHAR: u32 = 8;
 pub const DROP: u32 = 9;
 
 pub const NO_STREAM: i32 = -5;
@@ -57,6 +58,10 @@ unsafe extern "C" {
     fn re_window_size(w: *mut u32, h: *mut u32, scale: *mut f32);
     fn re_frame_draw(quads: *const Quad, n: usize, clear: u32, vsync: u32) -> i32;
     fn re_text_raster(text: *const u8, len: usize, px: f32, tex: *mut u64, w: *mut u32, h: *mut u32) -> i32;
+    fn re_lines_raster(text: *const u8, len: usize, px: f32, max_w: f32, scale: f32, kind: u32, tex: *mut u64, w: *mut u32, h: *mut u32) -> i32;
+    fn re_lines_caret(text: *const u8, len: usize, px: f32, max_w: f32, kind: u32, at: usize, x: *mut f32, y: *mut f32, h: *mut f32) -> i32;
+    fn re_lines_index(text: *const u8, len: usize, px: f32, max_w: f32, kind: u32, x: f32, y: f32) -> usize;
+    fn re_clipboard(out: *mut u8, cap: usize) -> usize;
     fn re_texture_free(tex: u64) -> i32;
     fn re_media_open(path: *const u8, len: usize, want: u32, out: *mut u64) -> i32;
     fn re_media_open_mp3(data: *const u8, len: usize, out: *mut u64) -> i32;
@@ -82,7 +87,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { re_abi_version() == 5 } }
+pub fn version_ok() -> bool { unsafe { re_abi_version() == 6 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { re_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 pub fn shutdown() { unsafe { re_shutdown() } }
 pub fn last_error() -> String {
@@ -185,6 +190,37 @@ pub fn raster(s: &str, px: f32) -> Option<(u64, f32, f32)> {
     let mut h = 0u32;
     let r = unsafe { re_text_raster(s.as_ptr(), s.len(), px, &mut t, &mut w, &mut h) };
     if r == 0 { Some((t, w as f32, h as f32)) } else { None }
+}
+/// Text of several lines, laid out at `px` to fit `max_w`, then scaled.
+#[derive(Clone, PartialEq)]
+pub struct Lines { pub text: String, pub px: f32, pub max_w: f32, pub scale: f32, pub title: bool }
+impl Lines {
+    fn kind(&self) -> u32 { if self.title { 1 } else { 0 } }
+    pub fn raster(&self) -> Option<(u64, f32, f32)> {
+        let mut t = 0u64;
+        let mut w = 0u32;
+        let mut h = 0u32;
+        let r = unsafe { re_lines_raster(self.text.as_ptr(), self.text.len(), self.px, self.max_w, self.scale, self.kind(), &mut t, &mut w, &mut h) };
+        if r == 0 { Some((t, w as f32, h as f32)) } else { None }
+    }
+    /// The caret's place before the byte `at`, and its height.
+    pub fn caret(&self, at: usize) -> (f32, f32, f32) {
+        let mut x = 0.0f32;
+        let mut y = 0.0f32;
+        let mut h = 0.0f32;
+        unsafe { re_lines_caret(self.text.as_ptr(), self.text.len(), self.px, self.max_w, self.kind(), at, &mut x, &mut y, &mut h); }
+        (x, y, h)
+    }
+    /// The byte before which a click at a point puts the caret.
+    pub fn index(&self, x: f32, y: f32) -> usize {
+        unsafe { re_lines_index(self.text.as_ptr(), self.text.len(), self.px, self.max_w, self.kind(), x, y) }
+    }
+}
+pub fn clipboard() -> String {
+    let mut b = vec![0u8; 16_384];
+    let n = unsafe { re_clipboard(b.as_mut_ptr(), 16_384) };
+    b.truncate(n);
+    String::from_utf8(b).unwrap_or(String::new())
 }
 pub fn free_texture(t: u64) { unsafe { re_texture_free(t); } }
 

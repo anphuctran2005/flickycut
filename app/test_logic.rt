@@ -9,9 +9,12 @@ use project::Project;
 use timeline::*;
 
 fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100 } }
-fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100 } }
-/// Sounds at 1..3 and 5..6 s.
-fn three() -> Track { Track { clips: vec![clip(1, 2), clip(2, 3), clip(3, 4)], music: vec![sound(11, 1, 2), sound(12, 5, 1)] } }
+fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
+fn title(id: u32, start: i64, len: i64) -> Title {
+    Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000 }
+}
+/// Sounds and titles at 1..3 and 5..6 s.
+fn three() -> Track { Track { clips: vec![clip(1, 2), clip(2, 3), clip(3, 4)], music: vec![sound(11, 1, 2), sound(12, 5, 1)], titles: vec![title(21, 1, 2), title(22, 5, 1)] } }
 fn sounds(t: &Track) -> Vec<u32> { t.music.iter().map(|c| c.id).collect() }
 fn ids(t: &Track) -> Vec<u32> { t.clips.iter().map(|c| c.id).collect() }
 
@@ -50,10 +53,10 @@ fn each_edit() {
     ];
     for (e, want) in edits.iter() {
         let mut t = three();
-        let back = t.apply(*e).unwrap();
+        let back = t.apply(e.clone()).unwrap();
         assert_eq!(ids(&t), *want);
         assert!(t != three());
-        assert_eq!(t.apply(back), Some(*e));
+        assert_eq!(t.apply(back), Some(e.clone()));
         assert_eq!(t, three());
     }
     let mut t = three();
@@ -74,18 +77,55 @@ fn each_sound_edit() {
     ];
     for (e, want) in edits.iter() {
         let mut t = three();
-        let back = t.apply(*e).unwrap();
+        let back = t.apply(e.clone()).unwrap();
         assert_eq!(sounds(&t), *want);
         assert!(t != three() && t.clips == three().clips);
-        assert_eq!(t.apply(back), Some(*e));
+        assert_eq!(t.apply(back), Some(e.clone()));
         assert_eq!(t, three());
     }
+    let mut t = three();
+    t.music[0].fade = FADE;
+    let before = t.clone();
+    let back = t.apply(Edit::SplitSound { id: 11, offset: TICKS, new: 9 }).unwrap();
+    assert!(t.music[0].fade == 0 && t.music[1].fade == FADE); // only the end fades
+    t.apply(back);
+    assert_eq!(t, before);
     let t = three();
-    assert_eq!(t.around(0), (0, 5 * TICKS));
-    assert_eq!(t.around(1), (3 * TICKS, i64::MAX));
+    assert_eq!(around(&t.music, 0), (0, 5 * TICKS));
+    assert_eq!(around(&t.music, 1), (3 * TICKS, i64::MAX));
     for (start, len, but, want) in [(0, 1, 0, 0), (2, 1, 0, 3), (1, 1, 0, 0), (4, 2, 0, 3), (4, 3, 0, 6), (2, 2, 11, 2), (4, 2, 11, 3), (90, 5, 0, 90), (-3, 1, 0, 0)] {
-        assert_eq!(t.room(start * TICKS, len * TICKS, but), want * TICKS);
+        assert_eq!(room(&t.music, start * TICKS, len * TICKS, but), want * TICKS);
     }
+}
+
+fn each_title_edit() {
+    let edits = [
+        (Edit::AddTitle { title: title(9, 3, 2) }, vec![21, 9, 22]),
+        (Edit::DeleteTitle { id: 21 }, vec![22]),
+        (Edit::SetTitle { title: title(21, 7, 2) }, vec![22, 21]),
+        (Edit::SetTitle { title: Title { text: String::from("Khác"), ..title(22, 5, 1) } }, vec![21, 22]),
+    ];
+    for (e, want) in edits.iter() {
+        let mut t = three();
+        let back = t.apply(e.clone()).unwrap();
+        assert_eq!(t.titles.iter().map(|c| c.id).collect::<Vec<u32>>(), *want);
+        assert!(e.only_titles() && back.only_titles() && t != three() && t.clips == three().clips && t.music == three().music);
+        assert_eq!(t.apply(back), Some(e.clone()));
+        assert_eq!(t, three());
+    }
+    let mut p = sample();
+    p.run(Edit::DeleteTitle { id: p.track.titles[0].id });
+    let played = p.played;
+    let a = p.insert_title("Một", 0).unwrap();
+    let b = p.insert_title("Hai", TICKS).unwrap(); // after the first, which is on then
+    assert!(p.track.titles[0].id == a && p.track.titles[1].id == b && p.track.titles[1].start == 3 * TICKS);
+    assert!(p.insert_title("Ba", p.track.duration()).is_none() && p.insert_title("", 9 * TICKS).is_none());
+    assert!(p.undo() && p.redo() && p.played == played); // nothing for the player to load again
+    assert!(!p.tall());
+    p.media[0].h = 4000;
+    assert!(p.tall());
+    p.set_tall(false);
+    assert!(!p.tall() && !Project::read(&p.write()).unwrap().tall());
 }
 
 fn refused() {
@@ -101,10 +141,15 @@ fn refused() {
         Edit::DeleteSound { id: 1 }, Edit::SetSound { sound: sound(11, 1, 2) }, Edit::SetSound { sound: sound(11, 4, 2) },
         Edit::SetSound { sound: Sound { media: 2, ..sound(11, 1, 2) } }, Edit::SetSound { sound: sound(9, 8, 1) },
         Edit::SplitSound { id: 11, offset: 1, new: 9 }, Edit::SplitSound { id: 11, offset: TICKS, new: 12 }, Edit::JoinSound { id: 11 }, Edit::JoinSound { id: 12 },
+        Edit::SetSound { sound: Sound { fade: -1, ..sound(12, 5, 1) } },
+        Edit::AddTitle { title: title(21, 8, 1) }, Edit::AddTitle { title: title(9, 2, 1) }, Edit::AddTitle { title: title(9, -1, 1) }, Edit::DeleteTitle { id: 9 },
+        Edit::SetTitle { title: title(21, 1, 2) }, Edit::SetTitle { title: title(21, 4, 2) }, Edit::SetTitle { title: title(9, 8, 1) },
+        Edit::SetTitle { title: Title { text: String::new(), ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { size: MAX_SIZE + 1, ..title(21, 1, 2) } },
+        Edit::SetTitle { title: Title { x: -1, ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { y: WHOLE + 1, ..title(21, 1, 2) } },
     ];
     for e in edits.iter() {
         let mut t = three();
-        assert_eq!(t.apply(*e), None);
+        assert_eq!(t.apply(e.clone()), None);
         assert_eq!(t, three());
     }
 }
@@ -125,7 +170,8 @@ fn sample() -> Project {
     assert!(p.track.music[0].start == TICKS && p.track.music[0].len == 5 * TICKS); // up to the other one
     assert!(p.insert_music(c, 2 * TICKS).is_none()); // full from there on
     p.split_sound(m, 8 * TICKS).unwrap();
-    p.run(Edit::SetSound { sound: Sound { volume: 40, muted: true, ..p.track.music[0] } });
+    p.run(Edit::SetSound { sound: Sound { volume: 40, muted: true, fade: FADE, ..p.track.music[0] } });
+    p.insert_title("Tiêu đề \"1\"\ndòng hai 👋", 0).unwrap();
     p
 }
 
@@ -161,7 +207,7 @@ fn random_edits() {
         for _ in 0..400 {
             let n = p.track.clips.len() as i64 + 1; // one too many, so that some edits are refused
             let at = r.below(n) as usize;
-            let ok = match r.below(10) {
+            let ok = match r.below(12) {
                 0 => { let m = 1 + r.below(4) as u32; p.insert_media(m, at) }
                 1 => p.run(Edit::Delete { at }),
                 2 => { let to = r.below(n) as usize; p.run(Edit::Move { from: at, to }) }
@@ -170,6 +216,17 @@ fn random_edits() {
                 5 => p.run(Edit::SetMuted { at, muted: r.below(2) == 0 }),
                 6 => p.run(Edit::SetVolume { at, volume: r.below(220) as u32 }),
                 7 => { let m = 1 + r.below(4) as u32; let t = r.below(20 * TICKS); p.insert_music(m, t).is_some() }
+                8 => { let t = r.below(20 * TICKS); p.insert_title("chữ", t).is_some() }
+                9 => {
+                    let i = r.below(p.track.titles.len() as i64 + 1) as usize;
+                    if i == p.track.titles.len() { p.run(Edit::DeleteTitle { id: 9999 }) }
+                    else {
+                        let old = p.track.titles[i].clone();
+                        let t = r.below(20 * TICKS) - TICKS;
+                        if r.below(3) == 0 { p.run(Edit::DeleteTitle { id: old.id }) }
+                        else { p.run(Edit::SetTitle { title: Title { start: t, len: r.below(6 * TICKS), size: r.below(320) as u32, x: r.below(10_100) as i32, ..old } }) }
+                    }
+                }
                 k => {
                     let i = r.below(p.track.music.len() as i64 + 1) as usize;
                     if i == p.track.music.len() { p.run(Edit::DeleteSound { id: 9999 }) }
@@ -179,7 +236,7 @@ fn random_edits() {
                         match r.below(4) {
                             0 => p.run(Edit::DeleteSound { id: s.id }),
                             1 => p.split_sound(s.id, t).is_some(),
-                            2 => { let start = p.track.room(t, s.len, s.id); let moved = p.run(Edit::SetSound { sound: Sound { start, ..s } }); assert!(moved || start == s.start); moved }
+                            2 => { let start = room(&p.track.music, t, s.len, s.id); let moved = p.run(Edit::SetSound { sound: Sound { start, ..s } }); assert!(moved || start == s.start); moved }
                             _ => p.run(Edit::SetSound { sound: Sound { start: t, from: r.below(3 * TICKS), len: r.below(6 * TICKS), volume: k as u32, ..s } }),
                         }
                     }
@@ -198,6 +255,8 @@ fn random_edits() {
                 assert!(p.track.music.iter().filter(|o| o.id == s.id).count() == 1);
                 free = s.end();
             }
+            let mut free = 0;
+            for s in p.track.titles.iter() { assert!(s.start >= free && s.len >= MIN_LEN); free = s.end(); }
         }
         assert!(done > 100 && done < MAX_UNDO);
         let last = p.track.clone();
@@ -218,10 +277,13 @@ fn files() {
     let mut q = Project::read(&text).unwrap();
     assert!(q.track == p.track && q.media == p.media);
     let id = q.id();
-    assert!(q.media.iter().all(|m| m.id < id) && q.track.clips.iter().all(|c| c.id < id) && q.track.music.iter().all(|c| c.id < id));
+    assert!(q.media.iter().all(|m| m.id < id) && q.track.clips.iter().all(|c| c.id < id) && q.track.music.iter().all(|c| c.id < id) && q.track.titles.iter().all(|c| c.id < id));
     // As phase 2 wrote it.
     let old = Project::read("{\"version\": 1, \"media\": [{\"id\": 1, \"path\": \"a\", \"duration\": 999999999, \"width\": 2, \"height\": 2, \"audio\": true}], \"clips\": [{\"id\": 2, \"media\": 1, \"from\": 0, \"length\": 999999999, \"muted\": false}]}").unwrap();
     assert!(old.track.clips[0].volume == 100 && old.track.music.is_empty());
+    // As the first part of phase 3 wrote it.
+    let old = Project::read("{\"version\": 2, \"media\": [{\"id\": 1, \"path\": \"a\", \"duration\": 999999999, \"width\": 2, \"height\": 2, \"audio\": true}], \"clips\": [], \"music\": [{\"id\": 2, \"media\": 1, \"start\": 0, \"from\": 0, \"length\": 999999999, \"muted\": false, \"volume\": 50}]}").unwrap();
+    assert!(old.track.music[0].fade == 0 && old.track.music[0].volume == 50 && old.track.titles.is_empty() && old.upright.is_none());
     // Cut short anywhere: refused.
     let body = text.trim_end();
     for i in 0..body.len() { if body.is_char_boundary(i) { assert!(Project::read(&body[..i]).is_err()); } }
@@ -235,7 +297,7 @@ fn files() {
             }
         }
     }
-    for bad in ["", "[]", "{\"version\": 3}", "{\"version\": 1}", "{\"version\": 1, \"media\": [], \"clips\": [{\"id\": 1, \"media\": 5, \"from\": 0, \"length\": 999999999, \"muted\": false}]}"] {
+    for bad in ["", "[]", "{\"version\": 4}", "{\"version\": 1}", "{\"version\": 1, \"media\": [], \"clips\": [{\"id\": 1, \"media\": 5, \"from\": 0, \"length\": 999999999, \"muted\": false}]}"] {
         assert!(Project::read(bad).is_err());
     }
     let mut deep = String::new();
@@ -248,6 +310,7 @@ fn main() {
     finding();
     each_edit();
     each_sound_edit();
+    each_title_edit();
     refused();
     history();
     random_edits();

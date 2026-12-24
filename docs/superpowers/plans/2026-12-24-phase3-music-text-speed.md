@@ -25,7 +25,7 @@ Một lane nhạc dưới track chính. Đoạn nhạc đặt tự do theo thờ
 - Khung xem trước phải theo đúng tỉ lệ khung xuất, nên tỉ lệ ngang/dọc được lưu trong project.
 - Gõ được tiếng Việt bằng bộ gõ thường dùng. DLL gửi thêm sự kiện ký tự.
 
-- [ ] Chữ trong file xuất nằm đúng chỗ và đúng lúc như xem trước.
+- [x] Chữ trong file xuất nằm đúng chỗ và đúng lúc như xem trước.
 
 ## Task 3: Tốc độ clip
 

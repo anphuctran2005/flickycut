@@ -111,6 +111,22 @@ static void core() {
     CHECK(re_texture_free(t[0]) == 0 && re_texture_free(t[0]) == RE_BAD_HANDLE);
     CHECK(re_frame_draw(q, 2, 0xff202020, 0) == 0);  // draws with a stale handle
     CHECK(re_text_raster("", 0, 16, &z, &w, &h) == 0);
+    CHECK(re_texture_free(z) == 0);
+    // Lines break in the same places at every scale, and the caret and the mouse agree about where the letters are.
+    const char* title = "Xin chào các bạn, đây là một dòng chữ dài";
+    size_t tl = strlen(title);
+    uint32_t w2, h2;
+    CHECK(re_lines_raster(title, tl, 90, 600, 1, 1, &z, &w, &h) == 0 && re_texture_free(z) == 0 && w <= 640 && h > 200);
+    for (float k : {0.21f, 0.37f, 0.6667f}) {
+        CHECK(re_lines_raster(title, tl, 90, 600, k, 1, &z, &w2, &h2) == 0 && re_texture_free(z) == 0);
+        CHECK(fabsf(w2 - w * k) < 2 && fabsf(h2 - h * k) < 2);
+    }
+    for (uint32_t kind : {0u, 1u}) for (size_t i = 0; i < tl; i++) {
+        if ((title[i] & 0xC0) == 0x80 || title[i] == ' ') continue;
+        float x, y, ch;
+        CHECK(re_lines_caret(title, tl, 20, 150, kind, i, &x, &y, &ch) == 0 && ch > 20);
+        CHECK(re_lines_index(title, tl, 20, 150, kind, x + 1, y + ch / 2) == i);
+    }
     CHECK(re_media_open("no such file", 12, 1, &z) < 0);
     uint64_t pic;
     CHECK(re_texture_render(q, 1, 160, 90, 0, &pic) == 0 && re_texture_free(pic) == 0);

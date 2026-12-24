@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define RE_API extern "C" __declspec(dllexport)
-#define RE_ABI 5
+#define RE_ABI 6
 
 enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6 };
 
@@ -48,6 +48,14 @@ RE_API void re_window_size(uint32_t* w, uint32_t* h, float* scale);
 
 RE_API int32_t re_frame_draw(const ReQuad* quads, size_t n, uint32_t clear, uint32_t vsync);
 RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h);
+// Text of several lines, broken to fit max_w. kind: 0 plain and to the left, 1 a title, bold and centered.
+// The lines are laid out at px and only then scaled, so that they break in the same places at every scale.
+RE_API int32_t re_lines_raster(const char* text, size_t len, float px, float max_w, float scale, uint32_t kind, uint64_t* tex, uint32_t* w, uint32_t* h);
+// Where the caret goes before byte `at`, and the byte nearest to a point, both in pixels of the texture at scale 1.
+RE_API int32_t re_lines_caret(const char* text, size_t len, float px, float max_w, uint32_t kind, size_t at, float* x, float* y, float* h);
+RE_API size_t re_lines_index(const char* text, size_t len, float px, float max_w, uint32_t kind, float x, float y);
+// The clipboard's text. Returns its length, 0 if there is none or it doesn't fit.
+RE_API size_t re_clipboard(char* out, size_t cap);
 // Draws into a new texture of its own.
 RE_API int32_t re_texture_render(const ReQuad* quads, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex);
 RE_API int32_t re_texture_free(uint64_t tex);

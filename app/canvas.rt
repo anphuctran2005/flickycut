@@ -35,6 +35,8 @@ pub struct Canvas {
     pub wheel: f32, pub ctrl: bool,
     /// Off while a dialog covers what is being laid out.
     pub live: bool,
+    /// No tooltips.
+    pub quiet: bool,
     pub cursor: u32,
     tip: Option<(String, Rect)>,
 }
@@ -42,7 +44,7 @@ pub struct Canvas {
 impl Canvas {
     pub fn new() -> Canvas {
         Canvas { quads: Vec::new(), texts: Vec::new(), tick: 0, w: 0.0, h: 0.0, k: 1.0, mx: -1.0, my: -1.0,
-            pressed: false, released: false, held: false, wheel: 0.0, ctrl: false, live: true, cursor: 0, tip: None }
+            pressed: false, released: false, held: false, wheel: 0.0, ctrl: false, live: true, quiet: false, cursor: 0, tip: None }
     }
     pub fn begin(&mut self) {
         let (w, h, k) = platform::window_size();
@@ -97,7 +99,7 @@ impl Canvas {
         let x = if w < r.w { r.x + (r.w - w) / 2.0 } else { r.x };
         self.label(s, size, x, r.y + r.h / 2.0, r.w, color);
     }
-    pub fn tip(&mut self, r: Rect, s: &str) { if self.over(r) && !self.held { self.tip = Some((String::from(s), r)); } }
+    pub fn tip(&mut self, r: Rect, s: &str) { if self.over(r) && !self.held && !self.quiet { self.tip = Some((String::from(s), r)); } }
 
     pub fn button(&mut self, r: Rect, name: &str, tip: &str, on: bool, strong: bool) -> bool {
         let over = self.over(r);

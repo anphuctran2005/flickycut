@@ -24,4 +24,7 @@ foreach ($r in $running) {
 # It measures playback, so it runs alone.
 & .\test_engine.exe
 if ($LASTEXITCODE) { $failed++; "== engine: FAILED ($LASTEXITCODE)" } else { '== engine: ok' }
+# The titles in the videos that it exported.
+& python ..\tests\titles.py
+if ($LASTEXITCODE) { $failed++; '== titles: FAILED' } else { '== titles: ok' }
 exit [int]($failed -gt 0)

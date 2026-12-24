@@ -10,6 +10,15 @@ pub const MIN_LEN: i64 = GRID * 2;
 pub const MAX_UNDO: usize = 500;
 /// In percent.
 pub const MAX_VOLUME: u32 = 200;
+/// How long a sound takes to fade out, if it does.
+pub const FADE: i64 = TICKS * 2;
+/// A title's size, in pixels of a frame whose shorter side has 1080.
+pub const MIN_SIZE: u32 = 30;
+pub const MAX_SIZE: u32 = 300;
+/// In bytes.
+pub const MAX_TITLE: usize = 1000;
+/// Titles are placed in units of a 10,000th of the frame.
+pub const WHOLE: i32 = 10_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Clip {
@@ -33,13 +42,88 @@ pub struct Sound {
     pub len: i64,
     pub muted: bool,
     pub volume: u32,
+    /// The length of the end that fades out, or 0.
+    pub fade: i64,
 }
 impl Sound {
     pub fn end(&self) -> i64 { self.start + self.len }
-    fn valid(&self) -> bool { self.start >= 0 && self.from >= 0 && self.len >= MIN_LEN && self.volume <= MAX_VOLUME }
+    fn valid(&self) -> bool {
+        self.start >= 0 && self.from >= 0 && self.len >= MIN_LEN && self.volume <= MAX_VOLUME && self.fade >= 0 && self.fade <= FADE * 30
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Words over the picture. Like music, they stay at their time when the clips change.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Title {
+    pub id: u32,
+    pub start: i64,
+    pub len: i64,
+    pub text: String,
+    pub size: u32,
+    /// 0xRRGGBB.
+    pub color: u32,
+    /// The middle.
+    pub x: i32,
+    pub y: i32,
+}
+impl Title {
+    pub fn end(&self) -> i64 { self.start + self.len }
+    fn valid(&self) -> bool {
+        self.start >= 0 && self.len >= MIN_LEN && !self.text.is_empty() && self.text.len() <= MAX_TITLE
+            && self.size >= MIN_SIZE && self.size <= MAX_SIZE && self.color <= 0xFF_FFFF
+            && self.x >= 0 && self.x <= WHOLE && self.y >= 0 && self.y <= WHOLE
+    }
+}
+
+/// What lies on a lane at a time of its own, none over another.
+pub trait Span {
+    fn id(&self) -> u32;
+    fn from_to(&self) -> (i64, i64);
+}
+impl Span for Sound { fn id(&self) -> u32 { self.id } fn from_to(&self) -> (i64, i64) { (self.start, self.end()) } }
+impl Span for Title { fn id(&self) -> u32 { self.id } fn from_to(&self) -> (i64, i64) { (self.start, self.end()) } }
+/// The free time around one: where the one before it ends, and where the next one starts.
+pub fn around<S: Span>(all: &Vec<S>, at: usize) -> (i64, i64) {
+    (if at > 0 { all[at - 1].from_to().1 } else { 0 }, if at + 1 < all.len() { all[at + 1].from_to().0 } else { i64::MAX })
+}
+/// The start nearest to `start` at which `len` is free, not counting the one with the id `but`.
+pub fn room<S: Span>(all: &Vec<S>, start: i64, len: i64, but: u32) -> i64 {
+    let mut free = 0;
+    let mut best: Option<i64> = None;
+    let mut try_gap = |low: i64, high: i64| {
+        if high - low < len { return; }
+        let t = if start < low { low } else if start > high - len { high - len } else { start };
+        let nearer = match best { Some(b) => (t - start).abs() < (b - start).abs(), None => true };
+        if nearer { best = Some(t); }
+    };
+    for s in all.iter() {
+        if s.id() == but { continue; }
+        let (from, to) = s.from_to();
+        try_gap(free, from);
+        free = to;
+    }
+    try_gap(free, i64::MAX / 2);
+    best.unwrap_or(free)
+}
+/// The free time from `time`, or from the end of what is on then, up to the next one or `end`.
+pub fn gap<S: Span>(all: &Vec<S>, time: i64, end: i64) -> (i64, i64) {
+    let (mut start, mut end) = (if time > 0 { time } else { 0 }, end);
+    for s in all.iter() {
+        let (from, to) = s.from_to();
+        if from <= start && start < to { start = to; } else if from > start && from < end { end = from; }
+    }
+    (start, end)
+}
+/// Where in the list one goes, if its time is free.
+fn place<S: Span>(all: &Vec<S>, new: &S) -> Option<usize> {
+    let (from, to) = new.from_to();
+    let at = all.iter().take_while(|s| s.from_to().0 < from).count();
+    if at > 0 && all[at - 1].from_to().1 > from { return None; }
+    if at < all.len() && to > all[at].from_to().0 { return None; }
+    Some(at)
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub enum Edit {
     Insert { at: usize, clip: Clip },
     Delete { at: usize },
@@ -60,6 +144,16 @@ pub enum Edit {
     SplitSound { id: u32, offset: i64, new: u32 },
     /// Undoes a split.
     JoinSound { id: u32 },
+    AddTitle { title: Title },
+    DeleteTitle { id: u32 },
+    /// Replaces the one with the same id.
+    SetTitle { title: Title },
+}
+impl Edit {
+    /// Whether it changes neither the pictures of the files nor the sound.
+    pub fn only_titles(&self) -> bool {
+        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } => true, _ => false }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -67,10 +161,12 @@ pub struct Track {
     pub clips: Vec<Clip>,
     /// In order of time, and none over another.
     pub music: Vec<Sound>,
+    /// The same.
+    pub titles: Vec<Title>,
 }
 
 impl Track {
-    pub fn new() -> Track { Track { clips: Vec::new(), music: Vec::new() } }
+    pub fn new() -> Track { Track { clips: Vec::new(), music: Vec::new(), titles: Vec::new() } }
     pub fn duration(&self) -> i64 {
         let mut t = 0;
         for c in self.clips.iter() { t += c.len; }
@@ -102,35 +198,10 @@ impl Track {
     }
 
     pub fn sound(&self, id: u32) -> Option<usize> { self.music.iter().position(|s| s.id == id) }
-    /// The free time around a sound: where the one before it ends, and where the next one starts.
-    pub fn around(&self, at: usize) -> (i64, i64) {
-        (if at > 0 { self.music[at - 1].end() } else { 0 }, if at + 1 < self.music.len() { self.music[at + 1].start } else { i64::MAX })
-    }
-    /// The start nearest to `start` at which `len` is free, not counting the sound `but`.
-    pub fn room(&self, start: i64, len: i64, but: u32) -> i64 {
-        let mut free = 0;
-        let mut best: Option<i64> = None;
-        let mut try_gap = |low: i64, high: i64| {
-            if high - low < len { return; }
-            let t = if start < low { low } else if start > high - len { high - len } else { start };
-            let nearer = match best { Some(b) => (t - start).abs() < (b - start).abs(), None => true };
-            if nearer { best = Some(t); }
-        };
-        for s in self.music.iter() {
-            if s.id == but { continue; }
-            try_gap(free, s.start);
-            free = s.end();
-        }
-        try_gap(free, i64::MAX / 2);
-        best.unwrap_or(free)
-    }
+    pub fn title(&self, id: u32) -> Option<usize> { self.titles.iter().position(|s| s.id == id) }
     fn put(&mut self, sound: Sound) -> bool {
         if !sound.valid() { return false; }
-        let at = self.music.iter().take_while(|s| s.start < sound.start).count();
-        if at > 0 && self.music[at - 1].end() > sound.start { return false; }
-        if at < self.music.len() && sound.end() > self.music[at].start { return false; }
-        self.music.insert(at, sound);
-        true
+        match place(&self.music, &sound) { Some(at) => { self.music.insert(at, sound); true } None => false }
     }
 
     /// Applies an edit and returns the one that undoes it. An edit that makes no sense changes nothing.
@@ -209,6 +280,7 @@ impl Track {
                 let old = self.music[at];
                 if offset < MIN_LEN || old.len - offset < MIN_LEN || self.sound(new).is_some() { return None; }
                 self.music[at].len = offset;
+                self.music[at].fade = 0; // it goes on in the second part
                 self.music.insert(at + 1, Sound { id: new, start: old.start + offset, from: old.from + offset, len: old.len - offset, ..old });
                 Some(Edit::JoinSound { id })
             }
@@ -219,7 +291,27 @@ impl Track {
                 if a.media != b.media || a.end() != b.start || a.from + a.len != b.from { return None; }
                 self.music.remove(at + 1);
                 self.music[at].len = a.len + b.len;
+                self.music[at].fade = b.fade;
                 Some(Edit::SplitSound { id, offset: a.len, new: b.id })
+            }
+            Edit::AddTitle { title } => {
+                if self.title(title.id).is_some() || !title.valid() { return None; }
+                let (at, id) = (place(&self.titles, &title)?, title.id);
+                self.titles.insert(at, title);
+                Some(Edit::DeleteTitle { id })
+            }
+            Edit::DeleteTitle { id } => {
+                let at = self.title(id)?;
+                Some(Edit::AddTitle { title: self.titles.remove(at) })
+            }
+            Edit::SetTitle { title } => {
+                let at = self.title(title.id)?;
+                if self.titles[at] == title || !title.valid() { return None; }
+                let old = self.titles.remove(at);
+                match place(&self.titles, &title) {
+                    Some(to) => { self.titles.insert(to, title); Some(Edit::SetTitle { title: old }) }
+                    None => { self.titles.insert(at, old); None }
+                }
             }
         }
     }
@@ -252,6 +344,8 @@ impl History {
             None => false,
         }
     }
+    /// The edit that the next undo, or redo, applies.
+    pub fn next(&self, back: bool) -> Option<&Edit> { if back { self.undo.last() } else { self.redo.last() } }
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
     pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
 }

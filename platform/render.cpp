@@ -274,22 +274,10 @@ RE_API int32_t re_texture_render(const ReQuad* q, size_t n, uint32_t w, uint32_t
     return *tex ? RE_OK : RE_BUSY;
 }
 
-RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h) {
-    std::wstring s = widen(text, len);
-    Com<IDWriteTextFormat> f;
-    Com<IDWriteTextLayout> lay;
-    HRESULT hr = g_dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL, px, L"vi-VN", f.put());
-    if (SUCCEEDED(hr)) hr = g_dw->CreateTextLayout(s.data(), (UINT32)s.size(), f.p, 4096, 1024, lay.put());
-    if (FAILED(hr)) return fail("text layout", hr);
-    lay->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    DWRITE_TEXT_METRICS m;
-    lay->GetMetrics(&m);
-    *w = (uint32_t)ceilf(m.widthIncludingTrailingWhitespace) + 2;
-    *h = (uint32_t)ceilf(m.height);
-    if (*w > 4096) *w = 4096;
-    if (!*h) *h = 1;
-    D3D11_TEXTURE2D_DESC d{*w, *h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+// Draws a layout in white on a texture of its own, `left` pixels in from its side.
+static int32_t raster(IDWriteTextLayout* lay, float left, float scale, uint32_t w, uint32_t h, uint64_t* tex) {
+    HRESULT hr;
+    D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
         D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
     Com<ID3D11Texture2D> t;
     Com<ID3D11ShaderResourceView> v;
@@ -306,12 +294,78 @@ RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* 
     D2D1_COLOR_F white{1, 1, 1, 1}, clear{0, 0, 0, 0};
     if (FAILED(hr = rt->CreateSolidColorBrush(&white, nullptr, br.put()))) return fail("text brush", hr);
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    D2D1_MATRIX_3X2_F m{};
+    m._11 = m._22 = scale;
     rt->BeginDraw();
     rt->Clear(&clear);
-    rt->DrawTextLayout(D2D1_POINT_2F{1, 0}, lay.p, br.p, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    rt->SetTransform(&m);
+    rt->DrawTextLayout(D2D1_POINT_2F{left, 0}, lay, br.p, D2D1_DRAW_TEXT_OPTIONS_NONE);
     if (FAILED(hr = rt->EndDraw())) return fail("text draw", hr);
     *tex = tex_add(t, v, {});
     return *tex ? RE_OK : RE_BUSY;
+}
+static HRESULT layout(const std::wstring& s, float px, float max_w, bool bold, Com<IDWriteTextLayout>& lay) {
+    Com<IDWriteTextFormat> f;
+    HRESULT hr = g_dw->CreateTextFormat(L"Segoe UI", nullptr, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"vi-VN", f.put());
+    return FAILED(hr) ? hr : g_dw->CreateTextLayout(s.data(), (UINT32)s.size(), f.p, max_w, 4096, lay.put());
+}
+static uint32_t texels(float x) { return x < 1 ? 1 : x > 4096 ? 4096 : (uint32_t)ceilf(x); }
+
+RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h) {
+    Com<IDWriteTextLayout> lay;
+    HRESULT hr = layout(widen(text, len), px, 4096, false, lay);
+    if (FAILED(hr)) return fail("text layout", hr);
+    lay->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    DWRITE_TEXT_METRICS m;
+    lay->GetMetrics(&m);
+    *w = texels(ceilf(m.widthIncludingTrailingWhitespace) + 2);
+    *h = texels(m.height);
+    return raster(lay.p, 1, 1, *w, *h, tex);
+}
+
+// A layout of several lines, and how far to the right it is drawn on its texture. Letters may lean out of their box.
+static HRESULT lines(const std::wstring& s, float px, float max_w, uint32_t kind, Com<IDWriteTextLayout>& lay, DWRITE_TEXT_METRICS& m, float& left) {
+    HRESULT hr = layout(s, px, max_w, kind == 1, lay);
+    if (FAILED(hr)) return hr;
+    if (kind == 1) lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    hr = lay->GetMetrics(&m);
+    left = ceilf(px * 0.1f) - m.left;
+    return hr;
+}
+RE_API int32_t re_lines_raster(const char* text, size_t len, float px, float max_w, float scale, uint32_t kind, uint64_t* tex, uint32_t* w, uint32_t* h) {
+    Com<IDWriteTextLayout> lay;
+    DWRITE_TEXT_METRICS m;
+    float left;
+    HRESULT hr = lines(widen(text, len), px, max_w, kind, lay, m, left);
+    if (FAILED(hr)) return fail("text layout", hr);
+    *w = texels((m.width + 2 * (left + m.left)) * scale);
+    *h = texels(m.height * scale);
+    return raster(lay.p, left, scale, *w, *h, tex);
+}
+RE_API int32_t re_lines_caret(const char* text, size_t len, float px, float max_w, uint32_t kind, size_t at, float* x, float* y, float* h) {
+    Com<IDWriteTextLayout> lay;
+    DWRITE_TEXT_METRICS m;
+    DWRITE_HIT_TEST_METRICS hit;
+    float left;
+    HRESULT hr = lines(widen(text, len), px, max_w, kind, lay, m, left);
+    if (SUCCEEDED(hr)) hr = lay->HitTestTextPosition((UINT32)widen(text, at < len ? at : len).size(), FALSE, x, y, &hit);
+    if (FAILED(hr)) return fail("caret", hr);
+    *x += left;
+    *h = hit.height;
+    return RE_OK;
+}
+RE_API size_t re_lines_index(const char* text, size_t len, float px, float max_w, uint32_t kind, float x, float y) {
+    std::wstring s = widen(text, len);
+    Com<IDWriteTextLayout> lay;
+    DWRITE_TEXT_METRICS m;
+    DWRITE_HIT_TEST_METRICS hit;
+    BOOL after = FALSE, in = FALSE;
+    float left;
+    if (FAILED(lines(s, px, max_w, kind, lay, m, left)) || FAILED(lay->HitTestPoint(x - left, y, &after, &in, &hit))) return len;
+    size_t n = hit.textPosition + (after ? hit.length : 0);
+    if (n >= s.size()) return len;
+    return n ? (size_t)WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)n, nullptr, 0, nullptr, nullptr) : 0;
 }
 
 RE_API size_t re_adapter_name(char* out, size_t cap) {
