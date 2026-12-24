@@ -1,0 +1,175 @@
+//! Every call into re_platform.dll, and nothing else that is unsafe. Mirrors platform/re_platform.h.
+
+pub const CLOSE: u32 = 1;
+pub const MOVE: u32 = 3;
+pub const DOWN: u32 = 4;
+pub const UP: u32 = 5;
+pub const KEY: u32 = 7;
+pub const DROP: u32 = 9;
+
+pub const BUSY: i32 = -3;
+pub const EOS: i32 = -4;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Event { pub kind: u32, pub x: i32, pub y: i32, pub code: u32, pub mods: u32, pub wheel: f32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Quad {
+    pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub u: f32, pub v: f32, pub uw: f32, pub vh: f32,
+    pub color: u32, pub radius: f32, pub kind: u32, pub turns: u32, pub tex: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Frame { pub tex: u64, pub pts: i64, pub dur: i64, pub w: u32, pub h: u32, pub tex_w: u32, pub tex_h: u32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Info { pub duration: i64, pub w: u32, pub h: u32, pub fps_num: u32, pub fps_den: u32, pub turns: u32, pub hardware: u32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Memory { pub private_ws: u64, pub private_bytes: u64, pub vram: u64 }
+
+unsafe extern "C" {
+    fn re_abi_version() -> u32;
+    fn re_init(w: u32, h: u32, adapter: u32, visible: u32) -> i32;
+    fn re_shutdown();
+    fn re_last_error(out: *mut u8, cap: usize) -> usize;
+    fn re_adapter_name(out: *mut u8, cap: usize) -> usize;
+    fn re_memory_stats(out: *mut Memory) -> i32;
+    fn re_wait_events(out: *mut Event, cap: u32, timeout_ms: u32, count: *mut u32) -> i32;
+    fn re_wake();
+    fn re_keep_awake(on: u32) -> i32;
+    fn re_take_drop(out: *mut u8, cap: usize) -> usize;
+    fn re_open_dialog(out: *mut u8, cap: usize, len: *mut usize) -> i32;
+    fn re_window_size(w: *mut u32, h: *mut u32, scale: *mut f32);
+    fn re_frame_draw(quads: *const Quad, n: usize, clear: u32, vsync: u32) -> i32;
+    fn re_text_raster(text: *const u8, len: usize, px: f32, tex: *mut u64, w: *mut u32, h: *mut u32) -> i32;
+    fn re_texture_free(tex: u64) -> i32;
+    fn re_media_open(path: *const u8, len: usize, want: u32, out: *mut u64) -> i32;
+    fn re_media_info(media: u64, out: *mut Info) -> i32;
+    fn re_media_seek(media: u64, time: i64) -> i32;
+    fn re_media_read_video(media: u64, min_time: i64, out: *mut Frame) -> i32;
+    fn re_media_read_audio(media: u64, out: *mut f32, cap: u32, got: *mut u32, pts: *mut i64) -> i32;
+    fn re_media_close(media: u64) -> i32;
+    fn re_frame_release(tex: u64) -> i32;
+    fn re_audio_open() -> i32;
+    fn re_audio_wait_write(data: *const f32, frames: u32, written: *mut u32) -> i32;
+    fn re_audio_pause(paused: u32) -> i32;
+    fn re_audio_reset() -> i32;
+    fn re_audio_position(time: *mut i64) -> i32;
+    fn re_audio_close();
+}
+
+const PATH_CAP: usize = 98304;
+
+fn text(bytes: Vec<u8>, len: usize) -> String {
+    let mut b = bytes;
+    b.truncate(len);
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+pub fn version_ok() -> bool { unsafe { re_abi_version() == 2 } }
+pub fn init(w: u32, h: u32, adapter: u32) -> bool { unsafe { re_init(w, h, adapter, 1) == 0 } }
+pub fn shutdown() { unsafe { re_shutdown() } }
+pub fn last_error() -> String {
+    let mut b = vec![0u8; 256];
+    let n = unsafe { re_last_error(b.as_mut_ptr(), 256) };
+    text(b, n)
+}
+pub fn adapter_name() -> String {
+    let mut b = vec![0u8; 512];
+    let n = unsafe { re_adapter_name(b.as_mut_ptr(), 512) };
+    text(b, n)
+}
+pub fn memory() -> Memory {
+    let mut m = Memory { private_ws: 0, private_bytes: 0, vram: 0 };
+    unsafe { re_memory_stats(&mut m); }
+    m
+}
+pub fn wait_events(out: &mut Vec<Event>, timeout_ms: u32) {
+    let none = Event { kind: 0, x: 0, y: 0, code: 0, mods: 0, wheel: 0.0 };
+    out.clear();
+    out.resize(64, none);
+    let mut n = 0u32;
+    unsafe { re_wait_events(out.as_mut_ptr(), 64, timeout_ms, &mut n); }
+    out.truncate(n as usize);
+}
+pub fn keep_awake(on: bool) -> bool { unsafe { re_keep_awake(if on { 1 } else { 0 }) == 0 } }
+pub fn wake() { unsafe { re_wake() } }
+pub fn take_drop() -> Option<String> {
+    let mut b = vec![0u8; PATH_CAP];
+    let n = unsafe { re_take_drop(b.as_mut_ptr(), PATH_CAP) };
+    if n == 0 { None } else { Some(text(b, n)) }
+}
+pub fn open_dialog() -> Option<String> {
+    let mut b = vec![0u8; PATH_CAP];
+    let mut n = 0usize;
+    unsafe { re_open_dialog(b.as_mut_ptr(), PATH_CAP, &mut n); }
+    if n == 0 { None } else { Some(text(b, n)) }
+}
+pub fn window_size() -> (f32, f32, f32) {
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let mut s = 1.0f32;
+    unsafe { re_window_size(&mut w, &mut h, &mut s); }
+    (w as f32, h as f32, s)
+}
+pub fn draw(quads: &Vec<Quad>, clear: u32, vsync: bool) -> bool {
+    unsafe { re_frame_draw(quads.as_ptr(), quads.len(), clear, if vsync { 1 } else { 0 }) == 0 }
+}
+/// The texture, its width and its height.
+pub fn raster(s: &str, px: f32) -> Option<(u64, f32, f32)> {
+    let mut t = 0u64;
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let r = unsafe { re_text_raster(s.as_ptr(), s.len(), px, &mut t, &mut w, &mut h) };
+    if r == 0 { Some((t, w as f32, h as f32)) } else { None }
+}
+pub fn free_texture(t: u64) { unsafe { re_texture_free(t); } }
+
+/// One stream of a file. Closing it frees its frames.
+pub struct Media { handle: u64 }
+impl Media {
+    pub fn open(path: &str, want: u32) -> Result<Media, i32> {
+        let mut h = 0u64;
+        let r = unsafe { re_media_open(path.as_ptr(), path.len(), want, &mut h) };
+        if r == 0 { Ok(Media { handle: h }) } else { Err(r) }
+    }
+    pub fn info(&self) -> Info {
+        let mut i = Info { duration: 0, w: 0, h: 0, fps_num: 0, fps_den: 0, turns: 0, hardware: 0 };
+        unsafe { re_media_info(self.handle, &mut i); }
+        i
+    }
+    pub fn seek(&self, time: i64) -> bool { unsafe { re_media_seek(self.handle, time) == 0 } }
+    pub fn read_video(&self, min_time: i64) -> Result<Frame, i32> {
+        let mut f = Frame { tex: 0, pts: 0, dur: 0, w: 0, h: 0, tex_w: 0, tex_h: 0 };
+        let r = unsafe { re_media_read_video(self.handle, min_time, &mut f) };
+        if r == 0 { Ok(f) } else { Err(r) }
+    }
+    /// The number of stereo frames, and the time of the first.
+    pub fn read_audio(&self, out: &mut Vec<f32>) -> Result<(usize, i64), i32> {
+        let mut n = 0u32;
+        let mut t = 0i64;
+        let r = unsafe { re_media_read_audio(self.handle, out.as_mut_ptr(), (out.len() / 2) as u32, &mut n, &mut t) };
+        if r == 0 { Ok((n as usize, t)) } else { Err(r) }
+    }
+}
+impl Drop for Media { fn drop(&mut self) { unsafe { re_media_close(self.handle); } } }
+pub fn release(tex: u64) { unsafe { re_frame_release(tex); } }
+
+pub fn audio_open() -> bool { unsafe { re_audio_open() == 0 } }
+/// Writes frames `from..to`, and returns how many went in.
+pub fn audio_write(data: &Vec<f32>, from: usize, to: usize) -> Option<usize> {
+    let mut n = 0u32;
+    let part = &data[from * 2..to * 2];
+    let r = unsafe { re_audio_wait_write(part.as_ptr(), (to - from) as u32, &mut n) };
+    if r == 0 { Some(n as usize) } else { None }
+}
+pub fn audio_pause(paused: bool) -> bool { unsafe { re_audio_pause(if paused { 1 } else { 0 }) == 0 } }
+pub fn audio_reset() -> bool { unsafe { re_audio_reset() == 0 } }
+pub fn audio_position() -> i64 {
+    let mut t = 0i64;
+    unsafe { re_audio_position(&mut t); }
+    t
+}
+pub fn audio_close() { unsafe { re_audio_close() } }

@@ -1,0 +1,314 @@
+#include <initguid.h>
+#include "internal.h"
+#include <d2d1.h>
+#include <d3dcompiler.h>
+#include <dwrite.h>
+#include <psapi.h>
+#include <math.h>
+#include <vector>
+
+// PROCESS_MEMORY_COUNTERS_EX2, which mingw-w64's headers lack.
+struct Counters2 { PROCESS_MEMORY_COUNTERS_EX ex; SIZE_T private_ws; ULONG64 shared_commit; };
+
+static Com<ID3D11Device> g_dev;
+static Com<ID3D11DeviceContext> g_ctx;
+static Com<ID3D11Multithread> g_mt;
+static Com<IDXGIAdapter1> g_adapter;
+static Com<IDXGISwapChain1> g_swap;
+static HANDLE g_ready;  // signalled when the display can take another frame
+static Com<ID3D11RenderTargetView> g_rtv;
+static Com<ID3D11VertexShader> g_vs;
+static Com<ID3D11PixelShader> g_ps;
+static Com<ID3D11InputLayout> g_layout;
+static Com<ID3D11Buffer> g_inst, g_cb;
+static Com<ID3D11BlendState> g_blend;
+static Com<ID3D11SamplerState> g_samp;
+static Com<ID3D11RasterizerState> g_rast;
+static Com<ID2D1Factory> g_d2d;
+static Com<IDWriteFactory> g_dw;
+static uint32_t g_w, g_h;
+static const uint32_t MAX_QUADS = 4096;
+
+struct Slot { uint32_t gen = 1; bool used = false; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> a, b; };
+static Slot g_slots[512];
+static SRWLOCK g_slot_lock = SRWLOCK_INIT;
+
+GpuLock::GpuLock() { g_mt->Enter(); }
+GpuLock::~GpuLock() { g_mt->Leave(); }
+ID3D11Device* gpu() { return g_dev.p; }
+ID3D11DeviceContext* gpu_ctx() { return g_ctx.p; }
+
+uint64_t tex_add(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID3D11ShaderResourceView> b) {
+    Lock l(g_slot_lock);
+    for (uint32_t i = 0; i < 512; i++) {
+        Slot& s = g_slots[i];
+        if (s.used) continue;
+        s.used = true;
+        s.t = std::move(t); s.a = std::move(a); s.b = std::move(b);
+        return ((uint64_t)s.gen << 32) | (i + 1);
+    }
+    return 0;
+}
+static Slot* find(uint64_t h) {
+    uint32_t i = (uint32_t)h - 1;
+    return i < 512 && g_slots[i].used && g_slots[i].gen == (uint32_t)(h >> 32) ? &g_slots[i] : nullptr;
+}
+bool tex_remove(uint64_t h) {
+    Lock l(g_slot_lock);
+    Slot* s = find(h);
+    if (!s) return false;
+    s->used = false; s->gen++;
+    s->t.reset(); s->a.reset(); s->b.reset();
+    return true;
+}
+RE_API int32_t re_texture_free(uint64_t h) { return tex_remove(h) ? RE_OK : RE_BAD_HANDLE; }
+
+static const char SHADER[] = R"(
+cbuffer C : register(b0) { float2 screen; float2 pad; };
+struct I { float4 r : R; float4 uv : U; float4 col : C; float rad : D; uint kind : K; uint turns : T; uint id : SV_VertexID; };
+struct O { float4 p : SV_Position; float2 uv : U; float2 q : Q; nointerpolation float2 half_ : H;
+           nointerpolation float4 col : C; nointerpolation float rad : D; nointerpolation uint kind : K; };
+O vs(I i) {
+    float2 c = float2(i.id & 1, i.id >> 1);
+    O o;
+    float2 p = i.r.xy + c * i.r.zw;
+    o.p = float4(p.x / screen.x * 2 - 1, 1 - p.y / screen.y * 2, 0, 1);
+    float2 t = c;
+    if (i.turns == 1) t = float2(c.y, 1 - c.x);
+    if (i.turns == 2) t = 1 - c;
+    if (i.turns == 3) t = float2(1 - c.y, c.x);
+    o.uv = i.uv.xy + t * i.uv.zw;
+    o.half_ = i.r.zw / 2;
+    o.q = (c - 0.5) * i.r.zw;
+    o.col = i.col; o.rad = i.rad; o.kind = i.kind;
+    return o;
+}
+Texture2D a : register(t0); Texture2D b : register(t1); SamplerState s : register(s0);
+float4 ps(O i) : SV_Target {
+    float2 d = abs(i.q) - i.half_ + i.rad;
+    float cover = i.rad > 0 ? saturate(0.5 - (length(max(d, 0)) + min(max(d.x, d.y), 0) - i.rad)) : 1;
+    float4 c = i.col;
+    if (i.kind == 1) c.a *= a.Sample(s, i.uv).a;
+    if (i.kind >= 2) {
+        float y = 1.164384 * (a.Sample(s, i.uv).r - 0.062745);
+        float2 q = b.Sample(s, i.uv).rg - 0.501961;
+        c.rgb = i.kind == 2 ? float3(y + 1.792741 * q.y, y - 0.213249 * q.x - 0.532909 * q.y, y + 2.112402 * q.x)
+                            : float3(y + 1.596027 * q.y, y - 0.391762 * q.x - 0.812968 * q.y, y + 2.017232 * q.x);
+        c.a = 1;
+    }
+    c.a *= cover;
+    return float4(saturate(c.rgb) * c.a, c.a);
+})";
+
+static int32_t make_shaders() {
+    HMODULE lib = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!lib) return fail("d3dcompiler_47", HRESULT_FROM_WIN32(GetLastError()));
+    auto compile = (pD3DCompile)(void*)GetProcAddress(lib, "D3DCompile");
+    HRESULT hr = E_FAIL;
+    {
+        Com<ID3DBlob> v, p, e;
+        hr = compile(SHADER, sizeof SHADER - 1, nullptr, nullptr, nullptr, "vs", "vs_5_0", 0, 0, v.put(), e.put());
+        if (SUCCEEDED(hr)) hr = compile(SHADER, sizeof SHADER - 1, nullptr, nullptr, nullptr, "ps", "ps_5_0", 0, 0, p.put(), e.put());
+        if (SUCCEEDED(hr)) hr = g_dev->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, g_vs.put());
+        if (SUCCEEDED(hr)) hr = g_dev->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, g_ps.put());
+        const auto F4 = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        const auto PI = D3D11_INPUT_PER_INSTANCE_DATA;
+        D3D11_INPUT_ELEMENT_DESC el[] = {
+            {"R", 0, F4, 0, offsetof(ReQuad, x), PI, 1}, {"U", 0, F4, 0, offsetof(ReQuad, u), PI, 1},
+            {"C", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(ReQuad, color), PI, 1},
+            {"D", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(ReQuad, radius), PI, 1},
+            {"K", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(ReQuad, kind), PI, 1},
+            {"T", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(ReQuad, turns), PI, 1}};
+        if (SUCCEEDED(hr)) hr = g_dev->CreateInputLayout(el, 6, v->GetBufferPointer(), v->GetBufferSize(), g_layout.put());
+    }
+    FreeLibrary(lib);  // the compiler is large and is not needed again
+    return SUCCEEDED(hr) ? RE_OK : fail("shader", hr);
+}
+
+int32_t render_create(HWND hwnd, uint32_t adapter) {
+    Com<IDXGIFactory2> f;
+    HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory2), (void**)f.put());
+    if (FAILED(hr)) return fail("DXGI", hr);
+    if (FAILED(hr = f->EnumAdapters1(adapter, g_adapter.put()))) return fail("no such adapter", hr);
+    hr = D3D11CreateDevice(g_adapter.p, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, g_dev.put(), nullptr, g_ctx.put());
+    if (FAILED(hr)) return fail("D3D11CreateDevice", hr);
+    if (FAILED(hr = g_ctx.as(g_mt))) return fail("ID3D11Multithread", hr);
+    g_mt->SetMultithreadProtected(TRUE);
+    DXGI_SWAP_CHAIN_DESC1 d{};
+    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    d.BufferCount = 2;
+    d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    d.Scaling = DXGI_SCALING_NONE;
+    d.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    if (FAILED(hr = f->CreateSwapChainForHwnd(g_dev.p, hwnd, &d, nullptr, nullptr, g_swap.put()))) return fail("swap chain", hr);
+    f->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+    Com<IDXGISwapChain2> s2;
+    if (FAILED(hr = g_swap.as(s2))) return fail("IDXGISwapChain2", hr);
+    s2->SetMaximumFrameLatency(1);
+    g_ready = s2->GetFrameLatencyWaitableObject();
+    if (int32_t r = make_shaders()) return r;
+    D3D11_BUFFER_DESC b{MAX_QUADS * sizeof(ReQuad), D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+    if (FAILED(hr = g_dev->CreateBuffer(&b, nullptr, g_inst.put()))) return fail("buffer", hr);
+    b.ByteWidth = 16;
+    b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(hr = g_dev->CreateBuffer(&b, nullptr, g_cb.put()))) return fail("buffer", hr);
+    D3D11_BLEND_DESC bl{};
+    bl.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD,
+        D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
+    if (FAILED(hr = g_dev->CreateBlendState(&bl, g_blend.put()))) return fail("blend", hr);
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(hr = g_dev->CreateSamplerState(&sd, g_samp.put()))) return fail("sampler", hr);
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    if (FAILED(hr = g_dev->CreateRasterizerState(&rd, g_rast.put()))) return fail("rasterizer", hr);
+    hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, __uuidof(ID2D1Factory), nullptr, (void**)g_d2d.put());
+    if (FAILED(hr)) return fail("Direct2D", hr);
+    hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)g_dw.put());
+    return FAILED(hr) ? fail("DirectWrite", hr) : RE_OK;
+}
+
+void render_destroy() {
+    for (Slot& s : g_slots) if (s.used) { s.used = false; s.gen++; s.t.reset(); s.a.reset(); s.b.reset(); }
+    g_dw.reset(); g_d2d.reset(); g_rast.reset(); g_samp.reset(); g_blend.reset(); g_cb.reset(); g_inst.reset();
+    g_layout.reset(); g_ps.reset(); g_vs.reset(); g_rtv.reset(); g_swap.reset();
+    if (g_ready) CloseHandle(g_ready);
+    g_ready = nullptr;
+    g_adapter.reset(); g_mt.reset();
+    if (g_ctx) { g_ctx->ClearState(); g_ctx->Flush(); }
+    g_ctx.reset(); g_dev.reset();
+    g_w = g_h = 0;
+}
+
+RE_API int32_t re_frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
+    RECT r{};
+    GetClientRect(window_handle(), &r);
+    if (r.right <= 0 || r.bottom <= 0) return RE_BUSY;  // minimized
+    if (n > MAX_QUADS) n = MAX_QUADS;
+    // Present holds D3D's lock while it waits for the display, which would stop the decoder. So wait here, with no
+    // lock, and Present returns at once. Every Present needs its own wait, or the count would run ahead.
+    WaitForSingleObject(g_ready, 100);
+    HRESULT hr;
+    {
+        GpuLock g;
+        if (!g_rtv || g_w != (uint32_t)r.right || g_h != (uint32_t)r.bottom) {
+            g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+            g_rtv.reset();
+            g_w = r.right; g_h = r.bottom;
+            if (FAILED(hr = g_swap->ResizeBuffers(0, g_w, g_h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT))) return fail("ResizeBuffers", hr);
+            Com<ID3D11Texture2D> back;
+            if (FAILED(hr = g_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)back.put()))) return fail("GetBuffer", hr);
+            if (FAILED(hr = g_dev->CreateRenderTargetView(back.p, nullptr, g_rtv.put()))) return fail("target", hr);
+        }
+        float c[4] = {(clear & 255) / 255.f, (clear >> 8 & 255) / 255.f, (clear >> 16 & 255) / 255.f, 1};
+        g_ctx->OMSetRenderTargets(1, &g_rtv.p, nullptr);
+        g_ctx->ClearRenderTargetView(g_rtv.p, c);
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (FAILED(hr = g_ctx->Map(g_cb.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return fail("Map", hr);
+        float s[4] = {(float)g_w, (float)g_h, 0, 0};
+        memcpy(m.pData, s, 16);
+        g_ctx->Unmap(g_cb.p, 0);
+        if (n) {
+            if (FAILED(hr = g_ctx->Map(g_inst.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return fail("Map", hr);
+            memcpy(m.pData, q, n * sizeof(ReQuad));
+            g_ctx->Unmap(g_inst.p, 0);
+        }
+        D3D11_VIEWPORT vp{0, 0, (float)g_w, (float)g_h, 0, 1};
+        UINT stride = sizeof(ReQuad), zero = 0;
+        g_ctx->RSSetViewports(1, &vp);
+        g_ctx->RSSetState(g_rast.p);
+        g_ctx->OMSetBlendState(g_blend.p, nullptr, ~0u);
+        g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        g_ctx->IASetInputLayout(g_layout.p);
+        g_ctx->IASetVertexBuffers(0, 1, &g_inst.p, &stride, &zero);
+        g_ctx->VSSetShader(g_vs.p, nullptr, 0);
+        g_ctx->VSSetConstantBuffers(0, 1, &g_cb.p);
+        g_ctx->PSSetShader(g_ps.p, nullptr, 0);
+        g_ctx->PSSetSamplers(0, 1, &g_samp.p);
+        Lock l(g_slot_lock);
+        for (size_t i = 0; i < n;) {
+            size_t k = i + 1;
+            while (k < n && q[k].tex == q[i].tex) k++;
+            Slot* t = q[i].tex ? find(q[i].tex) : nullptr;
+            if (t || !q[i].tex) {  // a stale texture draws nothing
+                ID3D11ShaderResourceView* v[2] = {t ? t->a.p : nullptr, t ? t->b.p : nullptr};
+                g_ctx->PSSetShaderResources(0, 2, v);
+                g_ctx->DrawInstanced(4, (UINT)(k - i), 0, (UINT)i);
+            }
+            i = k;
+        }
+        ID3D11ShaderResourceView* none[2] = {};
+        g_ctx->PSSetShaderResources(0, 2, none);
+    }
+    hr = g_swap->Present(vsync ? 1 : 0, 0);
+    return FAILED(hr) ? fail("Present", hr) : RE_OK;
+}
+
+RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h) {
+    std::wstring s = widen(text, len);
+    Com<IDWriteTextFormat> f;
+    Com<IDWriteTextLayout> lay;
+    HRESULT hr = g_dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, px, L"vi-VN", f.put());
+    if (SUCCEEDED(hr)) hr = g_dw->CreateTextLayout(s.data(), (UINT32)s.size(), f.p, 4096, 1024, lay.put());
+    if (FAILED(hr)) return fail("text layout", hr);
+    lay->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    DWRITE_TEXT_METRICS m;
+    lay->GetMetrics(&m);
+    *w = (uint32_t)ceilf(m.widthIncludingTrailingWhitespace) + 2;
+    *h = (uint32_t)ceilf(m.height);
+    if (*w > 4096) *w = 4096;
+    if (!*h) *h = 1;
+    D3D11_TEXTURE2D_DESC d{*w, *h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    Com<ID3D11Texture2D> t;
+    Com<ID3D11ShaderResourceView> v;
+    Com<IDXGISurface> surf;
+    Com<ID2D1RenderTarget> rt;
+    Com<ID2D1SolidColorBrush> br;
+    if (FAILED(hr = g_dev->CreateTexture2D(&d, nullptr, t.put()))) return fail("text texture", hr);
+    if (FAILED(hr = g_dev->CreateShaderResourceView(t.p, nullptr, v.put()))) return fail("text view", hr);
+    if (FAILED(hr = t.as(surf))) return fail("text surface", hr);
+    GpuLock g;
+    D2D1_RENDER_TARGET_PROPERTIES p{D2D1_RENDER_TARGET_TYPE_DEFAULT, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED},
+        96, 96, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT};
+    if (FAILED(hr = g_d2d->CreateDxgiSurfaceRenderTarget(surf.p, &p, rt.put()))) return fail("text target", hr);
+    D2D1_COLOR_F white{1, 1, 1, 1}, clear{0, 0, 0, 0};
+    if (FAILED(hr = rt->CreateSolidColorBrush(&white, nullptr, br.put()))) return fail("text brush", hr);
+    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    rt->BeginDraw();
+    rt->Clear(&clear);
+    rt->DrawTextLayout(D2D1_POINT_2F{1, 0}, lay.p, br.p, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    if (FAILED(hr = rt->EndDraw())) return fail("text draw", hr);
+    *tex = tex_add(t, v, {});
+    return *tex ? RE_OK : RE_BUSY;
+}
+
+RE_API size_t re_adapter_name(char* out, size_t cap) {
+    DXGI_ADAPTER_DESC1 d{};
+    if (g_adapter) g_adapter->GetDesc1(&d);
+    return narrow(d.Description, out, cap);
+}
+RE_API int32_t re_memory_stats(ReMemory* out) {
+    Counters2 c{};
+    c.ex.cb = sizeof c;
+    *out = {};
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&c, sizeof c))
+        return fail("GetProcessMemoryInfo", HRESULT_FROM_WIN32(GetLastError()));
+    out->private_ws = c.private_ws;
+    out->private_bytes = c.ex.PrivateUsage;
+    Com<IDXGIAdapter3> a;
+    DXGI_QUERY_VIDEO_MEMORY_INFO i{}, k{};
+    if (g_adapter && SUCCEEDED(g_adapter.as(a))) {
+        a->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &i);
+        a->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &k);
+        out->vram = i.CurrentUsage + k.CurrentUsage;
+    }
+    return RE_OK;
+}

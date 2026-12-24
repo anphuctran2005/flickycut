@@ -1,0 +1,118 @@
+// Tests re_platform.dll with no Rattle in the process, so that a fault can be blamed on one side.
+//   test_platform video FILE FRAMES TURNS   FRAMES 0: a damaged file, only must not crash
+//   test_platform audio FILE SECONDS
+//   test_platform core
+#include "re_platform.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vector>
+
+static int bad = 0;
+#define CHECK(c) do { if (!(c)) { char e[200]; size_t n = re_last_error(e, 199); e[n] = 0; \
+    printf("  FAIL line %d: %s [%s]\n", __LINE__, #c, e); bad++; } } while (0)
+
+static void video(const char* f, int frames, uint32_t turns) {
+    uint64_t m = 0;
+    int32_t r = re_media_open(f, strlen(f), 1, &m);
+    if (!frames && r) { printf("  refused: %d\n", r); return; }
+    CHECK(r == 0);
+    if (r) return;
+    ReMediaInfo i;
+    CHECK(re_media_info(m, &i) == 0 && i.w && i.h && i.duration > 0);
+    CHECK(!frames || i.turns == turns);
+    std::vector<int64_t> at;
+    ReFrame x;
+    int64_t last = -1;
+    while ((r = re_media_read_video(m, -1, &x)) == 0) {
+        CHECK(x.pts > last);
+        last = x.pts;
+        at.push_back(x.pts);
+        CHECK(re_frame_release(x.tex) == 0);
+    }
+    re_media_info(m, &i);
+    printf("  %s: %ux%u, %zu frames, turns %u, hardware %u, end %d\n", f, i.w, i.h, at.size(), i.turns, i.hardware, r);
+    if (!frames) { re_media_close(m); return; }
+    CHECK(r == RE_EOS);
+    CHECK((int)at.size() == frames);
+    srand(7);
+    for (int k = 0; k < 25 && at.size() > 2; k++) {  // a seek gives the frame that is on screen at that time
+        size_t n = rand() % (at.size() - 1);
+        int64_t t = (at[n] + at[n + 1]) / 2;
+        CHECK(re_media_seek(m, t) == 0);
+        CHECK(re_media_read_video(m, t, &x) == 0);
+        if (x.pts != at[n]) { printf("  FAIL seek %lld gave %lld, not %lld\n", (long long)t, (long long)x.pts, (long long)at[n]); bad++; }
+        re_frame_release(x.tex);
+    }
+    CHECK(re_media_seek(m, 0) == 0);
+    ReFrame held[8];
+    for (auto& h : held) CHECK(re_media_read_video(m, -1, &h) == 0);
+    CHECK(re_media_read_video(m, -1, &x) == RE_BUSY);  // the limit on held frames
+    CHECK(re_frame_release(held[0].tex) == 0);
+    CHECK(re_frame_release(held[0].tex) == RE_BAD_HANDLE);  // a stale handle is refused
+    CHECK(re_media_read_video(m, -1, &x) == 0);
+    CHECK(re_media_close(m) == 0);
+    CHECK(re_media_close(m) == RE_BAD_HANDLE);
+    CHECK(re_frame_release(x.tex) == RE_BAD_HANDLE);  // closing frees its frames
+}
+
+static void audio(const char* f, double seconds) {
+    uint64_t m = 0;
+    int32_t r = re_media_open(f, strlen(f), 2, &m);
+    if (seconds == 0) { CHECK(r == RE_NO_STREAM); return; }
+    CHECK(r == 0);
+    if (r) return;
+    static float b[2 * 4800];
+    uint32_t got;
+    int64_t pts, n = 0;
+    float peak = 0;
+    while ((r = re_media_read_audio(m, b, 4800, &got, &pts)) == 0) {
+        n += got;
+        for (uint32_t i = 0; i < got * 2; i++) if (b[i] > peak) peak = b[i];
+    }
+    printf("  %s: %.3f s, peak %.3f\n", f, n / 48000.0, peak);
+    CHECK(r == RE_EOS && peak > 0.05f && peak < 0.5f);
+    CHECK(n / 48000.0 > seconds - 0.1 && n / 48000.0 < seconds + 0.1);
+    re_media_close(m);
+}
+
+static void core() {
+    CHECK(re_abi_version() == RE_ABI);
+    CHECK(re_keep_awake(1) == 0 && re_keep_awake(0) == 0);
+    uint64_t t[3], z;
+    uint32_t w, h;
+    const char* s = "Tiếng Việt: ắ ằ ẵ ậ ễ ộ ự đ";
+    for (auto& x : t) CHECK(re_text_raster(s, strlen(s), 16, &x, &w, &h) == 0 && w > 100 && h > 10);
+    ReQuad q[2] = {{0, 0, 50, 50, 0, 0, 1, 1, 0xff0000ff, 8, 0, 0, 0}, {5, 5, (float)w, (float)h, 0, 0, 1, 1, ~0u, 0, 1, 0, t[0]}};
+    CHECK(re_frame_draw(q, 2, 0xff202020, 0) == 0);
+    CHECK(re_texture_free(t[0]) == 0 && re_texture_free(t[0]) == RE_BAD_HANDLE);
+    CHECK(re_frame_draw(q, 2, 0xff202020, 0) == 0);  // draws with a stale handle
+    CHECK(re_text_raster("", 0, 16, &z, &w, &h) == 0);
+    CHECK(re_media_open("no such file", 12, 1, &z) < 0);
+    ReMemory mem;
+    CHECK(re_memory_stats(&mem) == 0 && mem.private_ws > 0);
+    printf("  private working set %.1f MB, vram %.1f MB\n", mem.private_ws / 1e6, mem.vram / 1e6);
+    CHECK(re_audio_open() == 0);
+    std::vector<float> quiet(9600);
+    uint32_t n;
+    int64_t a = 0;
+    CHECK(re_audio_wait_write(quiet.data(), 4800, &n) == 0 && n > 0);
+    CHECK(re_audio_pause(0) == 0);
+    for (int i = 0; i < 40 && a <= 0; i++) { CHECK(re_audio_wait_write(quiet.data(), 4800, &n) == 0); re_audio_position(&a); }
+    CHECK(a > 0);  // the clock runs
+    CHECK(re_audio_reset() == 0 && re_audio_position(&a) == 0 && a == 0);
+}
+
+int main(int n, char** v) {
+    uint32_t adapter = getenv("RE_ADAPTER") ? atoi(getenv("RE_ADAPTER")) : 0;
+    int32_t r = re_init(800, 600, adapter, 0);
+    CHECK(r == 0);
+    if (!r) {
+        if (n == 5 && !strcmp(v[1], "video")) video(v[2], atoi(v[3]), atoi(v[4]));
+        else if (n == 4 && !strcmp(v[1], "audio")) audio(v[2], atof(v[3]));
+        else core();
+        re_shutdown();
+    }
+    printf("%s\n", bad ? "FAILED" : "ok");
+    return bad != 0;
+}

@@ -1,0 +1,28 @@
+# Makes the sample files in out\media with ffmpeg, those that don't depend on each other at the same time.
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path (Split-Path $PSScriptRoot) 'out\media'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Set-Location $dir
+function Invoke-All([string[]]$commands) {
+    $all = $commands | ForEach-Object { $p = Start-Process ffmpeg "-v error -y $_" -NoNewWindow -PassThru; $null = $p.Handle; $p }
+    foreach ($p in $all) { $p.WaitForExit(); if ($p.ExitCode) { throw 'ffmpeg failed' } }
+}
+function Copy-Start($from, $to, [int]$bytes) {
+    $all = [IO.File]::ReadAllBytes("$dir\$from")
+    $part = New-Object byte[] $bytes
+    [Array]::Copy($all, $part, $bytes)
+    [IO.File]::WriteAllBytes("$dir\$to", $part)
+}
+$fast = '-c:v libx264 -preset ultrafast -pix_fmt yuv420p -bf 2'
+Invoke-All @(
+    '-f lavfi -i testsrc2=s=1920x1080:r=60:d=60 -f lavfi -i sine=440:r=48000:d=60 -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v 12M -g 60 -c:a aac -shortest hd60.mp4'
+    "-f lavfi -i testsrc2=s=1280x720:r=30000/1001:d=5 -f lavfi -i sine=440:r=44100:d=5 $fast -c:a aac ntsc.mp4"
+    "-f lavfi -i testsrc2=s=1280x720:r=30:d=6 -vf `"select='if(lt(t,3),1,not(mod(n,3)))'`" -fps_mode vfr $fast vfr_silent.mp4"
+    "-f lavfi -i testsrc2=s=1280x720:r=30:d=4 $fast r0.mp4")
+Invoke-All @(
+    '-i hd60.mp4 -t 10 -c copy -movflags +faststart fs.mp4'
+    '-i hd60.mp4 -c:v copy -af volume=0.03 -c:a aac bench60.mp4'   # quiet, as measuring plays it aloud
+    '-display_rotation 90 -i r0.mp4 -c copy rot90.mp4')
+Copy-Start 'fs.mp4' 'truncated.mp4' ([int]((Get-Item fs.mp4).Length / 2))
+Copy-Start 'hd60.mp4' 'cut_nomoov.mp4' 6000000
+# For the 10 minute run: ffmpeg -stream_loop 10 -i bench60.mp4 -t 610 -c copy bench600.mp4 (about 920 MB)

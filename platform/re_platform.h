@@ -1,0 +1,61 @@
+// The whole boundary between Rattle and Windows. Rattle always calls; nothing here calls back.
+// Functions return 0 or a negative RE_ code. Times are in Media Foundation's 100 ns units.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#define RE_API extern "C" __declspec(dllexport)
+#define RE_ABI 2
+
+enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6 };
+
+enum {
+    RE_EV_CLOSE = 1, RE_EV_RESIZE, RE_EV_MOVE, RE_EV_DOWN, RE_EV_UP, RE_EV_WHEEL, RE_EV_KEY, RE_EV_CHAR,
+    RE_EV_DROP, RE_EV_PAINT
+};
+struct ReEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; float wheel; };
+
+// kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601. color is 0xAABBGGRR.
+struct ReQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex; };
+
+struct ReFrame { uint64_t tex; int64_t pts, dur; uint32_t w, h, tex_w, tex_h; };
+struct ReMediaInfo { int64_t duration; uint32_t w, h, fps_num, fps_den, turns, hardware; };
+struct ReMemory { uint64_t private_ws, private_bytes, vram; };
+
+RE_API uint32_t re_abi_version();
+RE_API int32_t re_init(uint32_t w, uint32_t h, uint32_t adapter, uint32_t visible);
+RE_API void re_shutdown();
+RE_API size_t re_last_error(char* out, size_t cap);
+RE_API size_t re_adapter_name(char* out, size_t cap);
+RE_API int32_t re_memory_stats(ReMemory* out);
+
+RE_API int32_t re_wait_events(ReEvent* out, uint32_t cap, uint32_t timeout_ms, uint32_t* count);
+RE_API void re_wake();
+// Keeps the display on, for the calling thread's playback. Called by the main thread only.
+RE_API int32_t re_keep_awake(uint32_t on);
+RE_API size_t re_take_drop(char* out, size_t cap);
+RE_API int32_t re_open_dialog(char* out, size_t cap, size_t* len);
+RE_API void re_window_size(uint32_t* w, uint32_t* h, float* scale);
+
+RE_API int32_t re_frame_draw(const ReQuad* quads, size_t n, uint32_t clear, uint32_t vsync);
+RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h);
+RE_API int32_t re_texture_free(uint64_t tex);
+
+// want: 1 video, 2 audio. One handle reads one stream and belongs to one thread at a time.
+RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64_t* out);
+RE_API int32_t re_media_info(uint64_t media, ReMediaInfo* out);
+RE_API int32_t re_media_seek(uint64_t media, int64_t time);
+// Skips, without copying, the frames that end at or before min_time.
+RE_API int32_t re_media_read_video(uint64_t media, int64_t min_time, ReFrame* out);
+// 48 kHz stereo f32. pts is the time of the first frame written.
+RE_API int32_t re_media_read_audio(uint64_t media, float* out, uint32_t cap_frames, uint32_t* got, int64_t* pts);
+RE_API int32_t re_media_close(uint64_t media);
+RE_API int32_t re_frame_release(uint64_t tex);
+
+// All calls but re_audio_position are made by one thread.
+RE_API int32_t re_audio_open();
+RE_API int32_t re_audio_wait_write(const float* data, uint32_t frames, uint32_t* written);
+RE_API int32_t re_audio_pause(uint32_t paused);
+RE_API int32_t re_audio_reset();
+RE_API int32_t re_audio_position(int64_t* time);
+RE_API void re_audio_close();
