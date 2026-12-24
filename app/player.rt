@@ -1,28 +1,32 @@
-//! Playback of one file. A request to seek raises `serial`; whatever a thread made for an older serial is dropped.
+//! Plays a timeline. A request to seek, or an edit, raises `serial`; whatever a thread made for an older serial is
+//! dropped. The audio device's clock is the master, and it runs over silence too.
 
+use crate::mixer::Mixer;
 use crate::platform;
-use crate::platform::{Frame, Media};
+use crate::sequence::{duration, Pic, Segment};
+use crate::source::Source;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Media Foundation's unit, 100 ns.
+/// Media Foundation's unit, 100 ns. All times here are in it.
 pub const SECOND: i64 = 10_000_000;
-/// With the frame on the screen and the one being decoded, this stays within the 8 that the DLL allows.
+/// With the frame on the screen and the one being decoded, this stays within the 8 that the DLL allows for a file.
 const QUEUE: usize = 5;
 
 struct State {
+    all: Arc<Vec<Segment>>,
     serial: u64,
     target: i64,
     playing: bool,
     quit: bool,
-    frames: VecDeque<Frame>,
+    pics: VecDeque<Pic>,
     video_serial: u64,
     video_end: bool,
     audio_serial: u64,
-    /// The media time at which the device's clock was last zero.
+    /// The timeline's time at which the device's clock was last zero.
     audio_base: i64,
 }
 struct Shared { state: Mutex<State>, changed: Condvar }
@@ -30,86 +34,76 @@ struct Shared { state: Mutex<State>, changed: Condvar }
 pub struct Player {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
-    shown: Option<Frame>,
+    shown: Option<Pic>,
     shown_serial: u64,
     duration: i64,
-    frame_time: i64,
-    turns: u32,
     // Measurements
     drawn: u64,
     skipped: u64,
     /// Passed over while the window was minimized, so that nobody could have seen them.
     skipped_hidden: u64,
     worst_late: i64,
-    worst_early: i64,
-    late_frames: u64,
+    late: u64,
 }
 
 impl Player {
-    pub fn open(path: &str) -> Result<Player, String> {
-        let video = match Media::open(path, 1) {
-            Ok(m) => m,
-            Err(_) => return Err(format!("Không mở được video: {}", platform::last_error())),
-        };
-        let info = video.info();
+    pub fn new() -> Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                serial: 1, target: 0, playing: false, quit: false, frames: VecDeque::new(),
+                all: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false, pics: VecDeque::new(),
                 video_serial: 0, video_end: false, audio_serial: 0, audio_base: 0,
             }),
             changed: Condvar::new(),
         });
         let mut threads = Vec::new();
         let s = shared.clone();
-        threads.push(thread::spawn(move || decode(&s, video)));
+        threads.push(thread::spawn(move || decode(&s)));
         let s = shared.clone();
-        let p = String::from(path);
-        threads.push(thread::spawn(move || sound(&s, &p)));
-        let frame_time = if info.fps_num > 0 { SECOND * info.fps_den as i64 / info.fps_num as i64 } else { SECOND / 30 };
-        Ok(Player {
-            shared, threads, shown: None, shown_serial: 0, duration: info.duration, frame_time, turns: info.turns,
-            drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, worst_early: 0, late_frames: 0,
-        })
+        threads.push(thread::spawn(move || sound(&s)));
+        Player { shared, threads, shown: None, shown_serial: 0, duration: 0, drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, late: 0 }
+    }
+    /// Plays another timeline from `time` on, still playing if it was.
+    pub fn load(&mut self, all: Vec<Segment>, time: i64) {
+        self.duration = duration(&all);
+        self.shared.state.lock().unwrap().all = Arc::new(all);
+        self.seek(time);
     }
     pub fn duration(&self) -> i64 { self.duration }
-    pub fn turns(&self) -> u32 { self.turns }
-    pub fn frame(&self) -> Option<Frame> { self.shown }
+    pub fn pic(&self) -> Option<Pic> { self.shown }
     pub fn playing(&self) -> bool { self.shared.state.lock().unwrap().playing }
-
-    pub fn toggle(&mut self) {
+    pub fn set_playing(&mut self, on: bool) {
         let at_end = self.now() >= self.duration;
         let mut s = self.shared.state.lock().unwrap();
-        s.playing = !s.playing;
+        s.playing = on && self.duration > 0;
         if s.playing && at_end { s.serial += 1; s.target = 0; }
         self.shared.changed.notify_all();
     }
+    pub fn toggle(&mut self) { let p = self.playing(); self.set_playing(!p); }
     pub fn seek(&mut self, time: i64) {
-        let last = if self.duration > self.frame_time { self.duration - self.frame_time } else { 0 };
-        let t = if time < 0 { 0 } else if time > last { last } else { time };
+        let t = if time > self.duration { self.duration } else { time };
+        let t = if t < 0 { 0 } else { t };
         let mut s = self.shared.state.lock().unwrap();
         s.serial += 1;
         s.target = t;
         self.shared.changed.notify_all();
     }
-    /// Moves by frames, from the middle of the one on the screen.
-    pub fn step(&mut self, by: i64) {
-        self.shared.state.lock().unwrap().playing = false;
-        if let Some(f) = self.shown { self.seek(f.pts + f.dur / 2 + by * f.dur); }
+    /// Moves by one frame of what is on the screen.
+    pub fn step(&mut self, forward: bool) {
+        self.set_playing(false);
+        if let Some(p) = self.shown {
+            let half = (p.until - p.at) / 2;
+            self.seek(if forward { p.until + if half < 1000 { half } else { 1000 } } else { p.at - 1000 });
+        }
     }
     pub fn now(&self) -> i64 {
         let s = self.shared.state.lock().unwrap();
-        clock(&s)
+        let t = clock(&s);
+        if t > self.duration { self.duration } else { t }
     }
-    /// Whether the frame for the last seek is the one on the screen.
-    pub fn settled(&self) -> bool {
-        let s = self.shared.state.lock().unwrap();
-        self.shown_serial == s.serial
-    }
-    pub fn shows(&self, time: i64) -> bool {
-        match self.shown { Some(f) => f.pts <= time && time < f.pts + f.dur, None => false }
-    }
+    /// Whether the picture for the last seek is the one on the screen.
+    pub fn settled(&self) -> bool { self.shown_serial == self.shared.state.lock().unwrap().serial }
 
-    /// Chooses the frame for the present time. Returns whether it is another one.
+    /// Chooses the picture for the present time. Returns whether it is another one.
     pub fn advance(&mut self, hidden: bool) -> bool {
         let mut changed = false;
         let mut s = self.shared.state.lock().unwrap();
@@ -118,33 +112,33 @@ impl Player {
         let now = clock(&s);
         let mut passed = 0u64;
         loop {
-            let take = match s.frames.front() {
-                Some(f) => (fresh && !changed) || f.pts <= now,
-                None => false,
-            };
+            let take = match s.pics.front() { Some(p) => (fresh && !changed) || p.at <= now, None => false };
             if !take { break; }
-            if let Some(f) = s.frames.pop_front() {
-                if let Some(old) = self.shown { platform::release(old.tex); }
+            if let Some(p) = s.pics.pop_front() {
+                if let Some(old) = self.shown { drop_pic(old); }
                 if changed { passed += 1; }
-                self.shown = Some(f);
+                self.shown = Some(p);
                 changed = true;
             }
         }
-        if changed {
+        if fresh && !changed && s.video_end { // there is nothing on the timeline
+            if let Some(old) = self.shown.take() { drop_pic(old); }
+            self.shown_serial = s.serial;
+            changed = true;
+        } else if changed {
             self.shown_serial = s.serial;
             self.shared.changed.notify_all();
             if s.playing && !fresh && s.audio_serial == s.serial {
                 self.drawn += 1;
                 if hidden { self.skipped_hidden += passed; } else { self.skipped += passed; }
-                if let Some(f) = self.shown {
-                    let late = now - f.pts;
+                if let Some(p) = self.shown {
+                    let late = now - p.at;
                     if late > self.worst_late { self.worst_late = late; }
-                    if late < self.worst_early { self.worst_early = late; }
-                    if late > SECOND * 40 / 1000 { self.late_frames += 1; }
+                    if late > SECOND * 40 / 1000 { self.late += 1; }
                 }
             }
         }
-        if s.playing && s.video_end && s.frames.is_empty() && now >= self.duration {
+        if s.playing && now >= self.duration && (self.duration == 0 || s.audio_serial == s.serial) {
             s.playing = false;
             self.shared.changed.notify_all();
             changed = true;
@@ -153,9 +147,8 @@ impl Player {
     }
     pub fn skipped(&self) -> u64 { self.skipped }
     pub fn report(&self) {
-        let total = self.drawn + self.skipped;
-        println!("frames: {} drawn, {} skipped of {} ({} more while minimized); picture against audio clock: latest {} us, earliest {} us, {} over 40 ms",
-            self.drawn, self.skipped, total, self.skipped_hidden, self.worst_late / 10, self.worst_early / 10, self.late_frames);
+        println!("frames: {} drawn, {} skipped of {} ({} more while minimized); picture behind the sound: at most {} us, {} over 40 ms",
+            self.drawn, self.skipped, self.drawn + self.skipped, self.skipped_hidden, self.worst_late / 10, self.late);
     }
 }
 impl Drop for Player {
@@ -163,125 +156,103 @@ impl Drop for Player {
         self.shared.state.lock().unwrap().quit = true;
         self.shared.changed.notify_all();
         while let Some(t) = self.threads.pop() { let _ = t.join(); }
-        // The decoder's Media is gone by now, and every frame with it.
+        let mut s = self.shared.state.lock().unwrap();
+        while let Some(p) = s.pics.pop_front() { drop_pic(p); }
+        if let Some(p) = self.shown.take() { drop_pic(p); }
     }
 }
 
+pub fn drop_pic(p: Pic) { if p.frame.tex != 0 { platform::release(p.frame.tex); } }
 fn clock(s: &State) -> i64 {
     if s.audio_serial == s.serial { s.audio_base + platform::audio_position() } else { s.target }
 }
 
-fn decode(shared: &Arc<Shared>, media: Media) {
+fn decode(shared: &Arc<Shared>) {
+    let mut source = Source::new();
     let mut serial = 0u64;
-    let mut from = 0i64;
     let mut end = false;
     loop {
+        let mut prepare = false;
         {
             let mut s = shared.state.lock().unwrap();
-            while !s.quit && s.serial == serial && (end || s.frames.len() >= QUEUE) { s = shared.changed.wait(s).unwrap(); }
+            while !s.quit && s.serial == serial && (end || s.pics.len() >= QUEUE) {
+                if !end && source.can_prepare() { prepare = true; break; }
+                s = shared.changed.wait(s).unwrap();
+            }
             if s.quit { return; }
             if s.serial != serial {
                 serial = s.serial;
-                from = s.target;
                 end = false;
+                prepare = false;
                 s.video_end = false;
-                while let Some(f) = s.frames.pop_front() { platform::release(f.tex); }
-                drop(s);
-                media.seek(from);
+                while let Some(p) = s.pics.pop_front() { drop_pic(p); }
+                source.start(s.all.clone(), s.target);
             }
         }
-        let got = media.read_video(from);
+        if prepare { source.prepare(); continue; }
+        let got = source.next();
         let mut s = shared.state.lock().unwrap();
         if s.serial != serial {
-            if let Ok(f) = got { platform::release(f.tex); }
+            if let Some(p) = got { drop_pic(p); }
             continue;
         }
-        match got {
-            Ok(f) => {
-                from = -1; // only the first frame after a seek has a time to reach
-                s.frames.push_back(f);
-                let first = s.video_serial != serial;
-                s.video_serial = serial;
-                drop(s);
-                if first { platform::wake(); }
-            }
-            Err(platform::BUSY) => { let _ = shared.changed.wait_timeout(s, Duration::from_millis(5)); }
-            Err(_) => { // the end, or a damaged file, whose last good frame stays
-                end = true;
-                s.video_end = true;
-                s.video_serial = serial;
-                drop(s);
-                platform::wake();
-            }
-        }
+        match got { Some(p) => s.pics.push_back(p), None => { end = true; s.video_end = true; } }
+        let first = s.video_serial != serial;
+        s.video_serial = serial;
+        drop(s);
+        if first { platform::wake(); }
     }
 }
 
-/// Keeps the device fed, with silence where the file has no sound, since its clock is the master.
-fn sound(shared: &Arc<Shared>, path: &str) {
-    let media = match Media::open(path, 2) { Ok(m) => Some(m), Err(_) => None };
-    if !platform::audio_open() { println!("error: {}", platform::last_error()); return; }
-    let mut buffer = vec![0.0f32; 960 * 2];
-    let mut at = 0usize;
-    let mut have = 0usize;
+fn sound(shared: &Arc<Shared>) {
+    const BLOCK: usize = 960;
+    let mut mixer = Mixer::new();
+    let mut buffer = vec![0.0f32; BLOCK * 2];
+    let mut at = BLOCK;
     let mut serial = 0u64;
-    let mut skip_to = 0i64;
-    let mut ended = false;
+    let mut open = false; // the device is opened on the first play
     loop {
         {
             let mut s = shared.state.lock().unwrap();
             // While paused a seek is left alone, so that scrubbing doesn't restart the device.
             if !s.quit && !s.playing {
-                platform::audio_pause(true);
+                if open { platform::audio_pause(true); }
                 while !s.quit && !s.playing { s = shared.changed.wait(s).unwrap(); }
             }
             if s.quit { break; }
-            if s.serial != serial {
+            if open && s.serial != serial {
                 serial = s.serial;
                 let target = s.target;
+                let all = s.all.clone();
                 drop(s);
                 platform::audio_reset();
-                ended = match &media { Some(m) => !m.seek(target), None => true };
-                skip_to = target;
+                mixer.start(all, (target * 48 + 5_000) / 10_000);
+                at = BLOCK;
+                // Have the first sound ready before the clock starts.
+                mixer.fill(&mut buffer, BLOCK);
                 at = 0;
-                have = 0;
                 let mut s = shared.state.lock().unwrap();
                 if s.serial != serial { continue; }
                 s.audio_base = target;
                 s.audio_serial = serial;
             }
         }
-        if at == have {
-            at = 0;
-            have = 960;
-            let mut silent = ended;
-            if let Some(m) = &media {
-                if !ended {
-                    match m.read_audio(&mut buffer) {
-                        Ok((n, pts)) => {
-                            have = n;
-                            if pts < skip_to { // a seek lands on a packet, not on a sample
-                                let extra = ((skip_to - pts) * 48_000 / SECOND) as usize;
-                                at = if extra < n { extra } else { n };
-                            }
-                        }
-                        Err(_) => { ended = true; silent = true; }
-                    }
-                }
-            }
-            if silent { for x in buffer.iter_mut() { *x = 0.0; } }
-            if at == have { continue; }
+        if !open {
+            open = platform::audio_open();
+            serial = 0;
+            if !open { println!("error: {}", platform::last_error()); thread::sleep(Duration::from_millis(300)); }
+            continue;
         }
-        match platform::audio_write(&buffer, at, have) {
+        if at == BLOCK { mixer.fill(&mut buffer, BLOCK); at = 0; }
+        match platform::audio_write(&buffer, at, BLOCK) {
             Some(n) => { at += n; platform::audio_pause(false); }
             None => { // the device went away: open the new default one, and go on from here
                 let mut s = shared.state.lock().unwrap();
                 s.target = clock(&s);
                 s.serial += 1;
-                drop(s);
-                if !platform::audio_open() { thread::sleep(Duration::from_millis(300)); }
+                open = false;
             }
         }
     }
-    platform::audio_close();
+    if open { platform::audio_close(); }
 }

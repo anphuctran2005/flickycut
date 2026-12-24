@@ -1,0 +1,95 @@
+//! The sound of a timeline as one unbroken run of samples: silence wherever there is none.
+
+use crate::platform::Media;
+use crate::sequence::Segment;
+use std::sync::Arc;
+
+const CHUNK: usize = 4800;
+/// 50 ms. A decoder's first packet after a seek is wrong without the one before, so begin early and drop that.
+const EARLY: i64 = 2400;
+
+pub struct Mixer {
+    all: Arc<Vec<Segment>>,
+    index: usize,
+    /// The next sample to give out, on the timeline.
+    pos: i64,
+    media: Option<Media>,
+    path: String,
+    ended: bool,
+    entered: bool,
+    chunk: Vec<f32>,
+    /// `chunk[..len]` begins at the media's sample `at`.
+    len: usize,
+    at: i64,
+}
+
+impl Mixer {
+    pub fn new() -> Mixer {
+        Mixer { all: Arc::new(Vec::new()), index: 0, pos: 0, media: None, path: String::new(), ended: false, entered: false,
+            chunk: vec![0.0; CHUNK * 2], len: 0, at: 0 }
+    }
+    pub fn start(&mut self, all: Arc<Vec<Segment>>, sample: i64) {
+        self.all = all;
+        self.pos = sample;
+        self.index = 0;
+        while self.index < self.all.len() && self.all[self.index].s_end <= sample { self.index += 1; }
+        self.entered = false;
+    }
+    fn enter(&mut self) {
+        self.entered = true;
+        self.len = 0;
+        self.ended = false;
+        let s = &self.all[self.index];
+        if !s.sound { return; }
+        if self.media.is_none() || self.path != s.path {
+            self.media = None;
+            self.media = match Media::open(&s.path, 2) { Ok(m) => Some(m), Err(_) => None };
+            self.path = s.path.clone();
+        }
+        let from = s.s_from + self.pos - s.s_start;
+        match &self.media { Some(m) => { let t = if from > EARLY { from - EARLY } else { 0 }; self.ended = !m.seek(t * 10_000 / 48); } None => self.ended = true }
+    }
+    /// Fills `out[..frames * 2]`, past the end too.
+    pub fn fill(&mut self, out: &mut Vec<f32>, frames: usize) {
+        let mut done = 0;
+        while done < frames {
+            if self.index >= self.all.len() { quiet(out, done, frames); self.pos += (frames - done) as i64; return; }
+            if !self.entered { self.enter(); }
+            let (start, end, from, sound) = { let s = &self.all[self.index]; (s.s_start, s.s_end, s.s_from, s.sound) };
+            let left = end - self.pos;
+            if left <= 0 {
+                let n = self.index + 1;
+                // After a split the file goes on, and no sample is lost by seeking.
+                let on = sound && n < self.all.len() && self.all[n].sound && self.all[self.index].continues(&self.all[n]);
+                self.index = n;
+                self.entered = on;
+                continue;
+            }
+            let room = if left < (frames - done) as i64 { left as usize } else { frames - done };
+            if !sound || self.ended { quiet(out, done, done + room); done += room; self.pos += room as i64; continue; }
+            let want = from + self.pos - start;
+            if self.len == 0 || self.at + self.len as i64 <= want {
+                let got = match &self.media { Some(m) => m.read_audio(&mut self.chunk), None => Err(0) };
+                match got {
+                    Ok((n, time)) => { self.len = n; self.at = (time * 48 + 5_000) / 10_000; }
+                    Err(_) => { self.ended = true; self.len = 0; }
+                }
+                continue;
+            }
+            if self.at > want { // the file's sound begins later
+                let gap = self.at - want;
+                let k = if gap < room as i64 { gap as usize } else { room };
+                quiet(out, done, done + k);
+                done += k;
+                self.pos += k as i64;
+                continue;
+            }
+            let skip = (want - self.at) as usize;
+            let k = if self.len - skip < room { self.len - skip } else { room };
+            out[done * 2..(done + k) * 2].copy_from_slice(&self.chunk[skip * 2..(skip + k) * 2]);
+            done += k;
+            self.pos += k as i64;
+        }
+    }
+}
+fn quiet(out: &mut Vec<f32>, from: usize, to: usize) { for x in out[from * 2..to * 2].iter_mut() { *x = 0.0; } }

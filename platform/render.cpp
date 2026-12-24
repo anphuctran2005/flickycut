@@ -30,7 +30,8 @@ static uint32_t g_w, g_h;
 static const uint32_t MAX_QUADS = 4096;
 
 struct Slot { uint32_t gen = 1; bool used = false; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> a, b; };
-static Slot g_slots[512];
+static const uint32_t SLOTS = 2048;
+static Slot g_slots[SLOTS];
 static SRWLOCK g_slot_lock = SRWLOCK_INIT;
 
 GpuLock::GpuLock() { g_mt->Enter(); }
@@ -40,7 +41,7 @@ ID3D11DeviceContext* gpu_ctx() { return g_ctx.p; }
 
 uint64_t tex_add(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID3D11ShaderResourceView> b) {
     Lock l(g_slot_lock);
-    for (uint32_t i = 0; i < 512; i++) {
+    for (uint32_t i = 0; i < SLOTS; i++) {
         Slot& s = g_slots[i];
         if (s.used) continue;
         s.used = true;
@@ -51,7 +52,7 @@ uint64_t tex_add(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID
 }
 static Slot* find(uint64_t h) {
     uint32_t i = (uint32_t)h - 1;
-    return i < 512 && g_slots[i].used && g_slots[i].gen == (uint32_t)(h >> 32) ? &g_slots[i] : nullptr;
+    return i < SLOTS && g_slots[i].used && g_slots[i].gen == (uint32_t)(h >> 32) ? &g_slots[i] : nullptr;
 }
 bool tex_remove(uint64_t h) {
     Lock l(g_slot_lock);
@@ -89,7 +90,8 @@ float4 ps(O i) : SV_Target {
     float cover = i.rad > 0 ? saturate(0.5 - (length(max(d, 0)) + min(max(d.x, d.y), 0) - i.rad)) : 1;
     float4 c = i.col;
     if (i.kind == 1) c.a *= a.Sample(s, i.uv).a;
-    if (i.kind >= 2) {
+    if (i.kind == 4) c.rgb = a.Sample(s, i.uv).rgb;
+    if (i.kind == 2 || i.kind == 3) {
         float y = 1.164384 * (a.Sample(s, i.uv).r - 0.062745);
         float2 q = b.Sample(s, i.uv).rg - 0.501961;
         c.rgb = i.kind == 2 ? float3(y + 1.792741 * q.y, y - 0.213249 * q.x - 0.532909 * q.y, y + 2.112402 * q.x)
@@ -186,11 +188,56 @@ void render_destroy() {
     g_w = g_h = 0;
 }
 
+HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const ReQuad* q, size_t n, uint32_t clear) {
+    if (n > MAX_QUADS) n = MAX_QUADS;
+    HRESULT hr;
+    float c[4] = {(clear & 255) / 255.f, (clear >> 8 & 255) / 255.f, (clear >> 16 & 255) / 255.f, 1};
+    g_ctx->OMSetRenderTargets(1, &to, nullptr);
+    g_ctx->ClearRenderTargetView(to, c);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(hr = g_ctx->Map(g_cb.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return hr;
+    float s[4] = {(float)w, (float)h, 0, 0};
+    memcpy(m.pData, s, 16);
+    g_ctx->Unmap(g_cb.p, 0);
+    if (n) {
+        if (FAILED(hr = g_ctx->Map(g_inst.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return hr;
+        memcpy(m.pData, q, n * sizeof(ReQuad));
+        g_ctx->Unmap(g_inst.p, 0);
+    }
+    D3D11_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1};
+    UINT stride = sizeof(ReQuad), zero = 0;
+    g_ctx->RSSetViewports(1, &vp);
+    g_ctx->RSSetState(g_rast.p);
+    g_ctx->OMSetBlendState(g_blend.p, nullptr, ~0u);
+    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_ctx->IASetInputLayout(g_layout.p);
+    g_ctx->IASetVertexBuffers(0, 1, &g_inst.p, &stride, &zero);
+    g_ctx->VSSetShader(g_vs.p, nullptr, 0);
+    g_ctx->VSSetConstantBuffers(0, 1, &g_cb.p);
+    g_ctx->PSSetShader(g_ps.p, nullptr, 0);
+    g_ctx->PSSetSamplers(0, 1, &g_samp.p);
+    Lock l(g_slot_lock);
+    for (size_t i = 0; i < n;) {
+        size_t k = i + 1;
+        while (k < n && q[k].tex == q[i].tex) k++;
+        Slot* t = q[i].tex ? find(q[i].tex) : nullptr;
+        if (t || !q[i].tex) {  // a stale texture draws nothing
+            ID3D11ShaderResourceView* v[2] = {t ? t->a.p : nullptr, t ? t->b.p : nullptr};
+            g_ctx->PSSetShaderResources(0, 2, v);
+            g_ctx->DrawInstanced(4, (UINT)(k - i), 0, (UINT)i);
+        }
+        i = k;
+    }
+    ID3D11ShaderResourceView* none[2] = {};
+    g_ctx->PSSetShaderResources(0, 2, none);
+    g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    return S_OK;
+}
+
 RE_API int32_t re_frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
     RECT r{};
     GetClientRect(window_handle(), &r);
     if (r.right <= 0 || r.bottom <= 0) return RE_BUSY;  // minimized
-    if (n > MAX_QUADS) n = MAX_QUADS;
     // Present holds D3D's lock while it waits for the display, which would stop the decoder. So wait here, with no
     // lock, and Present returns at once. Every Present needs its own wait, or the count would run ahead.
     WaitForSingleObject(g_ready, 100);
@@ -198,7 +245,6 @@ RE_API int32_t re_frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t
     {
         GpuLock g;
         if (!g_rtv || g_w != (uint32_t)r.right || g_h != (uint32_t)r.bottom) {
-            g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
             g_rtv.reset();
             g_w = r.right; g_h = r.bottom;
             if (FAILED(hr = g_swap->ResizeBuffers(0, g_w, g_h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT))) return fail("ResizeBuffers", hr);
@@ -206,48 +252,26 @@ RE_API int32_t re_frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t
             if (FAILED(hr = g_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)back.put()))) return fail("GetBuffer", hr);
             if (FAILED(hr = g_dev->CreateRenderTargetView(back.p, nullptr, g_rtv.put()))) return fail("target", hr);
         }
-        float c[4] = {(clear & 255) / 255.f, (clear >> 8 & 255) / 255.f, (clear >> 16 & 255) / 255.f, 1};
-        g_ctx->OMSetRenderTargets(1, &g_rtv.p, nullptr);
-        g_ctx->ClearRenderTargetView(g_rtv.p, c);
-        D3D11_MAPPED_SUBRESOURCE m;
-        if (FAILED(hr = g_ctx->Map(g_cb.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return fail("Map", hr);
-        float s[4] = {(float)g_w, (float)g_h, 0, 0};
-        memcpy(m.pData, s, 16);
-        g_ctx->Unmap(g_cb.p, 0);
-        if (n) {
-            if (FAILED(hr = g_ctx->Map(g_inst.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return fail("Map", hr);
-            memcpy(m.pData, q, n * sizeof(ReQuad));
-            g_ctx->Unmap(g_inst.p, 0);
-        }
-        D3D11_VIEWPORT vp{0, 0, (float)g_w, (float)g_h, 0, 1};
-        UINT stride = sizeof(ReQuad), zero = 0;
-        g_ctx->RSSetViewports(1, &vp);
-        g_ctx->RSSetState(g_rast.p);
-        g_ctx->OMSetBlendState(g_blend.p, nullptr, ~0u);
-        g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        g_ctx->IASetInputLayout(g_layout.p);
-        g_ctx->IASetVertexBuffers(0, 1, &g_inst.p, &stride, &zero);
-        g_ctx->VSSetShader(g_vs.p, nullptr, 0);
-        g_ctx->VSSetConstantBuffers(0, 1, &g_cb.p);
-        g_ctx->PSSetShader(g_ps.p, nullptr, 0);
-        g_ctx->PSSetSamplers(0, 1, &g_samp.p);
-        Lock l(g_slot_lock);
-        for (size_t i = 0; i < n;) {
-            size_t k = i + 1;
-            while (k < n && q[k].tex == q[i].tex) k++;
-            Slot* t = q[i].tex ? find(q[i].tex) : nullptr;
-            if (t || !q[i].tex) {  // a stale texture draws nothing
-                ID3D11ShaderResourceView* v[2] = {t ? t->a.p : nullptr, t ? t->b.p : nullptr};
-                g_ctx->PSSetShaderResources(0, 2, v);
-                g_ctx->DrawInstanced(4, (UINT)(k - i), 0, (UINT)i);
-            }
-            i = k;
-        }
-        ID3D11ShaderResourceView* none[2] = {};
-        g_ctx->PSSetShaderResources(0, 2, none);
+        if (FAILED(hr = draw_quads(g_rtv.p, g_w, g_h, q, n, clear))) return fail("draw", hr);
     }
     hr = g_swap->Present(vsync ? 1 : 0, 0);
     return FAILED(hr) ? fail("Present", hr) : RE_OK;
+}
+
+RE_API int32_t re_texture_render(const ReQuad* q, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex) {
+    *tex = 0;
+    D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    Com<ID3D11Texture2D> t;
+    Com<ID3D11ShaderResourceView> v;
+    Com<ID3D11RenderTargetView> r;
+    HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, t.put());
+    if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.p, nullptr, v.put());
+    if (SUCCEEDED(hr)) hr = g_dev->CreateRenderTargetView(t.p, nullptr, r.put());
+    if (SUCCEEDED(hr)) { GpuLock g; hr = draw_quads(r.p, w, h, q, n, clear); }
+    if (FAILED(hr)) return fail("texture", hr);
+    *tex = tex_add(t, v, {});
+    return *tex ? RE_OK : RE_BUSY;
 }
 
 RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h) {

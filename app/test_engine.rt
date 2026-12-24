@@ -1,0 +1,209 @@
+#![dialect(Rust)]
+//! Tests, with real files, that a timeline gives the right pictures and samples, and exports. Run in `out`.
+
+mod export;
+mod json;
+mod mixer;
+mod mp4;
+mod platform;
+mod player;
+mod project;
+mod sequence;
+mod source;
+mod timeline;
+
+use export::{Export, Outcome, Size};
+use player::{drop_pic, Player, SECOND};
+use project::Project;
+use sequence::{duration, segments};
+use std::sync::Arc;
+use std::time::Instant;
+use timeline::{from_100ns, Edit, TICKS};
+
+fn add(p: &mut Project, path: &str) -> u32 {
+    let m = platform::Media::open(path, 1).ok().unwrap();
+    let i = m.info();
+    p.add_media(path, from_100ns(i.duration), i.w, i.h, platform::Media::open(path, 2).is_ok())
+}
+/// 2 s of hd60 from 3 s on, split at 1 s; 2 s of the silent file; 2 s of ntsc; 1 s of hd60, muted.
+fn sample() -> Project {
+    let mut p = Project::new();
+    let a = add(&mut p, "media/bench60.mp4");
+    let b = add(&mut p, "media/vfr_silent.mp4");
+    let c = add(&mut p, "media/ntsc.mp4");
+    for (i, m) in [a, b, c, a].iter().enumerate() { assert!(p.insert_media(*m, i)); }
+    for (at, from, len) in [(0, 3, 2), (1, 0, 2), (2, 1, 2), (3, 10, 1)] {
+        assert!(p.run(Edit::Trim { at, from: from * TICKS, len: len * TICKS }));
+    }
+    assert!(p.run(Edit::SetMuted { at: 3, muted: true }));
+    assert!(p.split(TICKS));
+    p
+}
+
+fn pictures(p: &Project) {
+    let all = Arc::new(segments(p));
+    assert_eq!(duration(&all), 7 * SECOND);
+    let mut s = source::Source::new();
+    s.start(all.clone(), 0);
+    let mut last = -1;
+    let mut counts = [0u32; 7];
+    while let Some(x) = s.next() {
+        assert!(x.frame.tex != 0 && x.at > last && x.until > x.at && x.until <= 7 * SECOND);
+        if s.can_prepare() { s.prepare(); }
+        last = x.at;
+        counts[((x.at + 1000) / SECOND) as usize] += 1;
+        drop_pic(x);
+    }
+    println!("frames in each second: {:?}", counts);
+    assert!(counts[0] == 60 && counts[1] == 60 && counts[2] == 30 && counts[3] == 30 && counts[6] == 60);
+    assert!(counts[4] + counts[5] >= 60 && counts[4] + counts[5] <= 61);
+    // Going anywhere gives the picture that is on then, past the end the last one.
+    for i in 0..60i64 {
+        let t = i * 1_234_567;
+        s.start(all.clone(), t);
+        let x = s.next().unwrap();
+        let t = if t > 7 * SECOND - 2000 { 7 * SECOND - 2000 } else { t };
+        assert!(x.at <= t + 1000 && t < x.until);
+        drop_pic(x);
+    }
+}
+
+fn samples(p: &Project) {
+    let all = Arc::new(segments(p));
+    let total = 8 * 48_000usize; // a second more than there is
+    let mut whole = vec![0.0f32; total * 2];
+    let mut m = mixer::Mixer::new();
+    m.start(all.clone(), 0);
+    let mut at = 0;
+    let mut part = vec![0.0f32; 2000];
+    while at < total { // in odd sizes
+        let n = if total - at < 777 { total - at } else { 777 };
+        m.fill(&mut part, n);
+        whole[at * 2..(at + n) * 2].copy_from_slice(&part[..n * 2]);
+        at += n;
+    }
+    let peak = |from: f64, to: f64| {
+        let mut x = 0.0f32;
+        for v in whole[(from * 48_000.0) as usize * 2..(to * 48_000.0) as usize * 2].iter() { if v.abs() > x { x = v.abs(); } }
+        x
+    };
+    println!("peaks: {} {} {} {}", peak(0.0, 2.0), peak(2.0, 4.0), peak(4.0, 6.0), peak(6.0, 8.0));
+    assert!(peak(0.0, 1.0) > 0.002 && peak(1.0, 2.0) > 0.002 && peak(4.05, 5.95) > 0.05);
+    assert!(peak(2.0, 4.0) == 0.0 && peak(6.0, 8.0) == 0.0);
+    // The split is not heard: a 440 Hz tone moves little from one sample to the next, there as elsewhere.
+    let mut jump = 0.0f32;
+    for i in 47_900..48_100 { let d = (whole[i * 2] - whole[i * 2 - 2]).abs(); if d > jump { jump = d; } }
+    assert!(jump < 0.0012);
+    // Beginning in the middle gives the same samples, to what a lossy codec allows.
+    m.start(all, 24_000);
+    let mut again = vec![0.0f32; 9600];
+    m.fill(&mut again, 4800);
+    let mut off = 0.0f32;
+    for i in 0..9600 { let d = (again[i] - whole[48_000 + i]).abs(); if d > off { off = d; } }
+    println!("largest step at the split {}, largest difference after a seek {}", jump, off);
+    assert!(off < 0.001);
+}
+
+fn exporting(p: &Project) {
+    for (name, size) in [("e1080.mp4", Size { w: 1920, h: 1080, fps: 60 }), ("e720.mp4", Size { w: 1280, h: 720, fps: 30 })] {
+        let start = Instant::now();
+        let e = Export::start(segments(p), name, size);
+        while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        if let Outcome::Failed(why) = e.outcome() { println!("{}", why); }
+        assert!(e.outcome() == Outcome::Done && e.part() == 1.0);
+        println!("{}: 7 s exported in {} ms, hardware {}", name, start.elapsed().as_millis(), e.hardware());
+    }
+    let mut q = Project::new();
+    let a = add(&mut q, "media/sync.mp4");
+    assert!(q.insert_media(a, 0));
+    let e = Export::start(segments(&q), "esync.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
+    let e = Export::start(segments(p), "cancelled.mp4", Size { w: 1920, h: 1080, fps: 60 });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    e.cancel();
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Cancelled);
+    assert!(std::fs::metadata("cancelled.mp4").is_err() && std::fs::metadata("cancelled.mp4.part").is_err());
+}
+
+/// In sync.mp4 the picture turns white, and a tone begins, at 1 s.
+fn together() {
+    let mut p = Project::new();
+    let a = add(&mut p, "media/sync.mp4");
+    assert!(p.insert_media(a, 0));
+    let all = Arc::new(segments(&p));
+    let mut s = source::Source::new();
+    s.start(all.clone(), 0);
+    let first = s.next().unwrap();
+    assert_eq!(first.at, 0);
+    drop_pic(first);
+    let mut m = mixer::Mixer::new();
+    m.start(all, 0);
+    let mut b = vec![0.0f32; 96_000 * 2];
+    m.fill(&mut b, 96_000);
+    let heard = (0..96_000).find(|i| b[*i * 2].abs() > 0.06).unwrap() as f64 / 48.0;
+    println!("the tone of 1000 ms is heard from {} ms; the video's shift was {} us", heard, mp4::start_shift("media/sync.mp4", true) / 10);
+    assert!(heard > 985.0 && heard < 1015.0);
+    assert_eq!(mp4::start_shift("media/sync.mp4", true), 666_667);
+    assert_eq!(mp4::start_shift("no such file", true), 0);
+}
+/// Any damage to an index gives an answer, and no panic.
+fn damaged() {
+    let whole = std::fs::read("media/r0.mp4").unwrap();
+    let at = whole.windows(4).position(|w| w == b"moov").unwrap();
+    let b = whole[at + 4..].to_vec();
+    let b = if b.len() > 1200 { b[..1200].to_vec() } else { b };
+    for i in 0..b.len() {
+        mp4::shift(&b[..i], b"vide");
+        for v in [0u8, 1, 127, 255] { let mut c = b.clone(); c[i] = v; mp4::shift(&c, b"vide"); }
+    }
+}
+
+fn missing(p: &mut Project) {
+    p.media[1].missing = true;
+    let mut s = source::Source::new();
+    s.start(Arc::new(segments(p)), 25_000_000);
+    let x = s.next().unwrap();
+    assert!(x.frame.tex == 0 && x.at == 25_000_000 && x.until == 40_000_000);
+    assert!(s.next().unwrap().at == 40_000_000);
+    p.media[1].missing = false;
+}
+
+/// Plays it all, with an edit in the middle.
+fn playing(p: &mut Project) {
+    let mut v = Player::new();
+    v.load(segments(p), 0);
+    while !v.settled() { std::thread::sleep(std::time::Duration::from_millis(1)); v.advance(false); }
+    v.toggle();
+    let start = Instant::now();
+    let mut edited = false;
+    while v.playing() {
+        v.advance(false);
+        if !edited && v.now() > SECOND * 3 / 2 { edited = true; let t = v.now(); p.run(Edit::Delete { at: 4 }); v.load(segments(p), t); }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(start.elapsed().as_secs() < 12);
+    }
+    v.report();
+    let took = start.elapsed().as_millis();
+    println!("6 s played in {} ms", took);
+    assert!(took > 5_900 && took < 6_900);
+    v.load(Vec::new(), 0);
+    while !v.settled() { std::thread::sleep(std::time::Duration::from_millis(1)); v.advance(false); }
+    assert!(v.pic().is_none() && !v.playing());
+    p.undo();
+}
+
+fn main() {
+    assert!(platform::init(640, 480, 0, false));
+    let mut p = sample();
+    pictures(&p);
+    samples(&p);
+    together();
+    damaged();
+    missing(&mut p);
+    playing(&mut p);
+    exporting(&p);
+    platform::shutdown();
+    println!("engine ok");
+}

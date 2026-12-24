@@ -37,12 +37,10 @@ int32_t media_start() {
     return FAILED(hr = g_mgr->ResetDevice(gpu(), token)) ? fail("ResetDevice", hr) : RE_OK;
 }
 
-static void drop(Media* m) {
-    for (PoolFrame& f : m->pool) if (f.handle) tex_remove(f.handle);
-    delete m;
-}
+IMFDXGIDeviceManager* media_manager() { return g_mgr.p; }
+
 void media_stop() {
-    for (MediaSlot& s : g_media) if (s.m) { drop(s.m); s.m = nullptr; s.gen++; }
+    for (MediaSlot& s : g_media) if (s.m) { delete s.m; s.m = nullptr; s.gen++; }
     g_mgr.reset();
     MFShutdown();
 }
@@ -266,6 +264,6 @@ RE_API int32_t re_media_close(uint64_t h) {
         if (i < 64 && g_media[i].gen == (uint32_t)(h >> 32)) { m = g_media[i].m; g_media[i].m = nullptr; g_media[i].gen++; }
     }
     if (!m) return RE_BAD_HANDLE;
-    drop(m);
+    delete m;  // its frames live on in the texture table until they are released
     return RE_OK;
 }

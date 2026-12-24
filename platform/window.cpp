@@ -11,6 +11,7 @@ static HANDLE g_wake;
 static std::vector<ReEvent> g_events;
 static std::deque<std::wstring> g_drops;
 static thread_local std::string t_error;
+static HCURSOR g_cursor;
 
 int32_t fail(const char* what, HRESULT hr, int32_t code) {
     char b[160];
@@ -52,6 +53,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_SIZE: push(RE_EV_RESIZE, LOWORD(l), HIWORD(l)); return 0;
     case WM_PAINT: ValidateRect(h, nullptr); push(RE_EV_PAINT); return 0;
     case WM_ERASEBKGND: return 1;
+    case WM_SETCURSOR:
+        if (LOWORD(l) != HTCLIENT) break;
+        SetCursor(g_cursor);
+        return TRUE;
+    case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = {760, 520}; return 0;
     case WM_MOUSEMOVE: push(RE_EV_MOVE, x, y); return 0;
     case WM_LBUTTONDOWN: SetCapture(h); push(RE_EV_DOWN, x, y, 0); return 0;
     case WM_LBUTTONUP: ReleaseCapture(); push(RE_EV_UP, x, y, 0); return 0;
@@ -90,7 +96,7 @@ int32_t window_create(uint32_t w, uint32_t h, bool visible) {
     WNDCLASSW c{};
     c.lpfnWndProc = proc;
     c.hInstance = GetModuleHandleW(nullptr);
-    c.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+    c.hCursor = g_cursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
     c.lpszClassName = L"RattleEdit";
     RegisterClassW(&c);
     UINT dpi = GetDpiForSystem();
@@ -157,19 +163,57 @@ RE_API size_t re_take_drop(char* out, size_t cap) {
     g_drops.pop_front();
     return n;
 }
-RE_API int32_t re_open_dialog(char* out, size_t cap, size_t* len) {
-    static wchar_t path[32768];
-    path[0] = 0;
+static const wchar_t VIDEOS[] = L"Video\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv\0T\u1ea5t c\u1ea3\0*.*\0";
+static const wchar_t PROJECTS[] = L"Project RattleEdit\0*.rtedit\0";
+static const wchar_t MP4[] = L"Video MP4\0*.mp4\0";
+static wchar_t g_path[32768];
+
+RE_API int32_t re_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len) {
+    g_path[0] = 0;
     *len = 0;
     OPENFILENAMEW o{};
     o.lStructSize = sizeof o;
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter = L"Video\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv\0T\u1ea5t c\u1ea3\0*.*\0";
-    o.lpstrFile = path;
+    o.lpstrFilter = kind ? PROJECTS : VIDEOS;
+    o.lpstrFile = g_path;
     o.nMaxFile = 32768;
-    o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
-    if (GetOpenFileNameW(&o)) *len = narrow(path, out, cap);
+    o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | (kind ? 0 : OFN_ALLOWMULTISELECT);
+    if (!GetOpenFileNameW(&o)) return RE_OK;
+    // Several files come as the folder and then each name, with a null after each and two at the end.
+    std::wstring first = g_path, all;
+    const wchar_t* p = g_path + first.size() + 1;
+    if (kind || !*p) all = first;
+    else for (; *p; p += wcslen(p) + 1) {
+        if (!all.empty()) all += L'\n';
+        all += first + (first.back() == L'\\' ? L"" : L"\\") + p;
+    }
+    *len = narrow(all, out, cap);
     return RE_OK;
+}
+RE_API int32_t re_save_dialog(uint32_t kind, const char* name, size_t name_len, char* out, size_t cap, size_t* len) {
+    *len = 0;
+    std::wstring n = widen(name, name_len);
+    lstrcpynW(g_path, n.c_str(), 32768);
+    OPENFILENAMEW o{};
+    o.lStructSize = sizeof o;
+    o.hwndOwner = g_hwnd;
+    o.lpstrFilter = kind == 2 ? MP4 : PROJECTS;
+    o.lpstrDefExt = kind == 2 ? L"mp4" : L"rtedit";
+    o.lpstrFile = g_path;
+    o.nMaxFile = 32768;
+    o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (GetSaveFileNameW(&o)) *len = narrow(g_path, out, cap);
+    return RE_OK;
+}
+RE_API int32_t re_message(uint32_t kind, const char* text, size_t len) {
+    UINT type = kind == 0 ? MB_OK | MB_ICONINFORMATION : kind == 1 ? MB_YESNO | MB_ICONQUESTION : MB_YESNOCANCEL | MB_ICONQUESTION;
+    int r = MessageBoxW(g_hwnd, widen(text, len).c_str(), L"RattleEdit", type);
+    return r == IDYES || r == IDOK ? (r == IDOK && kind ? -1 : 1) : r == IDNO ? 0 : -1;
+}
+RE_API void re_set_title(const char* text, size_t len) { SetWindowTextW(g_hwnd, widen(text, len).c_str()); }
+RE_API void re_set_cursor(uint32_t kind) {
+    HCURSOR c = LoadCursorW(nullptr, (LPCWSTR)(kind == 1 ? IDC_SIZEWE : kind == 2 ? IDC_HAND : IDC_ARROW));
+    if (c != g_cursor) { g_cursor = c; SetCursor(c); }
 }
 RE_API void re_window_size(uint32_t* w, uint32_t* h, float* scale) {
     RECT r{};

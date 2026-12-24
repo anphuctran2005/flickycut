@@ -24,7 +24,8 @@ RE_API int32_t re_audio_open() {
     if (SUCCEEDED(hr = d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)g_client.put())))
         hr = g_client->Initialize(AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-            600000, 0, &f, nullptr);
+            2000000, 0,  // 0.2 s, which covers opening the next clip's file. A seek empties it
+            &f, nullptr);
     g_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (SUCCEEDED(hr)) hr = g_client->SetEventHandle(g_event);
     if (SUCCEEDED(hr)) hr = g_client->GetBufferSize(&g_size);

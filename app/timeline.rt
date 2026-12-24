@@ -1,0 +1,164 @@
+//! The edited sequence: clips that follow one another with no gaps, and edits that can be undone.
+//! Pure: no files, no clock, no platform.
+
+/// Units per second. Frames of 24, 25, 30 and 60 fps, their 1000/1001 forms, and samples of 44.1 and 48 kHz are all
+/// whole numbers of these.
+pub const TICKS: i64 = 705_600_000;
+/// Cuts land on 1/60 s.
+pub const GRID: i64 = TICKS / 60;
+pub const MIN_LEN: i64 = GRID * 2;
+pub const MAX_UNDO: usize = 500;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Clip {
+    pub id: u32,
+    pub media: u32,
+    /// Where it begins in the media.
+    pub from: i64,
+    pub len: i64,
+    pub muted: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Edit {
+    Insert { at: usize, clip: Clip },
+    Delete { at: usize },
+    /// `to` is the index that the clip has afterwards.
+    Move { from: usize, to: usize },
+    Trim { at: usize, from: i64, len: i64 },
+    /// The second part gets the id `id`.
+    Split { at: usize, offset: i64, id: u32 },
+    /// Undoes a split: the clip after `at` is a continuation of it.
+    Join { at: usize },
+    SetMuted { at: usize, muted: bool },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Track { pub clips: Vec<Clip> }
+
+impl Track {
+    pub fn new() -> Track { Track { clips: Vec::new() } }
+    pub fn duration(&self) -> i64 {
+        let mut t = 0;
+        for c in self.clips.iter() { t += c.len; }
+        t
+    }
+    pub fn start(&self, at: usize) -> i64 {
+        let mut t = 0;
+        for c in self.clips.iter().take(at) { t += c.len; }
+        t
+    }
+    /// The clip that is on at `time`, and how far into it that is.
+    pub fn find(&self, time: i64) -> Option<(usize, i64)> {
+        if time < 0 { return None; }
+        let mut t = 0;
+        for (i, c) in self.clips.iter().enumerate() {
+            if time < t + c.len { return Some((i, time - t)); }
+            t += c.len;
+        }
+        None
+    }
+    /// Where a clip dropped at `time` goes: before the first clip whose middle is later.
+    pub fn slot(&self, time: i64) -> usize {
+        let mut t = 0;
+        for (i, c) in self.clips.iter().enumerate() {
+            if time < t + c.len / 2 { return i; }
+            t += c.len;
+        }
+        self.clips.len()
+    }
+
+    /// Applies an edit and returns the one that undoes it. An edit that makes no sense changes nothing.
+    pub fn apply(&mut self, edit: Edit) -> Option<Edit> {
+        let n = self.clips.len();
+        match edit {
+            Edit::Insert { at, clip } => {
+                if at > n || clip.len < MIN_LEN || clip.from < 0 { return None; }
+                self.clips.insert(at, clip);
+                Some(Edit::Delete { at })
+            }
+            Edit::Delete { at } => {
+                if at >= n { return None; }
+                let clip = self.clips.remove(at);
+                Some(Edit::Insert { at, clip })
+            }
+            Edit::Move { from, to } => {
+                if from >= n || to >= n || from == to { return None; }
+                let clip = self.clips.remove(from);
+                self.clips.insert(to, clip);
+                Some(Edit::Move { from: to, to: from })
+            }
+            Edit::Trim { at, from, len } => {
+                if at >= n || from < 0 || len < MIN_LEN { return None; }
+                let old = self.clips[at];
+                if old.from == from && old.len == len { return None; }
+                self.clips[at].from = from;
+                self.clips[at].len = len;
+                Some(Edit::Trim { at, from: old.from, len: old.len })
+            }
+            Edit::Split { at, offset, id } => {
+                if at >= n { return None; }
+                let old = self.clips[at];
+                if offset < MIN_LEN || old.len - offset < MIN_LEN { return None; }
+                self.clips[at].len = offset;
+                self.clips.insert(at + 1, Clip { id, from: old.from + offset, len: old.len - offset, ..old });
+                Some(Edit::Join { at })
+            }
+            Edit::Join { at } => {
+                if at + 1 >= n { return None; }
+                let (a, b) = (self.clips[at], self.clips[at + 1]);
+                if a.media != b.media || a.from + a.len != b.from { return None; }
+                self.clips.remove(at + 1);
+                self.clips[at].len = a.len + b.len;
+                Some(Edit::Split { at, offset: a.len, id: b.id })
+            }
+            Edit::SetMuted { at, muted } => {
+                if at >= n || self.clips[at].muted == muted { return None; }
+                self.clips[at].muted = muted;
+                Some(Edit::SetMuted { at, muted: !muted })
+            }
+        }
+    }
+}
+
+/// Both lists hold the edits to apply, the next one last.
+pub struct History { undo: Vec<Edit>, redo: Vec<Edit> }
+impl History {
+    pub fn new() -> History { History { undo: Vec::new(), redo: Vec::new() } }
+    pub fn run(&mut self, track: &mut Track, edit: Edit) -> bool {
+        match track.apply(edit) {
+            Some(back) => {
+                if self.undo.len() == MAX_UNDO { self.undo.remove(0); }
+                self.undo.push(back);
+                self.redo.clear();
+                true
+            }
+            None => false,
+        }
+    }
+    pub fn undo(&mut self, track: &mut Track) -> bool {
+        match self.undo.pop() {
+            Some(e) => { if let Some(back) = track.apply(e) { self.redo.push(back); } true }
+            None => false,
+        }
+    }
+    pub fn redo(&mut self, track: &mut Track) -> bool {
+        match self.redo.pop() {
+            Some(e) => { if let Some(back) = track.apply(e) { self.undo.push(back); } true }
+            None => false,
+        }
+    }
+    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
+    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
+}
+
+pub fn to_grid(t: i64) -> i64 { (t + GRID / 2).div_euclid(GRID) * GRID }
+/// To and from the platform's unit of 100 ns, to the nearest.
+pub fn to_100ns(t: i64) -> i64 { mul_div(t, 10_000_000, TICKS) }
+pub fn from_100ns(t: i64) -> i64 { mul_div(t, TICKS, 10_000_000) }
+pub fn to_samples(t: i64) -> i64 { (t + 7_350).div_euclid(14_700) }
+fn mul_div(t: i64, a: i64, b: i64) -> i64 {
+    let whole = t.div_euclid(b);
+    let part = t.rem_euclid(b);
+    whole * a + (part * (a / 100) + b / 200) / (b / 100)
+}

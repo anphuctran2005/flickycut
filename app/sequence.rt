@@ -1,0 +1,58 @@
+//! The track as the decoder and the mixer need it: files, and times in the platform's units.
+
+use crate::platform::{Frame, Quad};
+use crate::project::Project;
+use crate::timeline::{to_100ns, to_samples};
+
+/// `start..end` on the timeline shows the file from `from` on, in 100 ns. The `s_` ones are the same in samples.
+#[derive(Clone)]
+pub struct Segment {
+    pub path: String,
+    pub missing: bool,
+    pub sound: bool,
+    pub start: i64, pub end: i64, pub from: i64,
+    pub s_start: i64, pub s_end: i64, pub s_from: i64,
+}
+impl Segment {
+    /// Whether `next` goes on in the file where this one stops, as after a split.
+    pub fn continues(&self, next: &Segment) -> bool {
+        let gap = next.from - (self.from + self.end - self.start);
+        self.path == next.path && gap >= -1 && gap <= 1
+    }
+}
+
+pub fn segments(p: &Project) -> Vec<Segment> {
+    let mut all = Vec::new();
+    let mut t = 0;
+    for c in p.track.clips.iter() {
+        if let Some(m) = p.find(c.media) {
+            all.push(Segment {
+                path: m.path.clone(), missing: m.missing, sound: m.audio && !c.muted && !m.missing,
+                start: to_100ns(t), end: to_100ns(t + c.len), from: to_100ns(c.from),
+                s_start: to_samples(t), s_end: to_samples(t + c.len), s_from: to_samples(c.from),
+            });
+        }
+        t += c.len;
+    }
+    all
+}
+pub fn duration(s: &Vec<Segment>) -> i64 { match s.last() { Some(l) => l.end, None => 0 } }
+
+/// A frame and when it is on. `frame.tex` is 0 for a clip whose file can't be read.
+#[derive(Clone, Copy)]
+pub struct Pic { pub frame: Frame, pub at: i64, pub until: i64, pub turns: u32 }
+impl Pic {
+    /// The picture, as large as it can be in the middle of a rectangle.
+    pub fn fit(&self, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
+        let f = self.frame;
+        if f.tex == 0 || f.w == 0 || f.h == 0 { return None; }
+        let (vw, vh) = if self.turns % 2 == 1 { (f.h as f32, f.w as f32) } else { (f.w as f32, f.h as f32) };
+        let k = if w / vw < h / vh { w / vw } else { h / vh };
+        let (dw, dh) = (vw * k, vh * k);
+        Some(Quad {
+            x: x + (w - dw) / 2.0, y: y + (h - dh) / 2.0, w: dw, h: dh,
+            u: 0.0, v: 0.0, uw: f.w as f32 / f.tex_w as f32, vh: f.h as f32 / f.tex_h as f32,
+            color: 0xFFFF_FFFF, radius: 0.0, kind: if f.h >= 720 || f.w >= 1280 { 2 } else { 3 }, turns: self.turns, tex: f.tex,
+        })
+    }
+}

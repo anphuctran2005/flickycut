@@ -1,0 +1,183 @@
+#![dialect(Rust)]
+//! Tests of the parts that need no window: the track, its history, times and project files.
+
+mod json;
+mod project;
+mod timeline;
+
+use project::Project;
+use timeline::*;
+
+fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false } }
+fn three() -> Track { Track { clips: vec![clip(1, 2), clip(2, 3), clip(3, 4)] } }
+fn ids(t: &Track) -> Vec<u32> { t.clips.iter().map(|c| c.id).collect() }
+
+fn times() {
+    assert_eq!(to_100ns(TICKS), 10_000_000);
+    assert_eq!(to_100ns(TICKS * 1001 / 30000), 333_667); // 333,666.67
+    assert_eq!(to_samples(TICKS), 48_000);
+    assert_eq!(to_grid(GRID * 5 + GRID / 3), GRID * 5);
+    for t in [0i64, 1, 333_667, 10_000_000, 36_000_000_001, 864_000_000_000_7] { assert_eq!(to_100ns(from_100ns(t)), t); }
+}
+
+fn finding() {
+    let t = three();
+    assert_eq!(t.duration(), 9 * TICKS);
+    assert_eq!(t.start(2), 5 * TICKS);
+    assert_eq!(t.find(0), Some((0, 0)));
+    assert_eq!(t.find(2 * TICKS - 1), Some((0, 2 * TICKS - 1)));
+    assert_eq!(t.find(2 * TICKS), Some((1, 0)));
+    assert_eq!(t.find(9 * TICKS), None);
+    assert_eq!(t.find(-1), None);
+    assert_eq!(t.slot(0), 0);
+    assert_eq!(t.slot(TICKS + 1), 1);
+    assert_eq!(t.slot(99 * TICKS), 3);
+}
+
+fn each_edit() {
+    let edits = [
+        (Edit::Insert { at: 3, clip: clip(9, 1) }, vec![1, 2, 3, 9]),
+        (Edit::Delete { at: 0 }, vec![2, 3]),
+        (Edit::Move { from: 0, to: 2 }, vec![2, 3, 1]),
+        (Edit::Move { from: 2, to: 0 }, vec![3, 1, 2]),
+        (Edit::Trim { at: 1, from: TICKS, len: TICKS }, vec![1, 2, 3]),
+        (Edit::Split { at: 1, offset: TICKS, id: 7 }, vec![1, 2, 7, 3]),
+        (Edit::SetMuted { at: 1, muted: true }, vec![1, 2, 3]),
+    ];
+    for (e, want) in edits.iter() {
+        let mut t = three();
+        let back = t.apply(*e).unwrap();
+        assert_eq!(ids(&t), *want);
+        assert!(t != three());
+        assert_eq!(t.apply(back), Some(*e));
+        assert_eq!(t, three());
+    }
+    let mut t = three();
+    t.apply(Edit::Split { at: 1, offset: TICKS, id: 7 });
+    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false });
+    assert_eq!(t.duration(), three().duration());
+}
+
+fn refused() {
+    let edits = [
+        Edit::Insert { at: 4, clip: clip(9, 1) }, Edit::Insert { at: 0, clip: clip(9, 0) }, Edit::Delete { at: 3 },
+        Edit::Move { from: 1, to: 1 }, Edit::Move { from: 0, to: 3 }, Edit::Trim { at: 0, from: -1, len: TICKS },
+        Edit::Trim { at: 0, from: 0, len: MIN_LEN - 1 }, Edit::Trim { at: 0, from: 0, len: 2 * TICKS },
+        Edit::Split { at: 0, offset: MIN_LEN - 1, id: 7 }, Edit::Split { at: 0, offset: 2 * TICKS, id: 7 },
+        Edit::Join { at: 0 }, Edit::Join { at: 2 }, Edit::SetMuted { at: 0, muted: false },
+    ];
+    for e in edits.iter() {
+        let mut t = three();
+        assert_eq!(t.apply(*e), None);
+        assert_eq!(t, three());
+    }
+}
+
+fn sample() -> Project {
+    let mut p = Project::new();
+    let a = p.add_media("D:\\Phim \"thử\"\\bãi biển\t1.mp4", 10 * TICKS, 1920, 1080, true);
+    let b = p.add_media("C:/b.mp4", 5 * TICKS + 12_345, 1280, 720, false);
+    assert_eq!(p.add_media("C:/b.mp4", 1, 1, 1, false), b); // the same file is added once
+    assert!(p.insert_media(a, 0) && p.insert_media(b, 1) && p.split(4 * TICKS));
+    p
+}
+
+fn history() {
+    let mut p = sample();
+    assert_eq!(p.media[0].name(), "bãi biển\t1.mp4");
+    let before = p.track.clone();
+    assert!(!p.run(Edit::Trim { at: 0, from: 7 * TICKS, len: 4 * TICKS })); // past the end of the media
+    assert!(p.run(Edit::Delete { at: 0 }) && p.undo());
+    assert_eq!(p.track, before);
+    assert!(p.history.can_redo() && p.run(Edit::SetMuted { at: 0, muted: true }) && !p.history.can_redo());
+    for i in 0..MAX_UNDO + 50 { assert!(p.run(Edit::SetMuted { at: 1, muted: i % 2 == 0 })); }
+    let mut n = 0;
+    while p.undo() { n += 1; }
+    assert_eq!(n, MAX_UNDO);
+}
+
+struct Random(u64);
+impl Random {
+    fn below(&mut self, n: i64) -> i64 {
+        self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17;
+        (self.0 >> 1) as i64 % n
+    }
+}
+
+fn random_edits() {
+    for seed in 1..41u64 {
+        let mut r = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut p = Project::new();
+        for i in 0..3 { p.add_media(&format!("m{}", i), (i + 1) * 3 * TICKS + i, 640, 360, true); }
+        let first = p.track.clone();
+        let mut done = 0;
+        for _ in 0..400 {
+            let n = p.track.clips.len() as i64 + 1; // one too many, so that some edits are refused
+            let at = r.below(n) as usize;
+            let ok = match r.below(6) {
+                0 => { let m = 1 + r.below(4) as u32; p.insert_media(m, at) }
+                1 => p.run(Edit::Delete { at }),
+                2 => { let to = r.below(n) as usize; p.run(Edit::Move { from: at, to }) }
+                3 => { let (from, len) = (r.below(9 * TICKS) - TICKS, r.below(6 * TICKS)); p.run(Edit::Trim { at, from, len }) }
+                4 => { let t = r.below(p.track.duration() + 10); p.split(t) }
+                _ => p.run(Edit::SetMuted { at, muted: r.below(2) == 0 }),
+            };
+            if ok { done += 1; }
+            for (i, c) in p.track.clips.iter().enumerate() {
+                let m = p.find(c.media).unwrap();
+                assert!(c.from >= 0 && c.len >= MIN_LEN && c.from + c.len <= m.duration);
+                assert_eq!(p.track.find(p.track.start(i)), Some((i, 0)));
+                assert!(p.track.clips.iter().filter(|o| o.id == c.id).count() == 1);
+            }
+        }
+        assert!(done > 100 && done < MAX_UNDO);
+        let last = p.track.clone();
+        let mut undone = 0;
+        while p.undo() { undone += 1; }
+        assert_eq!(undone, done);
+        assert_eq!(p.track, first);
+        while p.redo() {}
+        assert_eq!(p.track, last);
+        let q = Project::read(&p.write()).unwrap();
+        assert!(q.track == p.track && q.media == p.media);
+    }
+}
+
+fn files() {
+    let p = sample();
+    let text = p.write();
+    let mut q = Project::read(&text).unwrap();
+    assert!(q.track == p.track && q.media == p.media);
+    let id = q.id();
+    assert!(q.media.iter().all(|m| m.id < id) && q.track.clips.iter().all(|c| c.id < id));
+    // Cut short anywhere: refused.
+    let body = text.trim_end();
+    for i in 0..body.len() { if body.is_char_boundary(i) { assert!(Project::read(&body[..i]).is_err()); } }
+    // Any one byte replaced: an answer, whichever, and no panic.
+    for i in 0..body.len() {
+        for c in [b'"', b'{', b'9', b'-', b'\\', b','] {
+            let mut b = body.as_bytes().to_vec();
+            b[i] = c;
+            if let Ok(s) = String::from_utf8(b) {
+                if let Ok(p) = Project::read(&s) { p.track.duration(); }
+            }
+        }
+    }
+    for bad in ["", "[]", "{\"version\": 2}", "{\"version\": 1}", "{\"version\": 1, \"media\": [], \"clips\": [{\"id\": 1, \"media\": 5, \"from\": 0, \"length\": 999999999, \"muted\": false}]}"] {
+        assert!(Project::read(bad).is_err());
+    }
+    let mut deep = String::new();
+    for _ in 0..100_000 { deep.push('['); }
+    assert!(Project::read(&deep).is_err());
+}
+
+fn main() {
+    times();
+    finding();
+    each_edit();
+    refused();
+    history();
+    random_edits();
+    files();
+    println!("logic ok");
+}

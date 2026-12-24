@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define RE_API extern "C" __declspec(dllexport)
-#define RE_ABI 2
+#define RE_ABI 3
 
 enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6 };
 
@@ -15,7 +15,7 @@ enum {
 };
 struct ReEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; float wheel; };
 
-// kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601. color is 0xAABBGGRR.
+// kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601, 4 picture. color is 0xAABBGGRR.
 struct ReQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex; };
 
 struct ReFrame { uint64_t tex; int64_t pts, dur; uint32_t w, h, tex_w, tex_h; };
@@ -34,11 +34,20 @@ RE_API void re_wake();
 // Keeps the display on, for the calling thread's playback. Called by the main thread only.
 RE_API int32_t re_keep_awake(uint32_t on);
 RE_API size_t re_take_drop(char* out, size_t cap);
-RE_API int32_t re_open_dialog(char* out, size_t cap, size_t* len);
+// kind: 0 videos (several, separated by '\n'), 1 project. *len is 0 if the user cancels.
+RE_API int32_t re_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len);
+// kind: 1 project, 2 MP4. name is the one to suggest.
+RE_API int32_t re_save_dialog(uint32_t kind, const char* name, size_t name_len, char* out, size_t cap, size_t* len);
+// kind: 0 a message, 1 yes/no, 2 yes/no/cancel. Returns 1 for yes or OK, 0 for no, -1 for cancel.
+RE_API int32_t re_message(uint32_t kind, const char* text, size_t len);
+RE_API void re_set_title(const char* text, size_t len);
+RE_API void re_set_cursor(uint32_t kind);  // 0 arrow, 1 left-right, 2 hand
 RE_API void re_window_size(uint32_t* w, uint32_t* h, float* scale);
 
 RE_API int32_t re_frame_draw(const ReQuad* quads, size_t n, uint32_t clear, uint32_t vsync);
 RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h);
+// Draws into a new texture of its own.
+RE_API int32_t re_texture_render(const ReQuad* quads, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex);
 RE_API int32_t re_texture_free(uint64_t tex);
 
 // want: 1 video, 2 audio. One handle reads one stream and belongs to one thread at a time.
@@ -49,6 +58,7 @@ RE_API int32_t re_media_seek(uint64_t media, int64_t time);
 RE_API int32_t re_media_read_video(uint64_t media, int64_t min_time, ReFrame* out);
 // 48 kHz stereo f32. pts is the time of the first frame written.
 RE_API int32_t re_media_read_audio(uint64_t media, float* out, uint32_t cap_frames, uint32_t* got, int64_t* pts);
+// Frames that were read stay valid until they are released.
 RE_API int32_t re_media_close(uint64_t media);
 RE_API int32_t re_frame_release(uint64_t tex);
 
@@ -59,3 +69,10 @@ RE_API int32_t re_audio_pause(uint32_t paused);
 RE_API int32_t re_audio_reset();
 RE_API int32_t re_audio_position(int64_t* time);
 RE_API void re_audio_close();
+
+// Writes an MP4 (H.264, AAC). One export at a time, all calls from one thread. Times are in 100 ns units.
+RE_API int32_t re_export_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t* hardware);
+RE_API int32_t re_export_video(const ReQuad* quads, size_t n, int64_t time, int64_t duration);
+RE_API int32_t re_export_audio(const float* data, uint32_t frames, int64_t time);
+RE_API int32_t re_export_finish();
+RE_API void re_export_abort();

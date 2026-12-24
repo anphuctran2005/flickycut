@@ -51,7 +51,11 @@ void render_destroy();
 // Textures: a fixed table of slots with generations, so that a stale handle is refused.
 uint64_t tex_add(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID3D11ShaderResourceView> b);
 bool tex_remove(uint64_t h);
+// The caller holds a GpuLock.
+HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const ReQuad* q, size_t n, uint32_t clear);
 
+struct IMFDXGIDeviceManager;
+IMFDXGIDeviceManager* media_manager();
 int32_t media_start();
 void media_stop();
 void audio_stop_all();

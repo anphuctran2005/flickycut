@@ -18,7 +18,8 @@ Invoke-All @(
     '-f lavfi -i testsrc2=s=1920x1080:r=60:d=60 -f lavfi -i sine=440:r=48000:d=60 -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v 12M -g 60 -c:a aac -shortest hd60.mp4'
     "-f lavfi -i testsrc2=s=1280x720:r=30000/1001:d=5 -f lavfi -i sine=440:r=44100:d=5 $fast -c:a aac ntsc.mp4"
     "-f lavfi -i testsrc2=s=1280x720:r=30:d=6 -vf `"select='if(lt(t,3),1,not(mod(n,3)))'`" -fps_mode vfr $fast vfr_silent.mp4"
-    "-f lavfi -i testsrc2=s=1280x720:r=30:d=4 $fast r0.mp4")
+    "-f lavfi -i testsrc2=s=1280x720:r=30:d=4 $fast r0.mp4"
+    "-f lavfi -i color=black:s=1280x720:r=30:d=3 -f lavfi -i sine=1000:r=48000:d=3 -vf drawbox=c=white:t=fill:enable='gte(t,1)' -af volume=0:enable='lt(t,1)' $fast -c:a aac sync.mp4")
 Invoke-All @(
     '-i hd60.mp4 -t 10 -c copy -movflags +faststart fs.mp4'
     '-i hd60.mp4 -c:v copy -af volume=0.03 -c:a aac bench60.mp4'   # quiet, as measuring plays it aloud

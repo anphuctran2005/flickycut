@@ -40,7 +40,17 @@ unsafe extern "C" {
     fn re_wake();
     fn re_keep_awake(on: u32) -> i32;
     fn re_take_drop(out: *mut u8, cap: usize) -> usize;
-    fn re_open_dialog(out: *mut u8, cap: usize, len: *mut usize) -> i32;
+    fn re_open_dialog(kind: u32, out: *mut u8, cap: usize, len: *mut usize) -> i32;
+    fn re_save_dialog(kind: u32, name: *const u8, name_len: usize, out: *mut u8, cap: usize, len: *mut usize) -> i32;
+    fn re_message(kind: u32, text: *const u8, len: usize) -> i32;
+    fn re_set_title(text: *const u8, len: usize);
+    fn re_set_cursor(kind: u32);
+    fn re_texture_render(quads: *const Quad, n: usize, w: u32, h: u32, clear: u32, tex: *mut u64) -> i32;
+    fn re_export_begin(path: *const u8, len: usize, w: u32, h: u32, fps: u32, bitrate: u32, hardware: *mut u32) -> i32;
+    fn re_export_video(quads: *const Quad, n: usize, time: i64, duration: i64) -> i32;
+    fn re_export_audio(data: *const f32, frames: u32, time: i64) -> i32;
+    fn re_export_finish() -> i32;
+    fn re_export_abort();
     fn re_window_size(w: *mut u32, h: *mut u32, scale: *mut f32);
     fn re_frame_draw(quads: *const Quad, n: usize, clear: u32, vsync: u32) -> i32;
     fn re_text_raster(text: *const u8, len: usize, px: f32, tex: *mut u64, w: *mut u32, h: *mut u32) -> i32;
@@ -68,8 +78,8 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { re_abi_version() == 2 } }
-pub fn init(w: u32, h: u32, adapter: u32) -> bool { unsafe { re_init(w, h, adapter, 1) == 0 } }
+pub fn version_ok() -> bool { unsafe { re_abi_version() == 3 } }
+pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { re_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 pub fn shutdown() { unsafe { re_shutdown() } }
 pub fn last_error() -> String {
     let mut b = vec![0u8; 256];
@@ -101,12 +111,58 @@ pub fn take_drop() -> Option<String> {
     let n = unsafe { re_take_drop(b.as_mut_ptr(), PATH_CAP) };
     if n == 0 { None } else { Some(text(b, n)) }
 }
-pub fn open_dialog() -> Option<String> {
+/// The paths of videos.
+pub fn open_videos() -> Vec<String> {
     let mut b = vec![0u8; PATH_CAP];
     let mut n = 0usize;
-    unsafe { re_open_dialog(b.as_mut_ptr(), PATH_CAP, &mut n); }
+    unsafe { re_open_dialog(0, b.as_mut_ptr(), PATH_CAP, &mut n); }
+    let mut all = Vec::new();
+    for line in text(b, n).split('\n') { if !line.is_empty() { all.push(String::from(line)); } }
+    all
+}
+pub fn open_project() -> Option<String> {
+    let mut b = vec![0u8; PATH_CAP];
+    let mut n = 0usize;
+    unsafe { re_open_dialog(1, b.as_mut_ptr(), PATH_CAP, &mut n); }
     if n == 0 { None } else { Some(text(b, n)) }
 }
+pub const PROJECT: u32 = 1;
+pub const MP4: u32 = 2;
+pub fn save_dialog(kind: u32, name: &str) -> Option<String> {
+    let mut b = vec![0u8; PATH_CAP];
+    let mut n = 0usize;
+    unsafe { re_save_dialog(kind, name.as_ptr(), name.len(), b.as_mut_ptr(), PATH_CAP, &mut n); }
+    if n == 0 { None } else { Some(text(b, n)) }
+}
+pub fn tell(s: &str) { unsafe { re_message(0, s.as_ptr(), s.len()); } }
+pub fn ask(s: &str) -> bool { unsafe { re_message(1, s.as_ptr(), s.len()) == 1 } }
+/// `None` if the user cancels.
+pub fn ask_or_cancel(s: &str) -> Option<bool> {
+    let r = unsafe { re_message(2, s.as_ptr(), s.len()) };
+    if r < 0 { None } else { Some(r == 1) }
+}
+pub fn set_title(s: &str) { unsafe { re_set_title(s.as_ptr(), s.len()) } }
+pub fn set_cursor(kind: u32) { unsafe { re_set_cursor(kind) } }
+pub fn render(quads: &Vec<Quad>, w: u32, h: u32, clear: u32) -> Option<u64> {
+    let mut t = 0u64;
+    let r = unsafe { re_texture_render(quads.as_ptr(), quads.len(), w, h, clear, &mut t) };
+    if r == 0 { Some(t) } else { None }
+}
+/// Whether the encoder is the GPU's, or `None` if there is none.
+pub fn export_begin(path: &str, w: u32, h: u32, fps: u32, bitrate: u32) -> Option<bool> {
+    let mut hw = 0u32;
+    let r = unsafe { re_export_begin(path.as_ptr(), path.len(), w, h, fps, bitrate, &mut hw) };
+    if r == 0 { Some(hw == 1) } else { None }
+}
+pub fn export_video(quads: &Vec<Quad>, time: i64, duration: i64) -> bool {
+    unsafe { re_export_video(quads.as_ptr(), quads.len(), time, duration) == 0 }
+}
+pub fn export_audio(data: &Vec<f32>, frames: usize, time: i64) -> bool {
+    assert!(data.len() >= frames * 2);
+    unsafe { re_export_audio(data.as_ptr(), frames as u32, time) == 0 }
+}
+pub fn export_finish() -> bool { unsafe { re_export_finish() == 0 } }
+pub fn export_abort() { unsafe { re_export_abort() } }
 pub fn window_size() -> (f32, f32, f32) {
     let mut w = 0u32;
     let mut h = 0u32;
@@ -128,22 +184,27 @@ pub fn raster(s: &str, px: f32) -> Option<(u64, f32, f32)> {
 pub fn free_texture(t: u64) { unsafe { re_texture_free(t); } }
 
 /// One stream of a file. Closing it frees its frames.
-pub struct Media { handle: u64 }
+pub struct Media {
+    handle: u64,
+    /// Taken off the platform's times (see `mp4`), so that all others see the file's real ones.
+    shift: i64,
+}
 impl Media {
     pub fn open(path: &str, want: u32) -> Result<Media, i32> {
         let mut h = 0u64;
         let r = unsafe { re_media_open(path.as_ptr(), path.len(), want, &mut h) };
-        if r == 0 { Ok(Media { handle: h }) } else { Err(r) }
+        if r == 0 { Ok(Media { handle: h, shift: crate::mp4::start_shift(path, want == 1) }) } else { Err(r) }
     }
     pub fn info(&self) -> Info {
         let mut i = Info { duration: 0, w: 0, h: 0, fps_num: 0, fps_den: 0, turns: 0, hardware: 0 };
         unsafe { re_media_info(self.handle, &mut i); }
         i
     }
-    pub fn seek(&self, time: i64) -> bool { unsafe { re_media_seek(self.handle, time) == 0 } }
+    pub fn seek(&self, time: i64) -> bool { unsafe { re_media_seek(self.handle, time + self.shift) == 0 } }
     pub fn read_video(&self, min_time: i64) -> Result<Frame, i32> {
         let mut f = Frame { tex: 0, pts: 0, dur: 0, w: 0, h: 0, tex_w: 0, tex_h: 0 };
-        let r = unsafe { re_media_read_video(self.handle, min_time, &mut f) };
+        let r = unsafe { re_media_read_video(self.handle, min_time + self.shift, &mut f) };
+        f.pts -= self.shift;
         if r == 0 { Ok(f) } else { Err(r) }
     }
     /// The number of stereo frames, and the time of the first.
@@ -151,7 +212,7 @@ impl Media {
         let mut n = 0u32;
         let mut t = 0i64;
         let r = unsafe { re_media_read_audio(self.handle, out.as_mut_ptr(), (out.len() / 2) as u32, &mut n, &mut t) };
-        if r == 0 { Ok((n as usize, t)) } else { Err(r) }
+        if r == 0 { Ok((n as usize, t - self.shift)) } else { Err(r) }
     }
 }
 impl Drop for Media { fn drop(&mut self) { unsafe { re_media_close(self.handle); } } }

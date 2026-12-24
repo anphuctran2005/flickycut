@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <vector>
 
 static int bad = 0;
@@ -53,7 +54,9 @@ static void video(const char* f, int frames, uint32_t turns) {
     CHECK(re_media_read_video(m, -1, &x) == 0);
     CHECK(re_media_close(m) == 0);
     CHECK(re_media_close(m) == RE_BAD_HANDLE);
-    CHECK(re_frame_release(x.tex) == RE_BAD_HANDLE);  // closing frees its frames
+    CHECK(re_frame_release(x.tex) == 0);  // a frame outlives its media
+    for (int i = 1; i < 8; i++) CHECK(re_frame_release(held[i].tex) == 0);
+    CHECK(re_frame_release(x.tex) == RE_BAD_HANDLE);
 }
 
 static void audio(const char* f, double seconds) {
@@ -76,6 +79,26 @@ static void audio(const char* f, double seconds) {
     re_media_close(m);
 }
 
+// Two seconds of three flat colours, a third of the picture each, and a tone.
+static void write(const char* f) {
+    uint32_t hw = 0;
+    CHECK(re_export_begin(f, strlen(f), 1280, 720, 30, 6000000, &hw) == 0);
+    printf("  hardware encoder: %u\n", hw);
+    ReQuad q[3] = {};
+    const uint32_t color[3] = {0xff2020e0, 0xff20c020, 0xffe04020};
+    for (int i = 0; i < 3; i++) q[i] = {i * 1280 / 3.f, 0, 1280 / 3.f, 720, 0, 0, 1, 1, color[i], 0, 0, 0, 0};
+    std::vector<float> a(1600 * 2);
+    for (int i = 0; i < 60; i++) {
+        for (int k = 0; k < 1600; k++) a[k * 2] = a[k * 2 + 1] = 0.25f * sinf((i * 1600 + k) * 440 * 6.2831853f / 48000);
+        CHECK(re_export_video(q, 3, i * 10000000LL / 30, 333333) == 0);
+        CHECK(re_export_audio(a.data(), 1600, i * 10000000LL / 30) == 0);
+    }
+    CHECK(re_export_finish() == 0);
+    CHECK(re_export_finish() == RE_BAD_HANDLE);
+    const char* no = "Z:/no/such/folder.mp4";
+    CHECK(re_export_begin(no, strlen(no), 1280, 720, 30, 6000000, &hw) < 0);
+}
+
 static void core() {
     CHECK(re_abi_version() == RE_ABI);
     CHECK(re_keep_awake(1) == 0 && re_keep_awake(0) == 0);
@@ -89,6 +112,8 @@ static void core() {
     CHECK(re_frame_draw(q, 2, 0xff202020, 0) == 0);  // draws with a stale handle
     CHECK(re_text_raster("", 0, 16, &z, &w, &h) == 0);
     CHECK(re_media_open("no such file", 12, 1, &z) < 0);
+    uint64_t pic;
+    CHECK(re_texture_render(q, 1, 160, 90, 0, &pic) == 0 && re_texture_free(pic) == 0);
     ReMemory mem;
     CHECK(re_memory_stats(&mem) == 0 && mem.private_ws > 0);
     printf("  private working set %.1f MB, vram %.1f MB\n", mem.private_ws / 1e6, mem.vram / 1e6);
@@ -110,6 +135,7 @@ int main(int n, char** v) {
     if (!r) {
         if (n == 5 && !strcmp(v[1], "video")) video(v[2], atoi(v[3]), atoi(v[4]));
         else if (n == 4 && !strcmp(v[1], "audio")) audio(v[2], atof(v[3]));
+        else if (n == 3 && !strcmp(v[1], "write")) write(v[2]);
         else core();
         re_shutdown();
     }

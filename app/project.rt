@@ -1,0 +1,151 @@
+//! A project: the files that were added, the track and its history. Reads and writes the text of a `.rtedit` file.
+
+use crate::json;
+use crate::json::Json;
+use crate::timeline::{Clip, Edit, History, Track, MIN_LEN};
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Media {
+    pub id: u32,
+    pub path: String,
+    /// In ticks.
+    pub duration: i64,
+    pub w: u32,
+    pub h: u32,
+    pub audio: bool,
+    /// Not saved: whether the file could not be found.
+    pub missing: bool,
+}
+impl Media {
+    pub fn name(&self) -> &str {
+        match self.path.rfind(|c: char| c == '\\' || c == '/') { Some(i) => &self.path[i + 1..], None => &self.path }
+    }
+}
+
+pub struct Project {
+    pub media: Vec<Media>,
+    pub track: Track,
+    pub history: History,
+    next_id: u32,
+    /// Goes up with every change, so that others can tell that there was one.
+    pub revision: u64,
+}
+
+impl Project {
+    pub fn new() -> Project {
+        Project { media: Vec::new(), track: Track::new(), history: History::new(), next_id: 1, revision: 0 }
+    }
+    pub fn id(&mut self) -> u32 { self.next_id += 1; self.next_id - 1 }
+    pub fn find(&self, id: u32) -> Option<&Media> { self.media.iter().find(|m| m.id == id) }
+
+    /// Adds a file, or finds it if it is there already.
+    pub fn add_media(&mut self, path: &str, duration: i64, w: u32, h: u32, audio: bool) -> u32 {
+        for m in self.media.iter() { if m.path.as_str() == path { return m.id; } }
+        let id = self.id();
+        self.media.push(Media { id, path: String::from(path), duration, w, h, audio, missing: false });
+        self.revision += 1;
+        id
+    }
+    /// Runs an edit that stays inside its media.
+    pub fn run(&mut self, edit: Edit) -> bool {
+        if !self.fits(edit) { return false; }
+        let done = self.history.run(&mut self.track, edit);
+        if done { self.revision += 1; }
+        done
+    }
+    fn fits(&self, edit: Edit) -> bool {
+        match edit {
+            Edit::Insert { clip, .. } => self.inside(clip.media, clip.from, clip.len),
+            Edit::Trim { at, from, len } => at < self.track.clips.len() && self.inside(self.track.clips[at].media, from, len),
+            _ => true,
+        }
+    }
+    fn inside(&self, media: u32, from: i64, len: i64) -> bool {
+        match self.find(media) { Some(m) => from >= 0 && len >= MIN_LEN && len <= m.duration && from <= m.duration - len, None => false }
+    }
+    /// The whole of a file, put in at `at`.
+    pub fn insert_media(&mut self, id: u32, at: usize) -> bool {
+        let len = match self.find(id) { Some(m) => m.duration, None => return false };
+        let clip = Clip { id: self.id(), media: id, from: 0, len, muted: false };
+        self.run(Edit::Insert { at, clip })
+    }
+    pub fn split(&mut self, time: i64) -> bool {
+        match self.track.find(time) {
+            Some((at, offset)) => { let id = self.id(); self.run(Edit::Split { at, offset, id }) }
+            None => false,
+        }
+    }
+    pub fn undo(&mut self) -> bool {
+        let done = self.history.undo(&mut self.track);
+        if done { self.revision += 1; }
+        done
+    }
+    pub fn redo(&mut self) -> bool {
+        let done = self.history.redo(&mut self.track);
+        if done { self.revision += 1; }
+        done
+    }
+
+    pub fn write(&self) -> String {
+        let mut s = String::from("{\n  \"version\": 1,\n  \"media\": [");
+        for (i, m) in self.media.iter().enumerate() {
+            s.push_str(if i == 0 { "\n    " } else { ",\n    " });
+            s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
+            json::quote(&m.path, &mut s);
+            s.push_str(&format!(", \"duration\": {}, \"width\": {}, \"height\": {}, \"audio\": {}}}", m.duration, m.w, m.h, m.audio));
+        }
+        s.push_str("\n  ],\n  \"clips\": [");
+        for (i, c) in self.track.clips.iter().enumerate() {
+            s.push_str(if i == 0 { "\n    " } else { ",\n    " });
+            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}}}", c.id, c.media, c.from, c.len, c.muted));
+        }
+        s.push_str("\n  ]\n}\n");
+        s
+    }
+
+    /// Everything in the file is checked, since anything may have written it.
+    pub fn read(text: &str) -> Result<Project, &'static str> {
+        let root = match json::parse(text) { Some(j) => j, None => return Err("File project bị hỏng") };
+        match root.get("version").int() {
+            Some(1) => {}
+            Some(_) => return Err("File project thuộc phiên bản mới hơn của RattleEdit"),
+            None => return Err("Đây không phải file project của RattleEdit"),
+        }
+        match Project::build(&root) { Some(p) => Ok(p), None => Err("File project có dữ liệu không hợp lệ") }
+    }
+    fn build(root: &Json) -> Option<Project> {
+        let mut p = Project::new();
+        let mut top = 0u32;
+        for m in root.get("media").list()?.iter() {
+            let id = small(m.get("id"))?;
+            let duration = m.get("duration").int()?;
+            // A year. It also keeps every sum of times far from overflow.
+            if p.find(id).is_some() || duration < MIN_LEN || duration > 22_251_801_600_000_000 { return None; }
+            p.media.push(Media {
+                id, path: String::from(m.get("path").text()?), duration,
+                w: small(m.get("width"))?, h: small(m.get("height"))?, audio: m.get("audio").flag()?, missing: false,
+            });
+            if id > top { top = id; }
+        }
+        let clips = root.get("clips").list()?;
+        if clips.len() > 10_000 { return None; }
+        for c in clips.iter() {
+            let clip = Clip {
+                id: small(c.get("id"))?, media: small(c.get("media"))?,
+                from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
+            };
+            if !p.inside(clip.media, clip.from, clip.len) { return None; }
+            if clip.id > top { top = clip.id; }
+            p.track.clips.push(clip);
+        }
+        // i64 holds 400 years of ticks, so only a file made to do so can overflow the total.
+        let mut total = 0i64;
+        for c in p.track.clips.iter() { total = total.checked_add(c.len)?; }
+        p.next_id = top + 1;
+        Some(p)
+    }
+}
+fn small(j: &Json) -> Option<u32> {
+    let n = j.int()?;
+    if n >= 0 && n < 1_000_000_000 { Some(n as u32) } else { None }
+}
