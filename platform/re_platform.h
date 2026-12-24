@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define RE_API extern "C" __declspec(dllexport)
-#define RE_ABI 4
+#define RE_ABI 5
 
 enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6 };
 
@@ -54,6 +54,8 @@ RE_API int32_t re_texture_free(uint64_t tex);
 
 // want: 1 video, 2 audio. One handle reads one stream and belongs to one thread at a time.
 RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64_t* out);
+// Opens the sound of an MP3 given as whole frames, which are copied. Its times begin at 0 with the first of them.
+RE_API int32_t re_media_open_mp3(const uint8_t* data, size_t len, uint64_t* out);
 RE_API int32_t re_media_info(uint64_t media, ReMediaInfo* out);
 RE_API int32_t re_media_seek(uint64_t media, int64_t time);
 // Skips, without copying, the frames that end at or before min_time.

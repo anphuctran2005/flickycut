@@ -1,4 +1,5 @@
-//! The sound of a timeline as one unbroken run of samples: silence wherever there is none.
+//! The sound of a timeline, the clips' and the music's together, as one unbroken run of samples: silence wherever
+//! there is none.
 
 use crate::platform::Media;
 use crate::sequence::Segment;
@@ -8,7 +9,27 @@ const CHUNK: usize = 4800;
 /// 50 ms. A decoder's first packet after a seek is wrong without the one before, so begin early and drop that.
 const EARLY: i64 = 2400;
 
-pub struct Mixer {
+pub struct Mixer { clips: Voice, music: Voice, part: Vec<f32> }
+impl Mixer {
+    pub fn new() -> Mixer { Mixer { clips: Voice::new(), music: Voice::new(), part: Vec::new() } }
+    pub fn start(&mut self, clips: Arc<Vec<Segment>>, music: Arc<Vec<Segment>>, sample: i64) {
+        self.clips.start(clips, sample);
+        self.music.start(music, sample);
+    }
+    /// Fills `out[..frames * 2]`, past the end too.
+    pub fn fill(&mut self, out: &mut Vec<f32>, frames: usize) {
+        self.clips.fill(out, frames);
+        if !self.music.all.is_empty() {
+            if self.part.len() < frames * 2 { self.part.resize(frames * 2, 0.0); }
+            self.music.fill(&mut self.part, frames);
+            for i in 0..frames * 2 { out[i] += self.part[i]; }
+        }
+        for x in out[..frames * 2].iter_mut() { if *x > 1.0 { *x = 1.0; } else if *x < -1.0 { *x = -1.0; } }
+    }
+}
+
+/// One run of segments, one after another.
+struct Voice {
     all: Arc<Vec<Segment>>,
     index: usize,
     /// The next sample to give out, on the timeline.
@@ -23,12 +44,12 @@ pub struct Mixer {
     at: i64,
 }
 
-impl Mixer {
-    pub fn new() -> Mixer {
-        Mixer { all: Arc::new(Vec::new()), index: 0, pos: 0, media: None, path: String::new(), ended: false, entered: false,
+impl Voice {
+    fn new() -> Voice {
+        Voice { all: Arc::new(Vec::new()), index: 0, pos: 0, media: None, path: String::new(), ended: false, entered: false,
             chunk: vec![0.0; CHUNK * 2], len: 0, at: 0 }
     }
-    pub fn start(&mut self, all: Arc<Vec<Segment>>, sample: i64) {
+    fn start(&mut self, all: Arc<Vec<Segment>>, sample: i64) {
         self.all = all;
         self.pos = sample;
         self.index = 0;
@@ -49,13 +70,12 @@ impl Mixer {
         let from = s.s_from + self.pos - s.s_start;
         match &self.media { Some(m) => { let t = if from > EARLY { from - EARLY } else { 0 }; self.ended = !m.seek(t * 10_000 / 48); } None => self.ended = true }
     }
-    /// Fills `out[..frames * 2]`, past the end too.
-    pub fn fill(&mut self, out: &mut Vec<f32>, frames: usize) {
+    fn fill(&mut self, out: &mut Vec<f32>, frames: usize) {
         let mut done = 0;
         while done < frames {
             if self.index >= self.all.len() { quiet(out, done, frames); self.pos += (frames - done) as i64; return; }
             if !self.entered { self.enter(); }
-            let (start, end, from, sound) = { let s = &self.all[self.index]; (s.s_start, s.s_end, s.s_from, s.sound) };
+            let (start, end, from, sound, gain) = { let s = &self.all[self.index]; (s.s_start, s.s_end, s.s_from, s.sound, s.gain) };
             let left = end - self.pos;
             if left <= 0 {
                 let n = self.index + 1;
@@ -86,7 +106,7 @@ impl Mixer {
             }
             let skip = (want - self.at) as usize;
             let k = if self.len - skip < room { self.len - skip } else { room };
-            out[done * 2..(done + k) * 2].copy_from_slice(&self.chunk[skip * 2..(skip + k) * 2]);
+            for i in 0..k * 2 { out[done * 2 + i] = self.chunk[skip * 2 + i] * gain; }
             done += k;
             self.pos += k as i64;
         }

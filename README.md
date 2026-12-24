@@ -2,11 +2,11 @@
 
 Trình sửa video nhẹ cho Windows 11, viết bằng [Rattle](https://github.com/anthropics/rattle). Mục tiêu: ít RAM, nhanh, dễ dùng.
 
-**Trạng thái:** giai đoạn 2 xong. Ghép, cắt, tách, sắp xếp video và xuất MP4 được. Chưa có chữ, hiệu ứng, nhiều track.
+**Trạng thái:** ghép, cắt, tách, sắp xếp video, thêm nhạc nền, chỉnh âm lượng và xuất MP4 được. Đang làm giai đoạn 3; chưa có chữ, đổi tốc độ, hiệu ứng.
 
 ## Dùng
 
-Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt.
+Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt. Kéo nhạc (MP3, M4A, WAV...) vào dải bên dưới các clip; thả một video vào đó thì chỉ lấy tiếng.
 
 | Phím | Việc |
 |---|---|
@@ -39,4 +39,4 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1          # chạy test
 | `app/` | Ứng dụng, viết bằng Rattle |
 | `platform/` | `re_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Test, file thử, script build |
-| `docs/` | [Thiết kế](docs/superpowers/specs/2026-12-24-rattleedit-design.md), kế hoạch, số đo [giai đoạn 1](docs/phase1-results.md) và [giai đoạn 2](docs/phase2-results.md) |
+| `docs/` | [Thiết kế](docs/superpowers/specs/2026-12-24-rattleedit-design.md), kế hoạch, số đo [giai đoạn 1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md) |

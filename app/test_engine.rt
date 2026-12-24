@@ -4,6 +4,7 @@
 mod export;
 mod json;
 mod mixer;
+mod mp3;
 mod mp4;
 mod platform;
 mod player;
@@ -15,10 +16,10 @@ mod timeline;
 use export::{Export, Outcome, Size};
 use player::{drop_pic, Player, SECOND};
 use project::Project;
-use sequence::{duration, segments};
+use sequence::{duration, music, segments};
 use std::sync::Arc;
 use std::time::Instant;
-use timeline::{from_100ns, Edit, TICKS};
+use timeline::{from_100ns, Edit, Sound, TICKS};
 
 fn add(p: &mut Project, path: &str) -> u32 {
     let m = platform::Media::open(path, 1).ok().unwrap();
@@ -39,6 +40,8 @@ fn sample() -> Project {
     assert!(p.split(TICKS));
     p
 }
+
+fn none() -> Arc<Vec<sequence::Segment>> { Arc::new(Vec::new()) }
 
 fn pictures(p: &Project) {
     let all = Arc::new(segments(p));
@@ -73,7 +76,7 @@ fn samples(p: &Project) {
     let total = 8 * 48_000usize; // a second more than there is
     let mut whole = vec![0.0f32; total * 2];
     let mut m = mixer::Mixer::new();
-    m.start(all.clone(), 0);
+    m.start(all.clone(), none(), 0);
     let mut at = 0;
     let mut part = vec![0.0f32; 2000];
     while at < total { // in odd sizes
@@ -95,7 +98,7 @@ fn samples(p: &Project) {
     for i in 47_900..48_100 { let d = (whole[i * 2] - whole[i * 2 - 2]).abs(); if d > jump { jump = d; } }
     assert!(jump < 0.0012);
     // Beginning in the middle gives the same samples, to what a lossy codec allows.
-    m.start(all, 24_000);
+    m.start(all, none(), 24_000);
     let mut again = vec![0.0f32; 9600];
     m.fill(&mut again, 4800);
     let mut off = 0.0f32;
@@ -107,7 +110,7 @@ fn samples(p: &Project) {
 fn exporting(p: &Project) {
     for (name, size) in [("e1080.mp4", Size { w: 1920, h: 1080, fps: 60 }), ("e720.mp4", Size { w: 1280, h: 720, fps: 30 })] {
         let start = Instant::now();
-        let e = Export::start(segments(p), name, size);
+        let e = Export::start(segments(p), music(p), name, size);
         while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
         if let Outcome::Failed(why) = e.outcome() { println!("{}", why); }
         assert!(e.outcome() == Outcome::Done && e.part() == 1.0);
@@ -116,10 +119,10 @@ fn exporting(p: &Project) {
     let mut q = Project::new();
     let a = add(&mut q, "media/sync.mp4");
     assert!(q.insert_media(a, 0));
-    let e = Export::start(segments(&q), "esync.mp4", Size { w: 1280, h: 720, fps: 30 });
+    let e = Export::start(segments(&q), music(&q), "esync.mp4", Size { w: 1280, h: 720, fps: 30 });
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
-    let e = Export::start(segments(p), "cancelled.mp4", Size { w: 1920, h: 1080, fps: 60 });
+    let e = Export::start(segments(p), music(p), "cancelled.mp4", Size { w: 1920, h: 1080, fps: 60 });
     std::thread::sleep(std::time::Duration::from_millis(100));
     e.cancel();
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
@@ -139,7 +142,7 @@ fn together() {
     assert_eq!(first.at, 0);
     drop_pic(first);
     let mut m = mixer::Mixer::new();
-    m.start(all, 0);
+    m.start(all, none(), 0);
     let mut b = vec![0.0f32; 96_000 * 2];
     m.fill(&mut b, 96_000);
     let heard = (0..96_000).find(|i| b[*i * 2].abs() > 0.06).unwrap() as f64 / 48.0;
@@ -148,8 +151,93 @@ fn together() {
     assert_eq!(mp4::start_shift("media/sync.mp4", true), 666_667);
     assert_eq!(mp4::start_shift("no such file", true), 0);
 }
+/// The music files are silent but for a tone from 3 to 5 s. Laid at 1 s from their 2nd s on, it is heard from 2 to 4 s.
+fn with_music() {
+    for name in ["media/music.wav", "media/music.m4a", "media/music_vbr.mp3", "media/music.mp3"] {
+        let mut p = Project::new();
+        let v = add(&mut p, "media/vfr_silent.mp4");
+        assert!(p.insert_media(v, 0));
+        assert!(platform::Media::open(name, 1).is_err());
+        let info = platform::Media::open(name, 2).ok().unwrap().info();
+        let a = p.add_media(name, from_100ns(info.duration), 0, 0, true);
+        let id = p.insert_music(a, TICKS).unwrap();
+        let s = p.track.music[0];
+        assert!(p.run(Edit::SetSound { sound: Sound { from: 2 * TICKS, len: 4 * TICKS, ..s } }));
+        let mut peaks = Vec::new();
+        for (volume, split) in [(100, false), (50, false), (50, true)] {
+            if split { p.split_sound(id, 3 * TICKS).unwrap(); }
+            else { p.run(Edit::SetSound { sound: Sound { volume, ..p.track.music[0] } }); }
+            let mut m = mixer::Mixer::new();
+            m.start(Arc::new(segments(&p)), Arc::new(music(&p)), 0);
+            let mut b = vec![0.0f32; 288_000 * 2];
+            m.fill(&mut b, 288_000);
+            let loud: Vec<usize> = (0..288_000).filter(|i| b[*i * 2].abs() > 0.4 * volume as f32 / 1000.0).collect();
+            let (first, last) = (loud[0] as f64 / 48.0, loud[loud.len() - 1] as f64 / 48.0);
+            let mut peak = 0.0f32;
+            for i in 100_000..190_000 { if b[i * 2].abs() > peak { peak = b[i * 2].abs(); } }
+            let mut jump = 0.0f32;
+            for i in 143_900..144_100 { let d = (b[i * 2] - b[i * 2 - 2]).abs(); if d > jump { jump = d; } }
+            println!("{}: tone from {:.1} to {:.1} ms, peak {}, largest step at 3 s {}", name, first, last, peak, jump);
+            assert!((first - 2000.0).abs() < 5.0 && (last - 4000.0).abs() < 5.0 && jump < peak * 0.14);
+            peaks.push(peak);
+        }
+        assert!((peaks[1] / peaks[0] - 0.5).abs() < 0.01 && (peaks[2] / peaks[1] - 1.0).abs() < 0.01);
+        if name.ends_with("mp3") {
+            let e = Export::start(segments(&p), music(&p), "emusic.mp4", Size { w: 1280, h: 720, fps: 30 });
+            while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+            assert!(e.outcome() == Outcome::Done);
+        }
+    }
+}
+/// 150 s that take several parts: the tone that begins each second is where it should be, read through or after a seek.
+fn long_mp3() {
+    let m = platform::Media::open("media/ticks.mp3", 2).ok().unwrap();
+    assert!((m.info().duration - 150 * SECOND).abs() < SECOND / 10);
+    let mut chunk = vec![0.0f32; 9600];
+    let mut all = vec![0.0f32; 150 * 48_000];
+    let start = Instant::now();
+    let mut have = 0i64;
+    while let Ok((n, time)) = m.read_audio(&mut chunk) {
+        let at = (time * 48 + 5_000).div_euclid(10_000);
+        assert!(at <= have + 1); // no gap; the first of a new part were heard already, and are not used, as in the mixer
+        for i in 0..n as i64 { let k = at + i; if k >= have && (k as usize) < all.len() { all[k as usize] = chunk[i as usize * 2]; } }
+        if at + n as i64 > have { have = at + n as i64; }
+    }
+    let onset = |s: &[f32]| s.iter().position(|x| x.abs() > 0.05).unwrap() as i64;
+    let mut worst = 0;
+    for t in 1..149 { // from 0.3 s before, which is silent
+        let d = (onset(&all[t * 48_000 - 14_400..]) - 14_400).abs();
+        if d > 100 { println!("second {}: {} samples off", t, d); }
+        if d > worst { worst = d; }
+    }
+    println!("ticks read in {} ms, at most {} samples off", start.elapsed().as_millis(), worst);
+    assert!(worst < 100);
+    let mut v = mixer::Mixer::new();
+    let mut p = Project::new();
+    let a = add(&mut p, "media/bench60.mp4");
+    for i in 0..3 { assert!(p.insert_media(a, i) && p.run(Edit::SetMuted { at: i, muted: true })); }
+    let b = p.add_media("media/ticks.mp3", from_100ns(m.info().duration), 0, 0, true);
+    p.insert_music(b, 0).unwrap();
+    let mut out = vec![0.0f32; 48_000];
+    for t in [1i64, 20, 51, 52, 77, 104, 133, 147] {
+        v.start(Arc::new(segments(&p)), Arc::new(music(&p)), t * 48_000 - 14_400);
+        v.fill(&mut out, 24_000);
+        let left: Vec<f32> = (0..24_000).map(|i| out[i * 2]).collect();
+        let d = (onset(&left) - 14_400).abs();
+        if d > worst { worst = d; }
+        assert!(d < 100);
+    }
+}
 /// Any damage to an index gives an answer, and no panic.
 fn damaged() {
+    let b = std::fs::read("media/music_vbr.mp3").unwrap();
+    let x = mp3::index(&b).unwrap();
+    assert!(x.skip == 576 && x.samples == 1152 && x.rate == 44_100 && (x.duration() - 20 * SECOND).abs() < SECOND / 10);
+    let b = b[..2500].to_vec();
+    for i in 0..b.len() {
+        mp3::index(&b[..i]);
+        for v in [0u8, 1, 127, 255] { let mut c = b.clone(); c[i] = v; mp3::index(&c); }
+    }
     let whole = std::fs::read("media/r0.mp4").unwrap();
     let at = whole.windows(4).position(|w| w == b"moov").unwrap();
     let b = whole[at + 4..].to_vec();
@@ -173,14 +261,14 @@ fn missing(p: &mut Project) {
 /// Plays it all, with an edit in the middle.
 fn playing(p: &mut Project) {
     let mut v = Player::new();
-    v.load(segments(p), 0);
+    v.load(segments(p), music(p), 0);
     while !v.settled() { std::thread::sleep(std::time::Duration::from_millis(1)); v.advance(false); }
     v.toggle();
     let start = Instant::now();
     let mut edited = false;
     while v.playing() {
         v.advance(false);
-        if !edited && v.now() > SECOND * 3 / 2 { edited = true; let t = v.now(); p.run(Edit::Delete { at: 4 }); v.load(segments(p), t); }
+        if !edited && v.now() > SECOND * 3 / 2 { edited = true; let t = v.now(); p.run(Edit::Delete { at: 4 }); v.load(segments(p), music(p), t); }
         std::thread::sleep(std::time::Duration::from_millis(2));
         assert!(start.elapsed().as_secs() < 12);
     }
@@ -188,7 +276,7 @@ fn playing(p: &mut Project) {
     let took = start.elapsed().as_millis();
     println!("6 s played in {} ms", took);
     assert!(took > 5_900 && took < 6_900);
-    v.load(Vec::new(), 0);
+    v.load(Vec::new(), Vec::new(), 0);
     while !v.settled() { std::thread::sleep(std::time::Duration::from_millis(1)); v.advance(false); }
     assert!(v.pic().is_none() && !v.playing());
     p.undo();
@@ -200,6 +288,8 @@ fn main() {
     pictures(&p);
     samples(&p);
     together();
+    with_music();
+    long_mp3();
     damaged();
     missing(&mut p);
     playing(&mut p);

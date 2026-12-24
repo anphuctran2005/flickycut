@@ -12,6 +12,7 @@ pub struct Segment {
     pub sound: bool,
     pub start: i64, pub end: i64, pub from: i64,
     pub s_start: i64, pub s_end: i64, pub s_from: i64,
+    pub gain: f32,
 }
 impl Segment {
     /// Whether `next` goes on in the file where this one stops, as after a split.
@@ -30,9 +31,32 @@ pub fn segments(p: &Project) -> Vec<Segment> {
                 path: m.path.clone(), missing: m.missing, sound: m.audio && !c.muted && !m.missing,
                 start: to_100ns(t), end: to_100ns(t + c.len), from: to_100ns(c.from),
                 s_start: to_samples(t), s_end: to_samples(t + c.len), s_from: to_samples(c.from),
+                gain: c.volume as f32 / 100.0,
             });
         }
         t += c.len;
+    }
+    all
+}
+/// The music as a run without gaps, silence between the sounds, up to the end of the clips.
+pub fn music(p: &Project) -> Vec<Segment> {
+    let mut all = Vec::new();
+    let total = p.track.duration();
+    let mut t = 0;
+    let quiet = |from: i64, to: i64| Segment {
+        path: String::new(), missing: false, sound: false, start: to_100ns(from), end: to_100ns(to), from: 0,
+        s_start: to_samples(from), s_end: to_samples(to), s_from: 0, gain: 0.0,
+    };
+    for c in p.track.music.iter() {
+        if c.start >= total { break; }
+        if c.start > t { all.push(quiet(t, c.start)); }
+        t = if c.end() < total { c.end() } else { total };
+        if let Some(m) = p.find(c.media) {
+            all.push(Segment {
+                path: m.path.clone(), sound: m.audio && !c.muted && !m.missing, from: to_100ns(c.from), s_from: to_samples(c.from),
+                gain: c.volume as f32 / 100.0, ..quiet(c.start, t)
+            });
+        }
     }
     all
 }

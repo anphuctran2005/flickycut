@@ -24,13 +24,13 @@ struct Progress { done: i64, total: i64, cancel: bool, hardware: bool, outcome: 
 
 pub struct Export { progress: Arc<Mutex<Progress>>, thread: Option<JoinHandle<()>> }
 impl Export {
-    pub fn start(all: Vec<Segment>, path: &str, size: Size) -> Export {
+    pub fn start(all: Vec<Segment>, music: Vec<Segment>, path: &str, size: Size) -> Export {
         let progress = Arc::new(Mutex::new(Progress { done: 0, total: 1, cancel: false, hardware: true, outcome: Outcome::Running }));
         let p = progress.clone();
         let path = String::from(path);
         let thread = Some(thread::spawn(move || {
             let part = format!("{}.part", path);
-            let mut outcome = write(Arc::new(all), &part, size, &p);
+            let mut outcome = write(Arc::new(all), Arc::new(music), &part, size, &p);
             if outcome == Outcome::Done {
                 if let Err(e) = std::fs::rename(&part, &path) { outcome = Outcome::Failed(format!("Không ghi được file: {}", e)); }
             }
@@ -52,7 +52,7 @@ impl Drop for Export {
     }
 }
 
-fn write(all: Arc<Vec<Segment>>, part: &str, size: Size, progress: &Arc<Mutex<Progress>>) -> Outcome {
+fn write(all: Arc<Vec<Segment>>, music: Arc<Vec<Segment>>, part: &str, size: Size, progress: &Arc<Mutex<Progress>>) -> Outcome {
     let fps = size.fps as i64;
     let total = (duration(&all) * fps + SECOND - 1) / SECOND;
     progress.lock().unwrap().total = if total > 0 { total } else { 1 };
@@ -63,7 +63,7 @@ fn write(all: Arc<Vec<Segment>>, part: &str, size: Size, progress: &Arc<Mutex<Pr
     let mut source = Source::new();
     source.start(all.clone(), 0);
     let mut mixer = Mixer::new();
-    mixer.start(all, 0);
+    mixer.start(all, music, 0);
     let block = (48_000 / fps) as usize;
     let mut sound = vec![0.0f32; block * 2];
     let mut quads: Vec<Quad> = Vec::new();

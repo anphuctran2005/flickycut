@@ -3,7 +3,10 @@
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <shlwapi.h>
 #include <vector>
+
+STDAPI MFCreateMFByteStreamOnStream(IStream*, IMFByteStream**);  // mingw-w64's headers lack it
 
 static const int POOL = 8;  // the hard limit on frames held for one media
 
@@ -59,10 +62,7 @@ static void read_format(Media* m) {
     if (SUCCEEDED(MFGetAttributeRatio(t.p, MF_MT_FRAME_RATE, &a, &b))) { m->info.fps_num = a; m->info.fps_den = b; }
 }
 
-RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64_t* out) {
-    com_thread();
-    *out = 0;
-    std::wstring file = widen(path, len);
+static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, uint64_t* out) {
     Com<IMFAttributes> at;
     HRESULT hr = MFCreateAttributes(at.put(), 4);
     if (FAILED(hr)) return fail("attributes", hr);
@@ -73,7 +73,8 @@ RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64
     Media* m = new Media;
     m->want = want;
     auto bad = [&](const char* s, int32_t code) { delete m; return fail(s, hr, code); };
-    if (FAILED(hr = MFCreateSourceReaderFromURL(file.c_str(), at.p, m->reader.put()))) return bad("cannot open the file", RE_UNSUPPORTED);
+    hr = bytes ? MFCreateSourceReaderFromByteStream(bytes, at.p, m->reader.put()) : MFCreateSourceReaderFromURL(file, at.p, m->reader.put());
+    if (FAILED(hr)) return bad("cannot open the file", RE_UNSUPPORTED);
     DWORD stream = want == 1 ? MF_SOURCE_READER_FIRST_VIDEO_STREAM : MF_SOURCE_READER_FIRST_AUDIO_STREAM;
     m->reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
     if (FAILED(hr = m->reader->SetStreamSelection(stream, TRUE))) return bad("no such stream", RE_NO_STREAM);
@@ -109,6 +110,25 @@ RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64
     }
     delete m;
     return RE_BUSY;
+}
+
+RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64_t* out) {
+    com_thread();
+    *out = 0;
+    return open(widen(path, len).c_str(), nullptr, want, out);
+}
+RE_API int32_t re_media_open_mp3(const uint8_t* data, size_t len, uint64_t* out) {
+    com_thread();
+    *out = 0;
+    Com<IStream> s;
+    *s.put() = SHCreateMemStream(data, (UINT)len);
+    if (!s.p) return fail("SHCreateMemStream", E_OUTOFMEMORY);
+    Com<IMFByteStream> b;
+    HRESULT hr = MFCreateMFByteStreamOnStream(s.p, b.put());
+    if (FAILED(hr)) return fail("byte stream", hr);
+    Com<IMFAttributes> a;
+    if (SUCCEEDED(b.as(a))) a->SetString(MF_BYTESTREAM_CONTENT_TYPE, L"audio/mpeg");
+    return open(nullptr, b.p, 2, out);
 }
 
 RE_API int32_t re_media_info(uint64_t h, ReMediaInfo* out) {

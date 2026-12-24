@@ -13,11 +13,16 @@ pub enum Job {
     /// `tag` comes back with the answer.
     Look { path: String, tag: u64 },
     Pictures { media: u32, path: String, duration: i64, count: usize },
+    Wave { media: u32, path: String },
 }
+/// How many of a sound's peaks there are for a second.
+pub const PEAKS: i64 = 50;
 pub enum Answer {
+    /// `w` and `h` are 0 if there is only sound.
     Found { path: String, tag: u64, duration: i64, w: u32, h: u32, audio: bool },
     Refused { path: String, tag: u64, why: String },
     Picture { media: u32, index: usize, count: usize, tex: u64 },
+    Wave { media: u32, peaks: Vec<u8> },
 }
 struct State { jobs: VecDeque<Job>, answers: Vec<Answer>, busy: bool, quit: bool }
 pub struct Loader { shared: Arc<(Mutex<State>, Condvar)>, thread: Option<JoinHandle<()>> }
@@ -65,6 +70,7 @@ fn work(shared: &Arc<(Mutex<State>, Condvar)>) {
         };
         match job {
             Job::Look { path, tag } => { let a = look(path, tag); give(shared, a); }
+            Job::Wave { media, path } => { if let Some(peaks) = wave(shared, &path) { give(shared, Answer::Wave { media, peaks }); } }
             Job::Pictures { media, path, duration, count } => {
                 let file = match Media::open(&path, 1) { Ok(m) => m, Err(_) => continue };
                 let turns = file.info().turns;
@@ -89,12 +95,37 @@ fn give(shared: &Arc<(Mutex<State>, Condvar)>, a: Answer) {
     shared.0.lock().unwrap().answers.push(a);
     platform::wake();
 }
+/// The loudest sample in each 1/50 s. `None` if the program is closing.
+fn wave(shared: &Arc<(Mutex<State>, Condvar)>, path: &str) -> Option<Vec<u8>> {
+    let mut peaks: Vec<u8> = Vec::new();
+    let file = match Media::open(path, 2) { Ok(m) => m, Err(_) => return Some(peaks) };
+    let mut chunk = vec![0.0f32; 9600];
+    while let Ok((n, time)) = file.read_audio(&mut chunk) {
+        if shared.0.lock().unwrap().quit { return None; }
+        let first = (time * 48 + 5_000) / 10_000;
+        for i in 0..n {
+            let at = first + i as i64;
+            if at < 0 { continue; }
+            let k = (at * PEAKS / 48_000) as usize;
+            if k >= 24 * 3600 * PEAKS as usize { return Some(peaks); }
+            while peaks.len() <= k { peaks.push(0); }
+            let x = chunk[i * 2].abs() * 255.0;
+            let x = if x > 255.0 { 255 } else { x as u8 };
+            if x > peaks[k] { peaks[k] = x; }
+        }
+    }
+    Some(peaks)
+}
 fn look(path: String, tag: u64) -> Answer {
     let info = match Media::open(&path, 1) {
         Ok(m) => m.info(),
         Err(code) => {
+            if let Ok(m) = Media::open(&path, 2) {
+                let duration = from_100ns(m.info().duration);
+                if duration >= crate::timeline::MIN_LEN { return Answer::Found { path, tag, duration, w: 0, h: 0, audio: true }; }
+            }
             let why = if std::fs::metadata(&path).is_err() { String::from("không tìm thấy file") }
-                else if code == platform::NO_STREAM { String::from("file không có hình") }
+                else if code == platform::NO_STREAM { String::from("file không có hình hay tiếng mà Windows đọc được") }
                 else { format!("Windows không giải mã được định dạng này. Nếu là HEVC, hãy cài \"HEVC Video Extensions\" từ Microsoft Store ({})", platform::last_error()) };
             return Answer::Refused { path, tag, why };
         }

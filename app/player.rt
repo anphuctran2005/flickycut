@@ -18,6 +18,7 @@ const QUEUE: usize = 5;
 
 struct State {
     all: Arc<Vec<Segment>>,
+    music: Arc<Vec<Segment>>,
     serial: u64,
     target: i64,
     playing: bool,
@@ -50,7 +51,7 @@ impl Player {
     pub fn new() -> Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                all: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false, pics: VecDeque::new(),
+                all: Arc::new(Vec::new()), music: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false, pics: VecDeque::new(),
                 video_serial: 0, video_end: false, audio_serial: 0, audio_base: 0,
             }),
             changed: Condvar::new(),
@@ -63,9 +64,13 @@ impl Player {
         Player { shared, threads, shown: None, shown_serial: 0, duration: 0, drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, late: 0 }
     }
     /// Plays another timeline from `time` on, still playing if it was.
-    pub fn load(&mut self, all: Vec<Segment>, time: i64) {
+    pub fn load(&mut self, all: Vec<Segment>, music: Vec<Segment>, time: i64) {
         self.duration = duration(&all);
-        self.shared.state.lock().unwrap().all = Arc::new(all);
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            s.all = Arc::new(all);
+            s.music = Arc::new(music);
+        }
         self.seek(time);
     }
     pub fn duration(&self) -> i64 { self.duration }
@@ -223,10 +228,10 @@ fn sound(shared: &Arc<Shared>) {
             if open && s.serial != serial {
                 serial = s.serial;
                 let target = s.target;
-                let all = s.all.clone();
+                let (all, music) = (s.all.clone(), s.music.clone());
                 drop(s);
                 platform::audio_reset();
-                mixer.start(all, (target * 48 + 5_000) / 10_000);
+                mixer.start(all, music, (target * 48 + 5_000) / 10_000);
                 at = BLOCK;
                 // Have the first sound ready before the clock starts.
                 mixer.fill(&mut buffer, BLOCK);

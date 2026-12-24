@@ -3,12 +3,12 @@
 
 use crate::canvas::*;
 use crate::export::{Export, Outcome, Size};
-use crate::loader::{Answer, Job, Loader};
+use crate::loader::{Answer, Job, Loader, PEAKS};
 use crate::platform;
 use crate::platform::Event;
 use crate::player::Player;
 use crate::project::Project;
-use crate::sequence::segments;
+use crate::sequence::{music, segments};
 use crate::timeline::*;
 use std::io::Write;
 use std::time::Instant;
@@ -22,15 +22,27 @@ enum Drag {
     /// `old` is the clip as it was, `x` where the mouse went down, `mark` where the playhead was.
     Trim { at: usize, old: Clip, left: bool, x: f32, mark: i64 },
     Media { id: u32, x: f32, y: f32, moved: bool },
+    /// `now` is where the sound would go if it were let go of.
+    Sound { old: Sound, now: Sound, part: Part, x: f32 },
+    Volume { now: u32 },
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Part { Left, Middle, Right }
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog { None, Options, Exporting }
 /// What to do with a file once it has been looked into.
 #[derive(Clone, Copy)]
-enum After { Keep, Insert { at: usize }, Relink { id: u32 } }
+/// A file with only sound goes under the clips at `time`, others before clip `at`.
+enum After { Keep, Insert { at: usize, time: i64 }, Relink { id: u32 } }
 
 struct Pictures { media: u32, all: Vec<u64> }
+struct Wave { media: u32, peaks: Vec<u8> }
 const MAX_PICTURES: usize = 400;
+/// The timeline's parts, from its top: the clips, and the music.
+const FOOT: f32 = 210.0;
+const CLIPS: f32 = 78.0;
+const MUSIC: f32 = 152.0;
+const MUSIC_H: f32 = 44.0;
 
 pub struct Editor {
     pub canvas: Canvas,
@@ -42,12 +54,15 @@ pub struct Editor {
     /// The revision that the player has.
     loaded: u64,
     selected: Option<usize>,
+    /// The id of the sound that is selected. Never at the same time as a clip.
+    sound: Option<u32>,
     drag: Drag,
     /// Pixels for a second, before the display's scale; and pixels scrolled.
     zoom: f32,
     scroll: f32,
     media_scroll: f32,
     pictures: Vec<Pictures>,
+    waves: Vec<Wave>,
     waiting: Vec<(u64, After)>,
     next_tag: u64,
     dialog: Dialog,
@@ -75,7 +90,7 @@ impl Editor {
         } else { None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(), path: None, saved: 0,
-            loaded: 0, selected: None, drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(),
+            loaded: 0, selected: None, sound: None, drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None,
             toast: None, recovery, changed: None, recovered: 0, title: String::new(), quit: false,
         }
@@ -109,6 +124,8 @@ impl Editor {
         self.loader = Loader::new();
         self.saved = self.project.revision;
         self.selected = None;
+        self.sound = None;
+        self.waves.clear();
         self.drag = Drag::None;
         self.scroll = 0.0;
         self.media_scroll = 0.0;
@@ -157,8 +174,8 @@ impl Editor {
         let p = match p.rfind('\\') { Some(i) => &p[i + 1..], None => p };
         String::from(match p.rfind('.') { Some(i) => &p[..i], None => p })
     }
-    pub fn import(&mut self, path: &str, at: Option<usize>) {
-        let after = match at { Some(at) => After::Insert { at }, None => After::Keep };
+    pub fn import(&mut self, path: &str, at: Option<usize>, time: i64) {
+        let after = match at { Some(at) => After::Insert { at, time }, None => After::Keep };
         self.look(path, after);
     }
     fn look(&mut self, path: &str, after: After) {
@@ -168,16 +185,16 @@ impl Editor {
         self.loader.ask(Job::Look { path: String::from(path), tag });
     }
     /// Files that were chosen or dropped. On an empty timeline they go straight in, in their order.
-    fn add_files(&mut self, paths: Vec<String>, at: Option<usize>) {
+    fn add_files(&mut self, paths: Vec<String>, at: Option<usize>, time: i64) {
         let at = if at.is_none() && self.project.track.clips.is_empty() { Some(0) } else { at };
         for (i, p) in paths.iter().enumerate() {
             if p.to_lowercase().ends_with(".rtedit") { if self.may_leave() { self.open(p); } return; }
-            self.import(p, match at { Some(n) => Some(n + i), None => None });
+            self.import(p, match at { Some(n) => Some(n + i), None => None }, time);
         }
     }
     fn ask_pictures(&self, i: usize) {
         let m = &self.project.media[i];
-        if m.missing { return; }
+        if m.missing || m.w == 0 { return; }
         let mut have = 0;
         for p in self.pictures.iter() { have += p.all.len(); }
         let wanted = (m.duration / (TICKS * 4)) as usize + 1;
@@ -187,6 +204,7 @@ impl Editor {
     fn answers(&mut self) {
         for a in self.loader.answers() {
             match a {
+                Answer::Wave { media, peaks } => { for w in self.waves.iter_mut() { if w.media == media { w.peaks = peaks.clone(); } } }
                 Answer::Picture { media, index, count, tex } => {
                     if self.project.find(media).is_none() { platform::free_texture(tex); continue; }
                     let mut at = self.pictures.len();
@@ -209,7 +227,12 @@ impl Editor {
                     let count = self.project.media.len();
                     let id = self.project.add_media(&path, duration, w, h, audio);
                     if self.project.media.len() > count { self.ask_pictures(count); }
-                    if let After::Insert { at } = after {
+                    if w == 0 {
+                        let into = match after { After::Insert { time, .. } if !self.project.track.clips.is_empty() => Some(time), _ => None };
+                        match into { Some(t) => self.add_music(id, t), None => self.say("Đã thêm nhạc vào Media. Bấm + để đặt tại đầu phát") }
+                        continue;
+                    }
+                    if let After::Insert { at, .. } = after {
                         let n = self.project.track.clips.len();
                         let first = n == 0;
                         self.project.insert_media(id, if at > n { n } else { at });
@@ -226,7 +249,15 @@ impl Editor {
                 platform::tell("File này ngắn hơn đoạn đang dùng trên timeline, nên không thay được.");
                 return;
             }
+            if c.media == id && w == 0 { platform::tell("File này không có hình, nên không thay được."); return; }
         }
+        for s in self.project.track.music.iter() {
+            if s.media == id && (s.from + s.len > duration || !audio) {
+                platform::tell("File này không đủ tiếng cho đoạn nhạc đang dùng trên timeline, nên không thay được.");
+                return;
+            }
+        }
+        self.waves.retain(|x| x.media != id);
         for i in 0..self.project.media.len() {
             if self.project.media[i].id == id {
                 let m = &mut self.project.media[i];
@@ -242,16 +273,19 @@ impl Editor {
     fn playhead(&self) -> i64 { from_100ns(self.player.now()) }
     fn reload(&mut self, time: i64) {
         self.loaded = self.project.revision;
-        self.player.load(segments(&self.project), to_100ns(time));
+        self.player.load(segments(&self.project), music(&self.project), to_100ns(time));
     }
     fn split(&mut self) {
         let t = to_grid(self.playhead());
-        if self.project.split(t) {
+        if let Some(id) = self.sound {
+            match self.project.split_sound(id, t) { Some(new) => self.sound = Some(new), None => self.say("Đưa đầu phát vào giữa đoạn nhạc để tách") }
+        } else if self.project.split(t) {
             if let Some((i, _)) = self.project.track.find(t) { self.selected = Some(i); }
             self.reload(t);
         } else { self.say("Đưa đầu phát vào giữa một clip để tách"); }
     }
     fn delete(&mut self) {
+        if let Some(id) = self.sound.take() { self.project.run(Edit::DeleteSound { id }); }
         if let Some(at) = self.selected {
             let start = self.project.track.start(at);
             let now = self.playhead();
@@ -263,7 +297,15 @@ impl Editor {
             }
         }
     }
+    fn chosen_sound(&self) -> Option<Sound> { let at = self.project.track.sound(self.sound?)?; Some(self.project.track.music[at]) }
+    fn add_music(&mut self, media: u32, time: i64) {
+        match self.project.insert_music(media, to_grid(time)) {
+            Some(id) => { self.sound = Some(id); self.selected = None; }
+            None => self.say(if self.project.track.clips.is_empty() { "Thêm video trước, rồi đặt nhạc bên dưới" } else { "Không còn chỗ cho nhạc ở đây" }),
+        }
+    }
     fn mute(&mut self) {
+        if let Some(s) = self.chosen_sound() { self.project.run(Edit::SetSound { sound: Sound { muted: !s.muted, ..s } }); }
         if let Some(at) = self.selected {
             let muted = !self.project.track.clips[at].muted;
             self.project.run(Edit::SetMuted { at, muted });
@@ -272,7 +314,7 @@ impl Editor {
     fn history(&mut self, back: bool) {
         self.end_drag(false);
         let done = if back { self.project.undo() } else { self.project.redo() };
-        if done && self.selected.is_some() { self.selected = None; }
+        if done { self.selected = None; self.sound = None; }
     }
     fn say(&mut self, s: &str) { self.toast = Some((String::from(s), Instant::now())); }
     fn fit(&mut self) {
@@ -304,8 +346,9 @@ impl Editor {
             let mut all = Vec::new();
             while let Some(p) = platform::take_drop() { all.push(p); }
             if self.dialog == Dialog::None {
-                let at = if self.canvas.my > self.canvas.h - 210.0 * self.canvas.k { Some(self.project.track.slot(self.time_at(self.canvas.mx))) } else { None };
-                self.add_files(all, at);
+                let time = self.time_at(self.canvas.mx);
+                let at = if self.canvas.my > self.canvas.h - FOOT * self.canvas.k { Some(self.project.track.slot(time)) } else { None };
+                self.add_files(all, at, time);
             }
         }
         if e.kind == platform::KEY { self.key(e.code, e.mods); }
@@ -342,7 +385,7 @@ impl Editor {
             (true, 0x53) => { self.save(shift); }
             (true, 0x4F) => self.choose_project(),
             (true, 0x4E) => { if self.may_leave() { self.take(Project::new(), None); self.clear_recovery(); } }
-            (true, 0x49) => { let all = platform::open_videos(); self.add_files(all, None); }
+            (true, 0x49) => { let all = platform::open_videos(); self.add_files(all, None, 0); }
             (true, 0x45) => self.options(),
             _ => {}
         }
@@ -352,6 +395,9 @@ impl Editor {
         if self.project.track.clips.is_empty() { self.say("Timeline đang trống"); return; }
         for c in self.project.track.clips.iter() {
             if let Some(m) = self.project.find(c.media) { if m.missing { self.say("Có clip bị thiếu file. Hãy tìm lại file trước khi xuất"); return; } }
+        }
+        for c in self.project.track.music.iter() {
+            if let Some(m) = self.project.find(c.media) { if m.missing { self.say("Có đoạn nhạc bị thiếu file. Hãy tìm lại file trước khi xuất"); return; } }
         }
         self.player.set_playing(false);
         self.shape();
@@ -376,7 +422,7 @@ impl Editor {
         self.export_to(&path);
     }
     pub fn export_to(&mut self, path: &str) {
-        self.export = Some(Export::start(segments(&self.project), path, self.size));
+        self.export = Some(Export::start(segments(&self.project), music(&self.project), path, self.size));
         self.dialog = Dialog::Exporting;
     }
     pub fn exporting(&self) -> bool { self.export.is_some() }
@@ -390,6 +436,12 @@ impl Editor {
         if let Drag::None = self.drag { if self.loader.busy() { self.answers(); dirty = true; } }
         if self.project.revision != self.loaded {
             if let Drag::Trim { .. } = self.drag {} else { let t = self.playhead(); self.reload(t); dirty = true; }
+        }
+        for s in self.project.track.music.iter() {
+            let id = s.media;
+            if self.waves.iter().any(|w| w.media == id) { continue; }
+            self.waves.push(Wave { media: id, peaks: Vec::new() });
+            if let Some(m) = self.project.find(id) { if !m.missing { self.loader.ask(Job::Wave { media: id, path: m.path.clone() }); } }
         }
         if self.project.revision != self.recovered {
             self.recovered = self.project.revision;
@@ -434,7 +486,7 @@ impl Editor {
         if w < 1.0 || h < 1.0 { return; }
         self.canvas.live = self.dialog == Dialog::None;
         let bar = 44.0 * k;
-        let foot = 210.0 * k;
+        let foot = FOOT * k;
         let side = 292.0 * k;
         self.preview(Rect::new(side, bar, w - side, h - bar - foot));
         self.media(Rect::new(0.0, bar, side, h - bar - foot));
@@ -480,7 +532,7 @@ impl Editor {
             let half = card.h / 2.0;
             self.canvas.centered("Kéo video vào đây", 18.0, Rect::new(card.x, card.y + 12.0 * k, card.w, half - 8.0 * k), TEXT);
             self.canvas.centered("hoặc bấm để chọn file", 13.0, Rect::new(card.x, card.y + half, card.w, half - 20.0 * k), DIM);
-            if self.canvas.click(card) { let all = platform::open_videos(); self.add_files(all, None); }
+            if self.canvas.click(card) { let all = platform::open_videos(); self.add_files(all, None, 0); }
         } else {
             self.canvas.rect(view, 0xFF00_0000, 0.0);
             if let Some(p) = self.player.pic() {
@@ -530,6 +582,8 @@ impl Editor {
             let name = String::from(self.project.media[i].name());
             self.canvas.label(&name, 12.0, x, y + th + 12.0 * k, tw, DIM);
             if missing { self.canvas.centered("Thiếu file", 13.0, card, WARN); }
+            let only_sound = self.project.media[i].w == 0;
+            if only_sound && !missing { self.canvas.centered("♪", 28.0, card, DIM); }
             if clipped || !self.canvas.over(card) { continue; }
             self.canvas.cursor = 2;
             if missing {
@@ -539,8 +593,9 @@ impl Editor {
             }
             let plus = Rect::new(x + tw - 30.0 * k, y + 6.0 * k, 24.0 * k, 24.0 * k);
             let at = self.project.track.clips.len();
-            if self.canvas.button(plus, "+", "Thêm vào cuối timeline", true, true) {
-                if self.project.insert_media(id, at) { self.selected = Some(at); }
+            if self.canvas.button(plus, "+", if only_sound { "Đặt nhạc tại đầu phát" } else { "Thêm vào cuối timeline" }, true, true) {
+                if only_sound { let t = self.playhead(); self.add_music(id, t); }
+                else if self.project.insert_media(id, at) { self.selected = Some(at); self.sound = None; }
             } else if self.canvas.click(card) {
                 self.drag = Drag::Media { id, x: self.canvas.mx, y: self.canvas.my, moved: false };
             }
@@ -550,7 +605,7 @@ impl Editor {
         self.canvas.label("Media", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 100.0 * k, TEXT);
         if self.canvas.button(Rect::new(r.x + r.w - 104.0 * k, r.y + 10.0 * k, 92.0 * k, 28.0 * k), "+ Thêm", "Thêm video (Ctrl+I)", true, false) {
             let all = platform::open_videos();
-            self.add_files(all, None);
+            self.add_files(all, None, 0);
         }
         if count == 0 && self.waiting.is_empty() { self.canvas.label("Chưa có video nào", 13.0, r.x + 12.0 * k, top + 16.0 * k, r.w, DIM); }
         if !self.waiting.is_empty() { self.canvas.label("Đang đọc…", 12.0, r.x + 70.0 * k, r.y + 24.0 * k, 90.0 * k, DIM); }
@@ -574,11 +629,12 @@ impl Editor {
         self.canvas.rect(Rect::new(r.x, r.y, r.w, 40.0 * k), PANEL, 0.0);
         let b = |x: f32, w: f32| Rect::new(x * k, r.y + 6.0 * k, w * k, 28.0 * k);
         let some = !self.project.track.clips.is_empty();
-        let chosen = self.selected.is_some();
+        let chosen = self.selected.is_some() || self.sound.is_some();
         if self.canvas.button(b(12.0, 56.0), "Tách", "Tách tại đầu phát (Ctrl+B)", some, false) { self.split(); }
         if self.canvas.button(b(74.0, 52.0), "Xóa", "Xóa clip đã chọn (Delete)", chosen, false) { self.delete(); }
-        let muted = match self.selected { Some(i) => self.project.track.clips[i].muted, None => false };
+        let muted = match (self.selected, self.chosen_sound()) { (Some(i), _) => self.project.track.clips[i].muted, (_, Some(s)) => s.muted, _ => false };
         if self.canvas.button(b(132.0, 84.0), if muted { "Bật tiếng" } else { "Tắt tiếng" }, "Bật hoặc tắt tiếng của clip (M)", chosen, false) { self.mute(); }
+        self.volume(r.y);
         let right = r.w / k;
         if self.canvas.button(b(right - 176.0, 36.0), "−", "Thu nhỏ (Ctrl+lăn chuột)", some, false) { self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4); }
         if self.canvas.button(b(right - 134.0, 36.0), "+", "Phóng to (Ctrl+lăn chuột)", some, false) { self.zoom_at(self.canvas.w / 2.0, 1.4); }
@@ -597,12 +653,32 @@ impl Editor {
             if x > r.w / k - 20.0 || x < 0.0 { self.scroll += x - 60.0; if self.scroll < 0.0 { self.scroll = 0.0; } }
         }
         self.ruler(Rect::new(body.x, body.y, body.w, 26.0 * k));
-        self.clips(Rect::new(body.x, body.y + 38.0 * k, body.w, 68.0 * k), body);
+        let hit = self.sounds(Rect::new(r.x, r.y + MUSIC * k, r.w, MUSIC_H * k));
+        self.clips(Rect::new(r.x, r.y + CLIPS * k, r.w, 68.0 * k), body, hit);
         if some {
             let x = self.x_of(self.playhead()).floor();
             self.canvas.rect(Rect::new(x - 5.0 * k, body.y + 12.0 * k, 11.0 * k, 11.0 * k), TEXT, 5.0 * k);
             self.canvas.rect(Rect::new(x, body.y + 16.0 * k, 1.0 + k.floor(), body.h - 24.0 * k), TEXT, 0.0);
         }
+    }
+    /// The volume of what is selected, as a slider from 0 to 200%.
+    fn volume(&mut self, top: f32) {
+        let k = self.canvas.k;
+        let set = match (self.selected, self.chosen_sound()) { (Some(i), _) => self.project.track.clips[i].volume, (_, Some(s)) => s.volume, _ => return };
+        let now = match self.drag { Drag::Volume { now } => now, _ => set };
+        let y = top + 20.0 * k;
+        self.canvas.label("Âm lượng", 12.0, 230.0 * k, y, 60.0 * k, DIM);
+        let line = Rect::new(292.0 * k, y - 2.0 * k, 110.0 * k, 4.0 * k);
+        let part = now as f32 / MAX_VOLUME as f32;
+        self.canvas.rect(line, RAISED, 2.0 * k);
+        self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+        self.canvas.rect(Rect::new(line.x + line.w / 2.0, line.y - 3.0 * k, k, 10.0 * k), RAISED, 0.0);
+        self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
+        self.canvas.label(&format!("{}%", now), 12.0, line.x + line.w + 14.0 * k, y, 44.0 * k, TEXT);
+        let grip = Rect::new(line.x - 8.0 * k, top + 6.0 * k, line.w + 16.0 * k, 28.0 * k);
+        self.canvas.tip(grip, "Kéo để đổi âm lượng");
+        if self.canvas.over(grip) { self.canvas.cursor = 2; }
+        if self.canvas.click(grip) { self.drag = Drag::Volume { now: set }; }
     }
     fn zoom_at(&mut self, x: f32, by: f32) {
         let t = self.time_at(x);
@@ -626,12 +702,118 @@ impl Editor {
         }
     }
 
-    fn clips(&mut self, r: Rect, body: Rect) {
+    /// Returns whether the mouse went down on a sound.
+    fn sounds(&mut self, r: Rect) -> bool {
+        let k = self.canvas.k;
+        if self.project.track.clips.is_empty() { return false; }
+        self.canvas.rect(r, 0xFF1D_1A18, 0.0);
+        if self.project.track.music.is_empty() {
+            let x = self.x_of(0) + 8.0 * k;
+            self.canvas.label("Kéo nhạc vào đây", 12.0, if x < 8.0 * k { 8.0 * k } else { x }, r.y + r.h / 2.0, r.w, 0xFF70_6A66);
+        }
+        let end = self.project.track.duration();
+        let mut hit = false;
+        for i in 0..self.project.track.music.len() {
+            let mut s = self.project.track.music[i];
+            if let Drag::Sound { now, .. } = self.drag { if now.id == s.id { s = now; } }
+            let (x0, x1) = (self.x_of(s.start), self.x_of(s.end()));
+            if x1 < 0.0 || x0 > r.w { continue; }
+            let box_ = Rect::new(x0 + 1.0, r.y + 2.0 * k, x1 - x0 - 2.0, r.h - 4.0 * k);
+            let (name, missing) = match self.project.find(s.media) { Some(m) => (String::from(m.name()), m.missing), None => continue };
+            let chosen = self.sound == Some(s.id);
+            if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), ACCENT, 7.0 * k); }
+            self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF4C_5A20 }, 5.0 * k);
+            // One bar for each 3 pixels, as high as the loudest sample in them.
+            let step = 3.0 * k;
+            let tall = box_.h - 18.0 * k;
+            let mut x = if box_.x < 0.0 { 0.0 } else { (box_.x / step).ceil() * step };
+            let gain = if s.muted { 0.0 } else { s.volume as f32 / 100.0 };
+            while x + step < box_.x + box_.w && x < r.w {
+                let a = self.peak_at(s.from + self.time_at(x) - s.start);
+                let b = self.peak_at(s.from + self.time_at(x + step) - s.start);
+                let mut p = 0u8;
+                for w in self.waves.iter() {
+                    if w.media == s.media { for i in a..if b > a { b } else { a + 1 } { if i < w.peaks.len() && w.peaks[i] > p { p = w.peaks[i]; } } }
+                }
+                let h = p as f32 / 255.0 * gain;
+                let h = if h > 1.0 { tall } else { h.sqrt() * tall };
+                if h >= 1.0 { self.canvas.rect(Rect::new(x, box_.y + box_.h - 2.0 * k - h, 2.0 * k, h), 0xFFA8_C060, 0.0); }
+                x += step;
+            }
+            let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
+            let label = if missing { format!("Thiếu file: {}", name) } else if s.muted { format!("(tắt tiếng) {}", name) }
+                else if s.volume != 100 { format!("{}%  {}", s.volume, name) } else { name };
+            self.canvas.label(&label, 11.0, left, box_.y + 8.0 * k, box_.x + box_.w - left - 4.0 * k, TEXT);
+            if s.end() > end { // not heard
+                let from = if s.start > end { x0 } else { self.x_of(end) };
+                self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), 0xB017_1513, 0.0);
+            }
+            if chosen {
+                for x in [box_.x, box_.x + box_.w - 5.0 * k] { self.canvas.rect(Rect::new(x, r.y + 12.0 * k, 5.0 * k, r.h - 24.0 * k), TEXT, 2.0 * k); }
+            }
+            if !self.canvas.over(r) || !box_.has(self.canvas.mx, self.canvas.my) { continue; }
+            let mx = self.canvas.mx;
+            let edge = if box_.w > 30.0 * k { 8.0 * k } else { box_.w / 4.0 };
+            let part = if mx < box_.x + edge { Part::Left } else if mx >= box_.x + box_.w - edge { Part::Right } else { Part::Middle };
+            if let Drag::None = self.drag { self.canvas.cursor = if part == Part::Middle { 2 } else { 1 }; }
+            if self.canvas.pressed {
+                hit = true;
+                self.sound = Some(s.id);
+                self.selected = None;
+                self.player.set_playing(false);
+                self.drag = Drag::Sound { old: s, now: s, part, x: mx };
+            }
+        }
+        hit
+    }
+    fn peak_at(&self, t: i64) -> usize { if t < 0 { 0 } else { (t / (TICKS / PEAKS)) as usize } }
+    /// The clips' edges, the playhead and the beginning attract what comes near.
+    fn snap(&self, t: i64) -> i64 {
+        let near = ((8.0 / self.zoom) as f64 * TICKS as f64) as i64;
+        let mut best = near;
+        let mut to = t;
+        let mut edge = 0;
+        let mut look = |x: i64| { if (x - t).abs() < best { best = (x - t).abs(); to = x; } };
+        look(self.playhead());
+        look(0);
+        for c in self.project.track.clips.iter() { edge += c.len; look(edge); }
+        to
+    }
+    /// Where a dragged sound goes, `by` later than it was.
+    fn dragged_sound(&self, old: Sound, part: Part, by: i64) -> Sound {
+        let track = &self.project.track;
+        let at = match track.sound(old.id) { Some(i) => i, None => return old };
+        let (low, high) = track.around(at);
+        let clamp = |t: i64, a: i64, b: i64| if t < a { a } else if t > b { b } else { t };
+        let mut s = old;
+        match part {
+            Part::Middle => {
+                let t = to_grid(old.start + by);
+                let (a, b) = (self.snap(t), self.snap(t + old.len) - old.len);
+                let t = if a != t { a } else { b };
+                s.start = track.room(if t < 0 { 0 } else { t }, old.len, old.id);
+            }
+            Part::Left => {
+                let first = if low > old.start - old.from { low } else { old.start - old.from };
+                s.start = clamp(self.snap(to_grid(old.start + by)), first, old.end() - MIN_LEN);
+                s.from = old.from + s.start - old.start;
+                s.len = old.end() - s.start;
+            }
+            Part::Right => {
+                let whole = match self.project.find(old.media) { Some(m) => old.start + m.duration - old.from, None => old.end() };
+                let end = clamp(self.snap(to_grid(old.end() + by)), old.start + MIN_LEN, if whole < high { whole } else { high });
+                s.len = end - old.start;
+            }
+        }
+        s
+    }
+
+    fn clips(&mut self, r: Rect, body: Rect, taken: bool) {
         let k = self.canvas.k;
         // While the left edge is dragged the right one stays where it is, and the edge follows the mouse.
         let shift = match self.drag { Drag::Trim { at, old, left: true, .. } => old.len - self.project.track.clips[at].len, _ => 0 };
         let mut t = shift;
-        let mut hit = false;
+        let mut hit = taken;
         let over_track = self.canvas.over(r);
         for i in 0..self.project.track.clips.len() {
             let c = self.project.track.clips[i];
@@ -656,7 +838,8 @@ impl Editor {
                 x += tile;
             }
             let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
-            let label = if missing { format!("Thiếu file: {}", name) } else if c.muted { format!("(tắt tiếng) {}", name) } else { name };
+            let label = if missing { format!("Thiếu file: {}", name) } else if c.muted { format!("(tắt tiếng) {}", name) }
+                else if c.volume != 100 { format!("{}%  {}", c.volume, name) } else { name };
             self.canvas.label(&label, 11.0, left, r.y + 10.0 * k, box_.x + box_.w - left - 4.0 * k, TEXT);
             let edge = if box_.w > 30.0 * k { 8.0 * k } else { box_.w / 4.0 };
             if chosen {
@@ -669,6 +852,7 @@ impl Editor {
             if self.canvas.pressed {
                 hit = true;
                 self.selected = Some(i);
+                self.sound = None;
                 self.player.set_playing(false);
                 let mark = self.playhead();
                 self.drag = if on_left || on_right { Drag::Trim { at: i, old: c, left: on_left, x: mx, mark } }
@@ -676,7 +860,8 @@ impl Editor {
             }
         }
         if self.canvas.click(body) && !hit {
-            self.selected = None;
+            // On the ruler what is selected stays so, to split it where the playhead goes.
+            if self.canvas.my > body.y + 26.0 * k { self.selected = None; self.sound = None; }
             if !self.project.track.clips.is_empty() { self.drag = Drag::Seek; }
         }
     }
@@ -685,7 +870,7 @@ impl Editor {
     fn dragged(&mut self) {
         let (mx, my, k) = (self.canvas.mx, self.canvas.my, self.canvas.k);
         let far = 4.0 * k;
-        let on_timeline = my > self.canvas.h - 210.0 * k;
+        let on_timeline = my > self.canvas.h - FOOT * k;
         match self.drag {
             Drag::None => return,
             Drag::Seek => {
@@ -725,13 +910,32 @@ impl Editor {
                 let now = *c;
                 if (mx - x).abs() > 1.0 && !self.canvas.released {
                     let t = if left { start } else { start + now.len - GRID };
-                    self.player.load(segments(&self.project), to_100ns(t));
+                    self.player.load(segments(&self.project), music(&self.project), to_100ns(t));
                 }
                 let s = format!("{}  ({}{})", time(now.len), if now.len < old.len { "−" } else { "+" }, time((now.len - old.len).abs()));
                 let w = self.canvas.width(&s, 12.0) + 16.0 * k;
-                let b = Rect::new(mx - w / 2.0, self.canvas.h - 210.0 * k + 44.0 * k, w, 24.0 * k);
+                let b = Rect::new(mx - w / 2.0, self.canvas.h - FOOT * k + 44.0 * k, w, 24.0 * k);
                 self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
                 self.canvas.centered(&s, 12.0, b, TEXT);
+            }
+            Drag::Volume { .. } => {
+                let part = (mx / k - 292.0) / 110.0 * MAX_VOLUME as f32;
+                let now = (limit(part, 0.0, MAX_VOLUME as f32) / 5.0 + 0.5) as u32 * 5;
+                self.drag = Drag::Volume { now };
+                self.canvas.cursor = 2;
+            }
+            Drag::Sound { old, part, x, .. } => {
+                self.canvas.cursor = if part == Part::Middle { 2 } else { 1 };
+                let by = (((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64;
+                let now = if (mx - x).abs() > far { self.dragged_sound(old, part, by) } else { old };
+                self.drag = Drag::Sound { old, now, part, x };
+                if now != old {
+                    let s = if part == Part::Middle { format!("Bắt đầu {}", time(now.start)) } else { format!("Dài {}", time(now.len)) };
+                    let w = self.canvas.width(&s, 12.0) + 16.0 * k;
+                    let b = Rect::new(mx - w / 2.0, self.canvas.h - (FOOT - MUSIC + 30.0) * k, w, 24.0 * k);
+                    self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
+                    self.canvas.centered(&s, 12.0, b, TEXT);
+                }
             }
             Drag::Clip { at, grab, x, moved } => {
                 let moved = moved || (mx - x).abs() > far;
@@ -747,16 +951,26 @@ impl Editor {
             Drag::Media { id, x, y, moved } => {
                 let moved = moved || (mx - x).abs() > far || (my - y).abs() > far;
                 self.drag = Drag::Media { id, x, y, moved };
+                let as_music = self.as_music(id);
                 if moved {
                     let r = Rect::new(mx - 64.0 * k, my - 36.0 * k, 128.0 * k, 72.0 * k);
                     let tex = self.picture(id, 0, 1);
                     self.canvas.rect(r.inset(-2.0 * k), ACCENT, 7.0 * k);
                     if tex != 0 { self.canvas.picture(tex, r, 0.0, 1.0, 5.0 * k); }
-                    if on_timeline { self.mark(mx); }
+                    if on_timeline { if as_music { self.mark_music(mx); } else { self.mark(mx); } }
                 }
             }
         }
         if self.canvas.released { self.end_drag(true); }
+    }
+    /// Whether a file held over the timeline would go to the music.
+    fn as_music(&self, id: u32) -> bool {
+        let m = match self.project.find(id) { Some(m) => m, None => return false };
+        m.w == 0 || (m.audio && self.canvas.my > self.canvas.h - (FOOT - MUSIC + 4.0) * self.canvas.k)
+    }
+    fn mark_music(&mut self, x: f32) {
+        let k = self.canvas.k;
+        self.canvas.rect(Rect::new(x - 1.5 * k, self.canvas.h - (FOOT - MUSIC + 4.0) * k, 3.0 * k, (MUSIC_H + 8.0) * k), ACCENT, 1.5 * k);
     }
     /// The line where what is dragged will go.
     fn mark(&mut self, x: f32) {
@@ -782,6 +996,19 @@ impl Editor {
                     else if mark > start + c.len { start + c.len - GRID } else { mark };
                 self.reload(t);
             }
+            Drag::Volume { now } => {
+                if !keep { return; }
+                if let Some(at) = self.selected { self.project.run(Edit::SetVolume { at, volume: now }); }
+                if let Some(s) = self.chosen_sound() { self.project.run(Edit::SetSound { sound: Sound { volume: now, ..s } }); }
+            }
+            Drag::Sound { old, now, x, .. } => {
+                if !keep { return; }
+                if now != old { self.project.run(Edit::SetSound { sound: now }); }
+                else if (mx - x).abs() <= 4.0 * self.canvas.k { // a click: the playhead goes there
+                    let t = self.time_at(mx);
+                    self.player.seek(to_100ns(if t < 0 { 0 } else { t }));
+                }
+            }
             Drag::Clip { at, moved: true, .. } => {
                 let slot = self.project.track.slot(self.time_at(mx));
                 let to = if slot > at { slot - 1 } else { slot };
@@ -794,9 +1021,10 @@ impl Editor {
                 }
             }
             Drag::Media { id, moved: true, .. } => {
-                if keep && self.canvas.my > self.canvas.h - 210.0 * self.canvas.k {
+                if keep && self.canvas.my > self.canvas.h - FOOT * self.canvas.k {
+                    if self.as_music(id) { let t = self.time_at(mx); self.add_music(id, if t < 0 { 0 } else { t }); return; }
                     let slot = self.project.track.slot(self.time_at(mx));
-                    if self.project.insert_media(id, slot) { self.selected = Some(slot); }
+                    if self.project.insert_media(id, slot) { self.selected = Some(slot); self.sound = None; }
                 }
             }
             _ => {}

@@ -7,6 +7,7 @@ mod export;
 mod json;
 mod loader;
 mod mixer;
+mod mp3;
 mod mp4;
 mod platform;
 mod player;
@@ -64,7 +65,7 @@ fn run(o: &Options, started: Instant) -> i32 {
     println!("first frame drawn after {} ms", started.elapsed().as_millis());
     if !measuring && o.files.is_empty() { e.offer_recovery(); }
     for (i, f) in o.files.iter().enumerate() {
-        if f.ends_with(".rtedit") { e.open(f); } else { e.import(f, Some(i)); }
+        if f.ends_with(".rtedit") { e.open(f); } else { e.import(f, Some(i), 0); }
     }
     let mut events: Vec<Event> = Vec::new();
     if measuring {

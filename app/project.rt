@@ -2,7 +2,10 @@
 
 use crate::json;
 use crate::json::Json;
-use crate::timeline::{Clip, Edit, History, Track, MIN_LEN};
+use crate::timeline::{Clip, Edit, History, Sound, Track, MAX_VOLUME, MIN_LEN};
+
+/// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
+const LONGEST: i64 = 22_251_801_600_000_000;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Media {
@@ -10,6 +13,7 @@ pub struct Media {
     pub path: String,
     /// In ticks.
     pub duration: i64,
+    /// 0 for a file with sound only.
     pub w: u32,
     pub h: u32,
     pub audio: bool,
@@ -55,19 +59,41 @@ impl Project {
     }
     fn fits(&self, edit: Edit) -> bool {
         match edit {
-            Edit::Insert { clip, .. } => self.inside(clip.media, clip.from, clip.len),
+            Edit::Insert { clip, .. } => self.seen(clip.media) && self.inside(clip.media, clip.from, clip.len),
+            Edit::AddSound { sound } | Edit::SetSound { sound } => self.heard(sound.media) && self.inside(sound.media, sound.from, sound.len),
             Edit::Trim { at, from, len } => at < self.track.clips.len() && self.inside(self.track.clips[at].media, from, len),
             _ => true,
         }
     }
+    fn seen(&self, media: u32) -> bool { match self.find(media) { Some(m) => m.w > 0, None => false } }
+    fn heard(&self, media: u32) -> bool { match self.find(media) { Some(m) => m.audio, None => false } }
     fn inside(&self, media: u32, from: i64, len: i64) -> bool {
         match self.find(media) { Some(m) => from >= 0 && len >= MIN_LEN && len <= m.duration && from <= m.duration - len, None => false }
     }
     /// The whole of a file, put in at `at`.
     pub fn insert_media(&mut self, id: u32, at: usize) -> bool {
         let len = match self.find(id) { Some(m) => m.duration, None => return false };
-        let clip = Clip { id: self.id(), media: id, from: 0, len, muted: false };
+        let clip = Clip { id: self.id(), media: id, from: 0, len, muted: false, volume: 100 };
         self.run(Edit::Insert { at, clip })
+    }
+    /// As much of a file's sound as there is room for, from `time` or the end of the sound that is on then, to the end
+    /// of the clips or the next sound.
+    pub fn insert_music(&mut self, media: u32, time: i64) -> Option<u32> {
+        let duration = self.find(media)?.duration;
+        let mut start = if time > 0 { time } else { 0 };
+        let mut end = self.track.duration();
+        for s in self.track.music.iter() {
+            if s.start <= start && start < s.end() { start = s.end(); }
+            else if s.start > start && s.start < end { end = s.start; }
+        }
+        let len = if duration < end - start { duration } else { end - start };
+        let id = self.id();
+        if self.run(Edit::AddSound { sound: Sound { id, media, start, from: 0, len, muted: false, volume: 100 } }) { Some(id) } else { None }
+    }
+    pub fn split_sound(&mut self, id: u32, time: i64) -> Option<u32> {
+        let offset = time - self.track.music[self.track.sound(id)?].start;
+        let new = self.id();
+        if self.run(Edit::SplitSound { id, offset, new }) { Some(new) } else { None }
     }
     pub fn split(&mut self, time: i64) -> bool {
         match self.track.find(time) {
@@ -87,7 +113,7 @@ impl Project {
     }
 
     pub fn write(&self) -> String {
-        let mut s = String::from("{\n  \"version\": 1,\n  \"media\": [");
+        let mut s = String::from("{\n  \"version\": 2,\n  \"media\": [");
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -97,7 +123,13 @@ impl Project {
         s.push_str("\n  ],\n  \"clips\": [");
         for (i, c) in self.track.clips.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
-            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}}}", c.id, c.media, c.from, c.len, c.muted));
+            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}}}", c.id, c.media, c.from, c.len, c.muted, c.volume));
+        }
+        s.push_str("\n  ],\n  \"music\": [");
+        for (i, c) in self.track.music.iter().enumerate() {
+            s.push_str(if i == 0 { "\n    " } else { ",\n    " });
+            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"start\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}}}",
+                c.id, c.media, c.start, c.from, c.len, c.muted, c.volume));
         }
         s.push_str("\n  ]\n}\n");
         s
@@ -107,7 +139,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err("File project bị hỏng") };
         match root.get("version").int() {
-            Some(1) => {}
+            Some(1) | Some(2) => {}
             Some(_) => return Err("File project thuộc phiên bản mới hơn của RattleEdit"),
             None => return Err("Đây không phải file project của RattleEdit"),
         }
@@ -119,8 +151,7 @@ impl Project {
         for m in root.get("media").list()?.iter() {
             let id = small(m.get("id"))?;
             let duration = m.get("duration").int()?;
-            // A year. It also keeps every sum of times far from overflow.
-            if p.find(id).is_some() || duration < MIN_LEN || duration > 22_251_801_600_000_000 { return None; }
+            if p.find(id).is_some() || duration < MIN_LEN || duration > LONGEST { return None; }
             p.media.push(Media {
                 id, path: String::from(m.get("path").text()?), duration,
                 w: small(m.get("width"))?, h: small(m.get("height"))?, audio: m.get("audio").flag()?, missing: false,
@@ -133,17 +164,37 @@ impl Project {
             let clip = Clip {
                 id: small(c.get("id"))?, media: small(c.get("media"))?,
                 from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
+                volume: volume(c.get("volume"))?,
             };
-            if !p.inside(clip.media, clip.from, clip.len) { return None; }
+            if !p.seen(clip.media) || !p.inside(clip.media, clip.from, clip.len) { return None; }
             if clip.id > top { top = clip.id; }
             p.track.clips.push(clip);
         }
         // i64 holds 400 years of ticks, so only a file made to do so can overflow the total.
         let mut total = 0i64;
         for c in p.track.clips.iter() { total = total.checked_add(c.len)?; }
+        if root.get("version").int() == Some(2) {
+            let music = root.get("music").list()?;
+            if music.len() > 10_000 { return None; }
+            for c in music.iter() {
+                let sound = Sound {
+                    id: small(c.get("id"))?, media: small(c.get("media"))?, start: c.get("start").int()?,
+                    from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?, volume: volume(c.get("volume"))?,
+                };
+                if sound.start > LONGEST || !p.fits(Edit::AddSound { sound }) { return None; }
+                p.track.apply(Edit::AddSound { sound })?;
+                if sound.id > top { top = sound.id; }
+            }
+        }
         p.next_id = top + 1;
         Some(p)
     }
+}
+/// Version 1 had none.
+fn volume(j: &Json) -> Option<u32> {
+    if let Json::Null = j { return Some(100); }
+    let v = small(j)?;
+    if v <= MAX_VOLUME { Some(v) } else { None }
 }
 fn small(j: &Json) -> Option<u32> {
     let n = j.int()?;

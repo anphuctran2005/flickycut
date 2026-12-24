@@ -170,7 +170,7 @@ RE_API size_t re_take_drop(char* out, size_t cap) {
     g_drops.pop_front();
     return n;
 }
-static const wchar_t VIDEOS[] = L"Video\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv\0T\u1ea5t c\u1ea3\0*.*\0";
+static const wchar_t VIDEOS[] = L"Video v\u00e0 nh\u1ea1c\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv;*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma\0T\u1ea5t c\u1ea3\0*.*\0";
 static const wchar_t PROJECTS[] = L"Project RattleEdit\0*.rtedit\0";
 static const wchar_t MP4[] = L"Video MP4\0*.mp4\0";
 static wchar_t g_path[32768];

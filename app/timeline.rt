@@ -8,6 +8,8 @@ pub const TICKS: i64 = 705_600_000;
 pub const GRID: i64 = TICKS / 60;
 pub const MIN_LEN: i64 = GRID * 2;
 pub const MAX_UNDO: usize = 500;
+/// In percent.
+pub const MAX_VOLUME: u32 = 200;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Clip {
@@ -17,6 +19,24 @@ pub struct Clip {
     pub from: i64,
     pub len: i64,
     pub muted: bool,
+    pub volume: u32,
+}
+
+/// Music, or any other sound, laid under the clips. It stays at its time when they change.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sound {
+    pub id: u32,
+    pub media: u32,
+    /// Where it begins on the timeline.
+    pub start: i64,
+    pub from: i64,
+    pub len: i64,
+    pub muted: bool,
+    pub volume: u32,
+}
+impl Sound {
+    pub fn end(&self) -> i64 { self.start + self.len }
+    fn valid(&self) -> bool { self.start >= 0 && self.from >= 0 && self.len >= MIN_LEN && self.volume <= MAX_VOLUME }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -31,13 +51,26 @@ pub enum Edit {
     /// Undoes a split: the clip after `at` is a continuation of it.
     Join { at: usize },
     SetMuted { at: usize, muted: bool },
+    SetVolume { at: usize, volume: u32 },
+    AddSound { sound: Sound },
+    DeleteSound { id: u32 },
+    /// Replaces the one with the same id.
+    SetSound { sound: Sound },
+    /// The second part gets the id `new`.
+    SplitSound { id: u32, offset: i64, new: u32 },
+    /// Undoes a split.
+    JoinSound { id: u32 },
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Track { pub clips: Vec<Clip> }
+pub struct Track {
+    pub clips: Vec<Clip>,
+    /// In order of time, and none over another.
+    pub music: Vec<Sound>,
+}
 
 impl Track {
-    pub fn new() -> Track { Track { clips: Vec::new() } }
+    pub fn new() -> Track { Track { clips: Vec::new(), music: Vec::new() } }
     pub fn duration(&self) -> i64 {
         let mut t = 0;
         for c in self.clips.iter() { t += c.len; }
@@ -66,6 +99,38 @@ impl Track {
             t += c.len;
         }
         self.clips.len()
+    }
+
+    pub fn sound(&self, id: u32) -> Option<usize> { self.music.iter().position(|s| s.id == id) }
+    /// The free time around a sound: where the one before it ends, and where the next one starts.
+    pub fn around(&self, at: usize) -> (i64, i64) {
+        (if at > 0 { self.music[at - 1].end() } else { 0 }, if at + 1 < self.music.len() { self.music[at + 1].start } else { i64::MAX })
+    }
+    /// The start nearest to `start` at which `len` is free, not counting the sound `but`.
+    pub fn room(&self, start: i64, len: i64, but: u32) -> i64 {
+        let mut free = 0;
+        let mut best: Option<i64> = None;
+        let mut try_gap = |low: i64, high: i64| {
+            if high - low < len { return; }
+            let t = if start < low { low } else if start > high - len { high - len } else { start };
+            let nearer = match best { Some(b) => (t - start).abs() < (b - start).abs(), None => true };
+            if nearer { best = Some(t); }
+        };
+        for s in self.music.iter() {
+            if s.id == but { continue; }
+            try_gap(free, s.start);
+            free = s.end();
+        }
+        try_gap(free, i64::MAX / 2);
+        best.unwrap_or(free)
+    }
+    fn put(&mut self, sound: Sound) -> bool {
+        if !sound.valid() { return false; }
+        let at = self.music.iter().take_while(|s| s.start < sound.start).count();
+        if at > 0 && self.music[at - 1].end() > sound.start { return false; }
+        if at < self.music.len() && sound.end() > self.music[at].start { return false; }
+        self.music.insert(at, sound);
+        true
     }
 
     /// Applies an edit and returns the one that undoes it. An edit that makes no sense changes nothing.
@@ -116,6 +181,45 @@ impl Track {
                 if at >= n || self.clips[at].muted == muted { return None; }
                 self.clips[at].muted = muted;
                 Some(Edit::SetMuted { at, muted: !muted })
+            }
+            Edit::SetVolume { at, volume } => {
+                if at >= n || volume > MAX_VOLUME || self.clips[at].volume == volume { return None; }
+                let old = self.clips[at].volume;
+                self.clips[at].volume = volume;
+                Some(Edit::SetVolume { at, volume: old })
+            }
+            Edit::AddSound { sound } => {
+                if self.sound(sound.id).is_some() || !self.put(sound) { return None; }
+                Some(Edit::DeleteSound { id: sound.id })
+            }
+            Edit::DeleteSound { id } => {
+                let at = self.sound(id)?;
+                Some(Edit::AddSound { sound: self.music.remove(at) })
+            }
+            Edit::SetSound { sound } => {
+                let at = self.sound(sound.id)?;
+                let old = self.music[at];
+                if old == sound || old.media != sound.media { return None; }
+                self.music.remove(at);
+                if !self.put(sound) { self.music.insert(at, old); return None; }
+                Some(Edit::SetSound { sound: old })
+            }
+            Edit::SplitSound { id, offset, new } => {
+                let at = self.sound(id)?;
+                let old = self.music[at];
+                if offset < MIN_LEN || old.len - offset < MIN_LEN || self.sound(new).is_some() { return None; }
+                self.music[at].len = offset;
+                self.music.insert(at + 1, Sound { id: new, start: old.start + offset, from: old.from + offset, len: old.len - offset, ..old });
+                Some(Edit::JoinSound { id })
+            }
+            Edit::JoinSound { id } => {
+                let at = self.sound(id)?;
+                if at + 1 >= self.music.len() { return None; }
+                let (a, b) = (self.music[at], self.music[at + 1]);
+                if a.media != b.media || a.end() != b.start || a.from + a.len != b.from { return None; }
+                self.music.remove(at + 1);
+                self.music[at].len = a.len + b.len;
+                Some(Edit::SplitSound { id, offset: a.len, new: b.id })
             }
         }
     }
