@@ -47,3 +47,4 @@ Ngay sau khi sửa lỗi khóa GPU, hai lần chạy 15 giây bỏ 32% (NVIDIA) 
 
 - Màu dùng BT.709 khi cao từ 720 trở lên, còn lại BT.601; chưa đọc thẻ màu trong file.
 - Chưa thử: rút tai nghe giữa chừng, mất thiết bị GPU, file 4K, HEVC.
+- Độ lệch hình/tiếng ở trên chỉ đo so với đồng hồ, không đo nội dung. Giai đoạn 2 phát hiện hình trễ 33-67 ms và tiếng trễ 21 ms ở file có edit list, và đã sửa: xem [kết quả giai đoạn 2](phase2-results.md).

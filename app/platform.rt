@@ -4,11 +4,11 @@ pub const CLOSE: u32 = 1;
 pub const MOVE: u32 = 3;
 pub const DOWN: u32 = 4;
 pub const UP: u32 = 5;
+pub const WHEEL: u32 = 6;
 pub const KEY: u32 = 7;
 pub const DROP: u32 = 9;
 
-pub const BUSY: i32 = -3;
-pub const EOS: i32 = -4;
+pub const NO_STREAM: i32 = -5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -38,6 +38,7 @@ unsafe extern "C" {
     fn re_memory_stats(out: *mut Memory) -> i32;
     fn re_wait_events(out: *mut Event, cap: u32, timeout_ms: u32, count: *mut u32) -> i32;
     fn re_wake();
+    fn re_only_copy() -> u32;
     fn re_keep_awake(on: u32) -> i32;
     fn re_take_drop(out: *mut u8, cap: usize) -> usize;
     fn re_open_dialog(kind: u32, out: *mut u8, cap: usize, len: *mut usize) -> i32;
@@ -78,7 +79,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { re_abi_version() == 3 } }
+pub fn version_ok() -> bool { unsafe { re_abi_version() == 4 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { re_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 pub fn shutdown() { unsafe { re_shutdown() } }
 pub fn last_error() -> String {
@@ -105,6 +106,7 @@ pub fn wait_events(out: &mut Vec<Event>, timeout_ms: u32) {
     out.truncate(n as usize);
 }
 pub fn keep_awake(on: bool) -> bool { unsafe { re_keep_awake(if on { 1 } else { 0 }) == 0 } }
+pub fn only_copy() -> bool { unsafe { re_only_copy() == 1 } }
 pub fn wake() { unsafe { re_wake() } }
 pub fn take_drop() -> Option<String> {
     let mut b = vec![0u8; PATH_CAP];

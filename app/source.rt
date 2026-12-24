@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 /// 0.1 ms. Times are rounded to 100 ns, so a frame may seem to reach over a cut by less than this; it is not shown.
 const SLACK: i64 = 1000;
+/// How long before a cut the next file is opened. A decoder takes up to 100 MB, so it isn't kept for longer than needed.
+const AHEAD: i64 = 20_000_000;
 
 struct Reader { media: Media, path: String, turns: u32, held: Option<Frame>, reach: i64 }
 impl Reader {
@@ -41,11 +43,13 @@ pub struct Source {
     reader: Option<Reader>,
     ahead: Option<(usize, Reader)>,
     tried: usize,
+    /// Whether the last picture was that close to the end of its segment.
+    near: bool,
 }
 
 impl Source {
     pub fn new() -> Source {
-        Source { all: Arc::new(Vec::new()), index: 0, offset: 0, fresh: true, reader: None, ahead: None, tried: 0 }
+        Source { all: Arc::new(Vec::new()), index: 0, offset: 0, fresh: true, reader: None, ahead: None, tried: 0, near: false }
     }
     /// Goes to a time. The open file is kept if it is the right one, so that scrubbing is quick.
     pub fn start(&mut self, all: Arc<Vec<Segment>>, time: i64) {
@@ -55,6 +59,7 @@ impl Source {
         self.all = all;
         self.ahead = None;
         self.tried = 0;
+        self.near = false;
         self.index = 0;
         while self.index < self.all.len() && self.all[self.index].end <= t { self.index += 1; }
         self.offset = if self.index < self.all.len() { t - self.all[self.index].start } else { 0 };
@@ -74,6 +79,7 @@ impl Source {
     fn leave(&mut self) {
         let on = self.index + 1 < self.all.len() && self.all[self.index].continues(&self.all[self.index + 1]);
         self.index += 1;
+        self.near = false;
         self.offset = 0;
         self.fresh = !on || self.reader.is_none();
     }
@@ -102,12 +108,13 @@ impl Source {
             let begin = start + self.offset;
             let until = if at + f.dur < end { at + f.dur } else { end };
             let turns = match &self.reader { Some(r) => r.turns, None => 0 };
+            self.near = until > end - AHEAD;
             return Some(Pic { frame: f, at: if at < start || (entering && at > begin) { begin } else { at }, until, turns });
         }
     }
     pub fn can_prepare(&self) -> bool {
         let n = self.index + 1;
-        n < self.all.len() && self.tried != n && !self.fresh && !self.all[n].missing && !self.all[self.index].continues(&self.all[n])
+        self.near && n < self.all.len() && self.tried != n && !self.fresh && !self.all[n].missing && !self.all[self.index].continues(&self.all[n])
     }
     /// Opens the next clip's file and decodes its first frame, so that the cut to it takes no time.
     pub fn prepare(&mut self) {

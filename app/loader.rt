@@ -1,0 +1,106 @@
+//! Looks into files on a thread of its own: what they are, and small pictures of them.
+
+use crate::platform;
+use crate::platform::{Media, Quad};
+use crate::sequence::Pic;
+use crate::timeline::from_100ns;
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::thread::JoinHandle;
+
+pub enum Job {
+    /// `tag` comes back with the answer.
+    Look { path: String, tag: u64 },
+    Pictures { media: u32, path: String, duration: i64, count: usize },
+}
+pub enum Answer {
+    Found { path: String, tag: u64, duration: i64, w: u32, h: u32, audio: bool },
+    Refused { path: String, tag: u64, why: String },
+    Picture { media: u32, index: usize, count: usize, tex: u64 },
+}
+struct State { jobs: VecDeque<Job>, answers: Vec<Answer>, busy: bool, quit: bool }
+pub struct Loader { shared: Arc<(Mutex<State>, Condvar)>, thread: Option<JoinHandle<()>> }
+
+impl Loader {
+    pub fn new() -> Loader {
+        let shared = Arc::new((Mutex::new(State { jobs: VecDeque::new(), answers: Vec::new(), busy: false, quit: false }), Condvar::new()));
+        let s = shared.clone();
+        Loader { shared, thread: Some(thread::spawn(move || work(&s))) }
+    }
+    /// Looking goes before drawing, so that a file that was dropped shows up at once.
+    pub fn ask(&self, job: Job) {
+        let mut s = self.shared.0.lock().unwrap();
+        match job {
+            Job::Look { .. } => {
+                let at = s.jobs.iter().take_while(|j| matches!(j, Job::Look { .. })).count();
+                s.jobs.insert(at, job);
+            }
+            _ => s.jobs.push_back(job),
+        }
+        self.shared.1.notify_all();
+    }
+    pub fn answers(&self) -> Vec<Answer> { std::mem::take(&mut self.shared.0.lock().unwrap().answers) }
+    pub fn busy(&self) -> bool { let s = self.shared.0.lock().unwrap(); s.busy || !s.jobs.is_empty() || !s.answers.is_empty() }
+}
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.shared.0.lock().unwrap().quit = true;
+        self.shared.1.notify_all();
+        if let Some(t) = self.thread.take() { let _ = t.join(); }
+        for a in self.answers() { if let Answer::Picture { tex, .. } = a { platform::free_texture(tex); } }
+    }
+}
+
+fn work(shared: &Arc<(Mutex<State>, Condvar)>) {
+    loop {
+        let job = {
+            let mut s = shared.0.lock().unwrap();
+            s.busy = false;
+            loop {
+                if s.quit { return; }
+                if let Some(j) = s.jobs.pop_front() { s.busy = true; break j; }
+                s = shared.1.wait(s).unwrap();
+            }
+        };
+        match job {
+            Job::Look { path, tag } => { let a = look(path, tag); give(shared, a); }
+            Job::Pictures { media, path, duration, count } => {
+                let file = match Media::open(&path, 1) { Ok(m) => m, Err(_) => continue };
+                let turns = file.info().turns;
+                for index in 0..count {
+                    { let s = shared.0.lock().unwrap(); if s.quit { return; } }
+                    let time = crate::timeline::to_100ns(duration / count as i64 * index as i64);
+                    if !file.seek(time) { break; }
+                    if let Ok(frame) = file.read_video(time + 1000) {
+                        let p = Pic { frame, at: 0, until: 1, turns };
+                        let mut quads: Vec<Quad> = Vec::new();
+                        if let Some(q) = p.fit(0.0, 0.0, 160.0, 90.0) { quads.push(q); }
+                        let tex = platform::render(&quads, 160, 90, 0xFF00_0000);
+                        platform::release(frame.tex);
+                        if let Some(tex) = tex { give(shared, Answer::Picture { media, index, count, tex }); }
+                    }
+                }
+            }
+        }
+    }
+}
+fn give(shared: &Arc<(Mutex<State>, Condvar)>, a: Answer) {
+    shared.0.lock().unwrap().answers.push(a);
+    platform::wake();
+}
+fn look(path: String, tag: u64) -> Answer {
+    let info = match Media::open(&path, 1) {
+        Ok(m) => m.info(),
+        Err(code) => {
+            let why = if std::fs::metadata(&path).is_err() { String::from("không tìm thấy file") }
+                else if code == platform::NO_STREAM { String::from("file không có hình") }
+                else { format!("Windows không giải mã được định dạng này. Nếu là HEVC, hãy cài \"HEVC Video Extensions\" từ Microsoft Store ({})", platform::last_error()) };
+            return Answer::Refused { path, tag, why };
+        }
+    };
+    let duration = from_100ns(info.duration);
+    if duration < crate::timeline::MIN_LEN { return Answer::Refused { path, tag, why: String::from("video quá ngắn") }; }
+    let audio = Media::open(&path, 2).is_ok();
+    Answer::Found { path, tag, duration, w: info.w, h: info.h, audio }
+}

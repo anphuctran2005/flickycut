@@ -34,31 +34,31 @@
 
 `Edit` gồm `Insert`, `Delete`, `Move`, `Trim`, `Split`, `Join`, `SetMuted`. `Track::apply(edit) -> Option<Edit>` trả lệnh đảo ngược, hoặc `None` và không đổi gì nếu lệnh không hợp lệ.
 
-- [ ] Test từng lệnh, lệnh không hợp lệ, giới hạn 500 bước, redo bị xóa sau lệnh mới.
-- [ ] Test ngẫu nhiên có seed: sau mỗi lệnh mọi clip nằm trong media và dài ít nhất `MIN_LEN`; undo hết về trạng thái đầu, redo hết về trạng thái cuối.
-- [ ] Lưu rồi đọc lại cho cùng dữ liệu, kể cả tên có dấu, dấu nháy, `\`; JSON hỏng hoặc bị cắt cụt ở mọi vị trí trả lỗi, không panic.
+- [x] Test từng lệnh, lệnh không hợp lệ, giới hạn 500 bước, redo bị xóa sau lệnh mới.
+- [x] Test ngẫu nhiên có seed: sau mỗi lệnh mọi clip nằm trong media và dài ít nhất `MIN_LEN`; undo hết về trạng thái đầu, redo hết về trạng thái cuối.
+- [x] Lưu rồi đọc lại cho cùng dữ liệu, kể cả tên có dấu, dấu nháy, `\`; JSON hỏng hoặc bị cắt cụt ở mọi vị trí trả lỗi, không panic.
 
 ## Task 2: Phát timeline nhiều clip
 
-- [ ] DLL: đóng media không làm mất khung đang hiện; bảng texture 2048 ô.
-- [ ] `source` nối clip liền mạch; hai nửa của một clip vừa tách không seek lại.
-- [ ] `mixer` sinh đúng số mẫu; clip tắt tiếng hoặc không có tiếng cho im lặng.
-- [ ] Phát project nhiều clip: bỏ < 0,5% khung, tính cả chỗ nối.
+- [x] DLL: đóng media không làm mất khung đang hiện; bảng texture 2048 ô.
+- [x] `source` nối clip liền mạch; hai nửa của một clip vừa tách không seek lại.
+- [x] `mixer` sinh đúng số mẫu; clip tắt tiếng hoặc không có tiếng cho im lặng.
+- [x] Phát project nhiều clip: bỏ < 0,5% khung, tính cả chỗ nối.
 
 ## Task 3: Giao diện
 
-- [ ] Bố cục như spec mục 7; import, kéo thả, kéo mép để cắt, tách, xóa, tắt tiếng, undo/redo, thu phóng, hít điểm.
-- [ ] Lưu, mở, tự lưu sau 2 giây, khôi phục, hỏi khi đóng mà chưa lưu, tìm lại file bị thiếu.
-- [ ] Chạy thử bằng sự kiện chuột/phím gửi vào cửa sổ và xem ảnh chụp.
+- [x] Bố cục như spec mục 7; import, kéo thả, kéo mép để cắt, tách, xóa, tắt tiếng, undo/redo, thu phóng, hít điểm.
+- [x] Lưu, mở, tự lưu sau 2 giây, khôi phục, hỏi khi đóng mà chưa lưu, tìm lại file bị thiếu.
+- [x] Chạy thử bằng sự kiện chuột/phím gửi vào cửa sổ và xem ảnh chụp.
 
 ## Task 4: Xuất
 
-- [ ] MP4 H.264 + AAC, 1080p/720p, 30/60 fps, tiến độ, Hủy; ghi file tạm rồi đổi tên.
-- [ ] `ffprobe`: đúng codec, số khung, thời lượng; hình ở các mốc khớp với nguồn.
+- [x] MP4 H.264 + AAC, 1080p/720p, 30/60 fps, tiến độ, Hủy; ghi file tạm rồi đổi tên.
+- [x] `ffprobe`: đúng codec, số khung, thời lượng; hình ở các mốc khớp với nguồn.
 
 ## Task 5: Đo và ghi kết quả
 
-- [ ] `docs/phase2-results.md`, gồm các mục còn nợ: 4K, HEVC, 10 phút trên Intel.
+- [x] `docs/phase2-results.md`, gồm các mục còn nợ: 4K, HEVC, 10 phút trên Intel.
 
 ## Lùi lại sau giai đoạn 2
 

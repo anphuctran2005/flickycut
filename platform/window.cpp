@@ -59,7 +59,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return TRUE;
     case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = {760, 520}; return 0;
     case WM_MOUSEMOVE: push(RE_EV_MOVE, x, y); return 0;
-    case WM_LBUTTONDOWN: SetCapture(h); push(RE_EV_DOWN, x, y, 0); return 0;
+    case WM_LBUTTONDOWN: SetFocus(h); SetCapture(h); push(RE_EV_DOWN, x, y, 0); return 0;
     case WM_LBUTTONUP: ReleaseCapture(); push(RE_EV_UP, x, y, 0); return 0;
     case WM_MOUSEWHEEL: {
         POINT p{x, y};
@@ -82,8 +82,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             s.resize(DragQueryFileW(d, i, s.data(), (UINT)s.size()));
             g_drops.push_back(std::move(s));
         }
+        POINT at{};
+        DragQueryPoint(d, &at);
         DragFinish(d);
-        push(RE_EV_DROP);
+        push(RE_EV_DROP, at.x, at.y);
         return 0;
     }
     }
@@ -150,6 +152,11 @@ RE_API int32_t re_wait_events(ReEvent* out, uint32_t cap, uint32_t timeout_ms, u
     g_events.erase(g_events.begin(), g_events.begin() + n);
     *count = n;
     return RE_OK;
+}
+RE_API uint32_t re_only_copy() {
+    static HANDLE m = CreateMutexW(nullptr, TRUE, L"Local\\RattleEdit");  // held until the process ends
+    static bool only = m && GetLastError() != ERROR_ALREADY_EXISTS;
+    return only;
 }
 RE_API void re_wake() { if (g_wake) SetEvent(g_wake); }
 

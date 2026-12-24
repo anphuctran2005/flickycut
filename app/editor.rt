@@ -1,0 +1,850 @@
+//! The editor: what is open, what the mouse is doing, and the layout. `frame` runs once for each event, and once more
+//! for the picture.
+
+use crate::canvas::*;
+use crate::export::{Export, Outcome, Size};
+use crate::loader::{Answer, Job, Loader};
+use crate::platform;
+use crate::platform::Event;
+use crate::player::Player;
+use crate::project::Project;
+use crate::sequence::segments;
+use crate::timeline::*;
+use std::io::Write;
+use std::time::Instant;
+
+#[derive(Clone, Copy)]
+enum Drag {
+    None,
+    Seek,
+    /// `grab` is how far into the clip it was taken, in pixels.
+    Clip { at: usize, grab: f32, x: f32, moved: bool },
+    /// `old` is the clip as it was, `x` where the mouse went down, `mark` where the playhead was.
+    Trim { at: usize, old: Clip, left: bool, x: f32, mark: i64 },
+    Media { id: u32, x: f32, y: f32, moved: bool },
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Dialog { None, Options, Exporting }
+/// What to do with a file once it has been looked into.
+#[derive(Clone, Copy)]
+enum After { Keep, Insert { at: usize }, Relink { id: u32 } }
+
+struct Pictures { media: u32, all: Vec<u64> }
+const MAX_PICTURES: usize = 400;
+
+pub struct Editor {
+    pub canvas: Canvas,
+    pub project: Project,
+    pub player: Player,
+    loader: Loader,
+    path: Option<String>,
+    saved: u64,
+    /// The revision that the player has.
+    loaded: u64,
+    selected: Option<usize>,
+    drag: Drag,
+    /// Pixels for a second, before the display's scale; and pixels scrolled.
+    zoom: f32,
+    scroll: f32,
+    media_scroll: f32,
+    pictures: Vec<Pictures>,
+    waiting: Vec<(u64, After)>,
+    next_tag: u64,
+    dialog: Dialog,
+    size: Size,
+    export: Option<Export>,
+    toast: Option<(String, Instant)>,
+    recovery: Option<String>,
+    changed: Option<Instant>,
+    recovered: u64,
+    title: String,
+    pub quit: bool,
+}
+
+impl Editor {
+    pub fn new() -> Editor {
+        let recovery = if platform::only_copy() {
+            match std::env::var("LOCALAPPDATA") {
+                Ok(d) => {
+                    let dir = format!("{}\\RattleEdit", d);
+                    let _ = std::fs::create_dir_all(&dir);
+                    Some(format!("{}\\recovery.rtedit", dir))
+                }
+                Err(_) => None,
+            }
+        } else { None };
+        Editor {
+            canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(), path: None, saved: 0,
+            loaded: 0, selected: None, drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(),
+            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None,
+            toast: None, recovery, changed: None, recovered: 0, title: String::new(), quit: false,
+        }
+    }
+    pub fn offer_recovery(&mut self) {
+        let path = match &self.recovery { Some(p) => p.clone(), None => return };
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if platform::ask("Lần trước RattleEdit đóng đột ngột. Khôi phục phần chưa lưu?") {
+                match Project::read(&text) { Ok(p) => { self.take(p, None); self.saved = u64::MAX; } Err(e) => platform::tell(e) }
+            } else { let _ = std::fs::remove_file(&path); }
+        }
+    }
+
+    // ---- Files
+
+    fn unsaved(&self) -> bool { self.project.revision != self.saved && !(self.path.is_none() && self.project.media.is_empty()) }
+    /// Asks about work that isn't saved. Returns whether to go on.
+    fn may_leave(&mut self) -> bool {
+        if !self.unsaved() { return true; }
+        match platform::ask_or_cancel("Lưu thay đổi của project trước khi đóng?") {
+            Some(true) => self.save(false),
+            Some(false) => true,
+            None => false,
+        }
+    }
+    fn take(&mut self, project: Project, path: Option<String>) {
+        self.project = project;
+        self.path = path;
+        // What was asked for the other project would come back with ids that mean something else in this one.
+        self.waiting.clear();
+        self.loader = Loader::new();
+        self.saved = self.project.revision;
+        self.selected = None;
+        self.drag = Drag::None;
+        self.scroll = 0.0;
+        self.media_scroll = 0.0;
+        while let Some(p) = self.pictures.pop() { for t in p.all.iter() { platform::free_texture(*t); } }
+        let folder = match &self.path { Some(p) => match p.rfind('\\') { Some(i) => String::from(&p[..i + 1]), None => String::new() }, None => String::new() };
+        for i in 0..self.project.media.len() {
+            if std::fs::metadata(&self.project.media[i].path).is_err() {
+                // The project may have been moved together with its files.
+                match moved_with(&folder, &self.project.media[i].path) {
+                    Some(p) => self.project.media[i].path = p,
+                    None => self.project.media[i].missing = true,
+                }
+            }
+            self.ask_pictures(i);
+        }
+        self.reload(0);
+        self.fit();
+    }
+    pub fn open(&mut self, path: &str) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match Project::read(&text) { Ok(p) => self.take(p, Some(String::from(path))), Err(e) => platform::tell(e) },
+            Err(e) => platform::tell(&format!("Không mở được project: {}", e)),
+        }
+    }
+    fn save(&mut self, other: bool) -> bool {
+        let path = match (&self.path, other) {
+            (Some(p), false) => p.clone(),
+            _ => match platform::save_dialog(platform::PROJECT, &format!("{}.rtedit", self.name())) { Some(p) => p, None => return false },
+        };
+        if let Err(e) = write_whole(&path, &self.project.write()) {
+            platform::tell(&format!("Không lưu được: {}", e));
+            return false;
+        }
+        self.path = Some(path);
+        self.saved = self.project.revision;
+        self.clear_recovery();
+        self.say("Đã lưu");
+        true
+    }
+    fn clear_recovery(&mut self) {
+        self.changed = None;
+        if let Some(p) = &self.recovery { let _ = std::fs::remove_file(p); }
+    }
+    fn name(&self) -> String {
+        let p = match &self.path { Some(p) => p.as_str(), None => return String::from("Project mới") };
+        let p = match p.rfind('\\') { Some(i) => &p[i + 1..], None => p };
+        String::from(match p.rfind('.') { Some(i) => &p[..i], None => p })
+    }
+    pub fn import(&mut self, path: &str, at: Option<usize>) {
+        let after = match at { Some(at) => After::Insert { at }, None => After::Keep };
+        self.look(path, after);
+    }
+    fn look(&mut self, path: &str, after: After) {
+        let tag = self.next_tag;
+        self.next_tag += 1;
+        self.waiting.push((tag, after));
+        self.loader.ask(Job::Look { path: String::from(path), tag });
+    }
+    /// Files that were chosen or dropped. On an empty timeline they go straight in, in their order.
+    fn add_files(&mut self, paths: Vec<String>, at: Option<usize>) {
+        let at = if at.is_none() && self.project.track.clips.is_empty() { Some(0) } else { at };
+        for (i, p) in paths.iter().enumerate() {
+            if p.to_lowercase().ends_with(".rtedit") { if self.may_leave() { self.open(p); } return; }
+            self.import(p, match at { Some(n) => Some(n + i), None => None });
+        }
+    }
+    fn ask_pictures(&self, i: usize) {
+        let m = &self.project.media[i];
+        if m.missing { return; }
+        let mut have = 0;
+        for p in self.pictures.iter() { have += p.all.len(); }
+        let wanted = (m.duration / (TICKS * 4)) as usize + 1;
+        let count = if have > MAX_PICTURES { 1 } else if wanted > 12 { 12 } else { wanted };
+        self.loader.ask(Job::Pictures { media: m.id, path: m.path.clone(), duration: m.duration, count });
+    }
+    fn answers(&mut self) {
+        for a in self.loader.answers() {
+            match a {
+                Answer::Picture { media, index, count, tex } => {
+                    if self.project.find(media).is_none() { platform::free_texture(tex); continue; }
+                    let mut at = self.pictures.len();
+                    for (i, p) in self.pictures.iter().enumerate() { if p.media == media { at = i; } }
+                    if at == self.pictures.len() { self.pictures.push(Pictures { media, all: vec![0; count] }); }
+                    let all = &mut self.pictures[at].all;
+                    if all.len() != count { for t in all.iter() { platform::free_texture(*t); } *all = vec![0; count]; }
+                    if all[index] != 0 { platform::free_texture(all[index]); }
+                    all[index] = tex;
+                }
+                Answer::Refused { path, tag, why } => {
+                    self.waiting.retain(|w| w.0 != tag);
+                    platform::tell(&format!("Không thêm được {}:\n{}", path, why));
+                }
+                Answer::Found { path, tag, duration, w, h, audio } => {
+                    let mut after = After::Keep;
+                    for x in self.waiting.iter() { if x.0 == tag { after = x.1; } }
+                    self.waiting.retain(|w| w.0 != tag);
+                    if let After::Relink { id } = after { self.relink(id, &path, duration, w, h, audio); continue; }
+                    let count = self.project.media.len();
+                    let id = self.project.add_media(&path, duration, w, h, audio);
+                    if self.project.media.len() > count { self.ask_pictures(count); }
+                    if let After::Insert { at } = after {
+                        let n = self.project.track.clips.len();
+                        let first = n == 0;
+                        self.project.insert_media(id, if at > n { n } else { at });
+                        if first { self.reload(0); }
+                        self.fit();
+                    }
+                }
+            }
+        }
+    }
+    fn relink(&mut self, id: u32, path: &str, duration: i64, w: u32, h: u32, audio: bool) {
+        for c in self.project.track.clips.iter() {
+            if c.media == id && c.from + c.len > duration {
+                platform::tell("File này ngắn hơn đoạn đang dùng trên timeline, nên không thay được.");
+                return;
+            }
+        }
+        for i in 0..self.project.media.len() {
+            if self.project.media[i].id == id {
+                let m = &mut self.project.media[i];
+                m.path = String::from(path); m.duration = duration; m.w = w; m.h = h; m.audio = audio; m.missing = false;
+                self.project.revision += 1;
+                self.ask_pictures(i);
+            }
+        }
+    }
+
+    // ---- Editing
+
+    fn playhead(&self) -> i64 { from_100ns(self.player.now()) }
+    fn reload(&mut self, time: i64) {
+        self.loaded = self.project.revision;
+        self.player.load(segments(&self.project), to_100ns(time));
+    }
+    fn split(&mut self) {
+        let t = to_grid(self.playhead());
+        if self.project.split(t) {
+            if let Some((i, _)) = self.project.track.find(t) { self.selected = Some(i); }
+            self.reload(t);
+        } else { self.say("Đưa đầu phát vào giữa một clip để tách"); }
+    }
+    fn delete(&mut self) {
+        if let Some(at) = self.selected {
+            let start = self.project.track.start(at);
+            let now = self.playhead();
+            let len = self.project.track.clips[at].len;
+            if self.project.run(Edit::Delete { at }) {
+                self.selected = None;
+                // What was on the screen stays there if it still exists.
+                self.reload(if now >= start + len { now - len } else if now > start { start } else { now });
+            }
+        }
+    }
+    fn mute(&mut self) {
+        if let Some(at) = self.selected {
+            let muted = !self.project.track.clips[at].muted;
+            self.project.run(Edit::SetMuted { at, muted });
+        }
+    }
+    fn history(&mut self, back: bool) {
+        self.end_drag(false);
+        let done = if back { self.project.undo() } else { self.project.redo() };
+        if done && self.selected.is_some() { self.selected = None; }
+    }
+    fn say(&mut self, s: &str) { self.toast = Some((String::from(s), Instant::now())); }
+    fn fit(&mut self) {
+        let seconds = self.project.track.duration() as f32 / TICKS as f32;
+        let (w, _, k) = platform::window_size();
+        if seconds > 0.0 { self.zoom = limit((w / k - 48.0) / seconds, 0.2, 200.0); }
+        self.scroll = 0.0;
+    }
+
+    // ---- Events
+
+    /// Whether the program should keep running without waiting for an event, and otherwise how long to wait.
+    pub fn wait(&self) -> u32 {
+        if self.player.playing() { 0 } else if self.export.is_some() || self.toast.is_some() { 100 } else if self.changed.is_some() { 500 } else { 60_000 }
+    }
+    pub fn event(&mut self, e: &Event) {
+        self.canvas.ctrl = e.mods & 1 == 1;
+        if e.kind == platform::CLOSE {
+            if self.export.is_some() && !platform::ask("Đang xuất video. Dừng xuất và thoát?") { return; }
+            self.export = None;
+            if self.may_leave() { self.clear_recovery(); self.quit = true; }
+            return;
+        }
+        if e.kind == platform::MOVE || e.kind == platform::DOWN || e.kind == platform::UP || e.kind == platform::WHEEL || e.kind == platform::DROP {
+            self.canvas.mx = e.x as f32;
+            self.canvas.my = e.y as f32;
+        }
+        if e.kind == platform::DROP {
+            let mut all = Vec::new();
+            while let Some(p) = platform::take_drop() { all.push(p); }
+            if self.dialog == Dialog::None {
+                let at = if self.canvas.my > self.canvas.h - 210.0 * self.canvas.k { Some(self.project.track.slot(self.time_at(self.canvas.mx))) } else { None };
+                self.add_files(all, at);
+            }
+        }
+        if e.kind == platform::KEY { self.key(e.code, e.mods); }
+        self.canvas.pressed = e.kind == platform::DOWN;
+        self.canvas.released = e.kind == platform::UP;
+        if self.canvas.pressed { self.canvas.held = true; }
+        if self.canvas.released { self.canvas.held = false; }
+        self.canvas.wheel = if e.kind == platform::WHEEL { e.wheel } else { 0.0 };
+        self.frame();
+        self.canvas.pressed = false;
+        self.canvas.released = false;
+        self.canvas.wheel = 0.0;
+    }
+    fn key(&mut self, code: u32, mods: u32) {
+        let ctrl = mods & 1 == 1;
+        let shift = mods & 2 == 2;
+        if self.dialog != Dialog::None {
+            if code == 0x1B && self.dialog == Dialog::Options { self.dialog = Dialog::None; }
+            return;
+        }
+        if let Drag::None = self.drag {} else if code != 0x1B { return; } // finish the drag first
+        match (ctrl, code) {
+            (false, 0x1B) => self.end_drag(false),
+            (false, 0x20) => self.player.toggle(),
+            (false, 0x25) => self.player.step(false),
+            (false, 0x27) => self.player.step(true),
+            (false, 0x24) => self.player.seek(0),
+            (false, 0x23) => self.player.seek(self.player.duration()),
+            (false, 0x2E) | (false, 0x08) => self.delete(),
+            (false, 0x4D) => self.mute(),
+            (true, 0x42) => self.split(),
+            (true, 0x5A) => self.history(!shift),
+            (true, 0x59) => self.history(false),
+            (true, 0x53) => { self.save(shift); }
+            (true, 0x4F) => self.choose_project(),
+            (true, 0x4E) => { if self.may_leave() { self.take(Project::new(), None); self.clear_recovery(); } }
+            (true, 0x49) => { let all = platform::open_videos(); self.add_files(all, None); }
+            (true, 0x45) => self.options(),
+            _ => {}
+        }
+    }
+    fn choose_project(&mut self) { if self.may_leave() { if let Some(p) = platform::open_project() { self.open(&p); } } }
+    fn options(&mut self) {
+        if self.project.track.clips.is_empty() { self.say("Timeline đang trống"); return; }
+        for c in self.project.track.clips.iter() {
+            if let Some(m) = self.project.find(c.media) { if m.missing { self.say("Có clip bị thiếu file. Hãy tìm lại file trước khi xuất"); return; } }
+        }
+        self.player.set_playing(false);
+        self.dialog = Dialog::Options;
+    }
+    fn start_export(&mut self) {
+        let path = match platform::save_dialog(platform::MP4, &format!("{}.mp4", self.name())) { Some(p) => p, None => return };
+        for m in self.project.media.iter() {
+            if m.path.to_lowercase() == path.to_lowercase() { platform::tell("Đây là một video đang dùng trong project. Hãy chọn tên khác."); return; }
+        }
+        self.export_to(&path);
+    }
+    pub fn export_to(&mut self, path: &str) {
+        self.export = Some(Export::start(segments(&self.project), path, self.size));
+        self.dialog = Dialog::Exporting;
+    }
+    pub fn exporting(&self) -> bool { self.export.is_some() }
+    pub fn loading(&self) -> bool { self.loader.busy() || !self.waiting.is_empty() }
+
+    /// What time has to do with: answers from other threads, saving for recovery, the export's end. Returns whether
+    /// the picture is out of date.
+    pub fn tick(&mut self) -> bool {
+        let mut dirty = false;
+        // An answer may insert a clip, and a drag holds the index of one.
+        if let Drag::None = self.drag { if self.loader.busy() { self.answers(); dirty = true; } }
+        if self.project.revision != self.loaded {
+            if let Drag::Trim { .. } = self.drag {} else { let t = self.playhead(); self.reload(t); dirty = true; }
+        }
+        if self.project.revision != self.recovered {
+            self.recovered = self.project.revision;
+            self.changed = Some(Instant::now());
+        }
+        if let Some(t) = self.changed {
+            if t.elapsed().as_secs() >= 2 {
+                self.changed = None;
+                if self.unsaved() {
+                    if let Some(p) = &self.recovery {
+                        let (path, text) = (p.clone(), self.project.write());
+                        std::thread::spawn(move || { let _ = write_whole(&path, &text); });
+                    }
+                }
+            }
+        }
+        if let Some((_, t)) = &self.toast { if t.elapsed().as_millis() > 2500 { self.toast = None; dirty = true; } }
+        let outcome = match &self.export { Some(e) => { dirty = true; e.outcome() } None => Outcome::Running };
+        if outcome != Outcome::Running {
+            self.export = None;
+            self.dialog = Dialog::None;
+            match outcome {
+                Outcome::Done => self.say("Đã xuất xong"),
+                Outcome::Cancelled => self.say("Đã hủy xuất"),
+                Outcome::Failed(why) => platform::tell(&format!("Xuất không thành công: {}", why)),
+                Outcome::Running => {}
+            }
+        }
+        let title = format!("{}{} - RattleEdit", self.name(), if self.unsaved() { "*" } else { "" });
+        if title != self.title { platform::set_title(&title); self.title = title; }
+        dirty
+    }
+
+    // ---- Layout
+
+    fn x_of(&self, t: i64) -> f32 { (24.0 + (t as f64 / TICKS as f64) as f32 * self.zoom - self.scroll) * self.canvas.k }
+    fn time_at(&self, x: f32) -> i64 { (((x / self.canvas.k - 24.0 + self.scroll) / self.zoom) as f64 * TICKS as f64) as i64 }
+
+    pub fn frame(&mut self) {
+        self.canvas.begin();
+        let (w, h, k) = (self.canvas.w, self.canvas.h, self.canvas.k);
+        if w < 1.0 || h < 1.0 { return; }
+        self.canvas.live = self.dialog == Dialog::None;
+        let bar = 44.0 * k;
+        let foot = 210.0 * k;
+        let side = 292.0 * k;
+        self.preview(Rect::new(side, bar, w - side, h - bar - foot));
+        self.media(Rect::new(0.0, bar, side, h - bar - foot));
+        self.timeline(Rect::new(0.0, h - foot, w, foot));
+        self.top(Rect::new(0.0, 0.0, w, bar));
+        self.dragged();
+        if self.dialog != Dialog::None { self.dialogs(); }
+        if let Some((s, _)) = &self.toast {
+            let s = s.clone();
+            let tw = self.canvas.width(&s, 14.0) + 32.0 * k;
+            let r = Rect::new((w - tw) / 2.0, h - foot - 96.0 * k, tw, 36.0 * k);
+            self.canvas.rect(r, 0xF00C_0A09, 8.0 * k);
+            self.canvas.centered(&s, 14.0, r, TEXT);
+        }
+        self.canvas.end();
+    }
+
+    fn top(&mut self, r: Rect) {
+        let k = self.canvas.k;
+        self.canvas.rect(r, PANEL, 0.0);
+        let b = |x: f32, w: f32| Rect::new(x * k, 8.0 * k, w * k, 28.0 * k);
+        if self.canvas.button(b(12.0, 52.0), "Mở", "Mở project (Ctrl+O)", true, false) { self.choose_project(); }
+        if self.canvas.button(b(70.0, 52.0), "Lưu", "Lưu project (Ctrl+S)", true, false) { self.save(false); }
+        let name = format!("{}{}", self.name(), if self.unsaved() { " *" } else { "" });
+        self.canvas.label(&name, 13.0, 136.0 * k, r.h / 2.0, r.w - 420.0 * k, DIM);
+        let right = r.w / k;
+        let (undo, redo) = (self.project.history.can_undo(), self.project.history.can_redo());
+        if self.canvas.button(b(right - 272.0, 80.0), "Hoàn tác", "Hoàn tác (Ctrl+Z)", undo, false) { self.history(true); }
+        if self.canvas.button(b(right - 186.0, 74.0), "Làm lại", "Làm lại (Ctrl+Y)", redo, false) { self.history(false); }
+        let some = !self.project.track.clips.is_empty();
+        if self.canvas.button(b(right - 96.0, 84.0), "Xuất", "Xuất video MP4 (Ctrl+E)", some, true) { self.options(); }
+    }
+
+    fn preview(&mut self, r: Rect) {
+        let k = self.canvas.k;
+        let foot = 44.0 * k;
+        let view = Rect::new(r.x + 8.0 * k, r.y + 8.0 * k, r.w - 16.0 * k, r.h - foot - 12.0 * k);
+        if self.project.track.clips.is_empty() {
+            let card = Rect::new(view.x + view.w / 2.0 - 190.0 * k, view.y + view.h / 2.0 - 60.0 * k, 380.0 * k, 120.0 * k);
+            let over = self.canvas.over(card);
+            self.canvas.rect(card, if over { RAISED } else { PANEL }, 12.0 * k);
+            if over { self.canvas.cursor = 2; }
+            let half = card.h / 2.0;
+            self.canvas.centered("Kéo video vào đây", 18.0, Rect::new(card.x, card.y + 12.0 * k, card.w, half - 8.0 * k), TEXT);
+            self.canvas.centered("hoặc bấm để chọn file", 13.0, Rect::new(card.x, card.y + half, card.w, half - 20.0 * k), DIM);
+            if self.canvas.click(card) { let all = platform::open_videos(); self.add_files(all, None); }
+        } else {
+            self.canvas.rect(view, 0xFF00_0000, 0.0);
+            if let Some(p) = self.player.pic() {
+                match p.fit(view.x, view.y, view.w, view.h) {
+                    Some(q) => self.canvas.quads.push(q),
+                    None => self.canvas.centered("Thiếu file", 16.0, view, WARN),
+                }
+            }
+        }
+        let y = r.y + r.h - foot + 6.0 * k;
+        let playing = self.player.playing();
+        let some = self.player.duration() > 0;
+        let mid = r.x + r.w / 2.0;
+        if self.canvas.button(Rect::new(mid - 36.0 * k, y, 72.0 * k, 30.0 * k), if playing { "Dừng" } else { "Phát" }, "Phát hoặc dừng (Space)", some, false) { self.player.toggle(); }
+        let now = time(self.playhead());
+        self.canvas.label(&now, 14.0, mid + 52.0 * k, y + 15.0 * k, 90.0 * k, TEXT);
+        let all = format!("/ {}", time(self.project.track.duration()));
+        self.canvas.label(&all, 14.0, mid + 116.0 * k, y + 15.0 * k, 110.0 * k, DIM);
+    }
+
+    fn media(&mut self, r: Rect) {
+        let k = self.canvas.k;
+        let (tw, th, step) = (128.0 * k, 72.0 * k, 112.0 * k);
+        let count = self.project.media.len();
+        let top = r.y + 48.0 * k;
+        let rows = (count + 1) / 2;
+        let extra = rows as f32 * step + 8.0 * k - (r.h - 48.0 * k);
+        if self.canvas.over(r) && self.canvas.wheel != 0.0 { self.media_scroll -= self.canvas.wheel * 60.0 * k; }
+        self.media_scroll = limit(self.media_scroll, 0.0, if extra > 0.0 { extra } else { 0.0 });
+        self.canvas.rect(r, PANEL, 0.0);
+        for i in 0..count {
+            let x = r.x + 12.0 * k + (i % 2) as f32 * (tw + 12.0 * k);
+            let y = top + (i / 2) as f32 * step - self.media_scroll;
+            if y + step < top || y > r.y + r.h { continue; }
+            let id = self.project.media[i].id;
+            let missing = self.project.media[i].missing;
+            let card = Rect::new(x, y, tw, th);
+            let clipped = self.canvas.my < top || self.canvas.my >= r.y + r.h;
+            self.canvas.rect(card, 0xFF00_0000, 6.0 * k);
+            let tex = self.picture(id, 0, 1);
+            if tex != 0 { self.canvas.picture(tex, card, 0.0, 1.0, 6.0 * k); }
+            let length = time(self.project.media[i].duration);
+            let lw = self.canvas.width(&length, 11.0);
+            let badge = Rect::new(x + tw - lw - 12.0 * k, y + th - 20.0 * k, lw + 8.0 * k, 16.0 * k);
+            self.canvas.rect(badge, 0xB000_0000, 4.0 * k);
+            self.canvas.label(&length, 11.0, badge.x + 4.0 * k, badge.y + badge.h / 2.0, badge.w, TEXT);
+            let name = String::from(self.project.media[i].name());
+            self.canvas.label(&name, 12.0, x, y + th + 12.0 * k, tw, DIM);
+            if missing { self.canvas.centered("Thiếu file", 13.0, card, WARN); }
+            if clipped || !self.canvas.over(card) { continue; }
+            self.canvas.cursor = 2;
+            if missing {
+                self.canvas.tip(card, "Bấm để tìm lại file");
+                if self.canvas.click(card) { if let Some(p) = platform::open_videos().first() { let p = p.clone(); self.look(&p, After::Relink { id }); } }
+                continue;
+            }
+            let plus = Rect::new(x + tw - 30.0 * k, y + 6.0 * k, 24.0 * k, 24.0 * k);
+            let at = self.project.track.clips.len();
+            if self.canvas.button(plus, "+", "Thêm vào cuối timeline", true, true) {
+                if self.project.insert_media(id, at) { self.selected = Some(at); }
+            } else if self.canvas.click(card) {
+                self.drag = Drag::Media { id, x: self.canvas.mx, y: self.canvas.my, moved: false };
+            }
+        }
+        // Over what scrolled under it.
+        self.canvas.rect(Rect::new(r.x, r.y, r.w, 48.0 * k), PANEL, 0.0);
+        self.canvas.label("Media", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 100.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 104.0 * k, r.y + 10.0 * k, 92.0 * k, 28.0 * k), "+ Thêm", "Thêm video (Ctrl+I)", true, false) {
+            let all = platform::open_videos();
+            self.add_files(all, None);
+        }
+        if count == 0 && self.waiting.is_empty() { self.canvas.label("Chưa có video nào", 13.0, r.x + 12.0 * k, top + 16.0 * k, r.w, DIM); }
+        if !self.waiting.is_empty() { self.canvas.label("Đang đọc…", 12.0, r.x + 70.0 * k, r.y + 24.0 * k, 90.0 * k, DIM); }
+    }
+    /// The picture nearest to `time` of `duration`, or 0.
+    fn picture(&self, media: u32, time: i64, duration: i64) -> u64 {
+        for p in self.pictures.iter() {
+            if p.media == media {
+                let n = p.all.len() as i64;
+                let i = (time / (duration / n + 1)) as usize;
+                let i = if i < p.all.len() { i } else { p.all.len() - 1 };
+                return if p.all[i] != 0 { p.all[i] } else { p.all[0] };
+            }
+        }
+        0
+    }
+
+    fn timeline(&mut self, r: Rect) {
+        let k = self.canvas.k;
+        self.canvas.rect(r, BACK, 0.0);
+        self.canvas.rect(Rect::new(r.x, r.y, r.w, 40.0 * k), PANEL, 0.0);
+        let b = |x: f32, w: f32| Rect::new(x * k, r.y + 6.0 * k, w * k, 28.0 * k);
+        let some = !self.project.track.clips.is_empty();
+        let chosen = self.selected.is_some();
+        if self.canvas.button(b(12.0, 56.0), "Tách", "Tách tại đầu phát (Ctrl+B)", some, false) { self.split(); }
+        if self.canvas.button(b(74.0, 52.0), "Xóa", "Xóa clip đã chọn (Delete)", chosen, false) { self.delete(); }
+        let muted = match self.selected { Some(i) => self.project.track.clips[i].muted, None => false };
+        if self.canvas.button(b(132.0, 84.0), if muted { "Bật tiếng" } else { "Tắt tiếng" }, "Bật hoặc tắt tiếng của clip (M)", chosen, false) { self.mute(); }
+        let right = r.w / k;
+        if self.canvas.button(b(right - 176.0, 36.0), "−", "Thu nhỏ (Ctrl+lăn chuột)", some, false) { self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4); }
+        if self.canvas.button(b(right - 134.0, 36.0), "+", "Phóng to (Ctrl+lăn chuột)", some, false) { self.zoom_at(self.canvas.w / 2.0, 1.4); }
+        if self.canvas.button(b(right - 92.0, 80.0), "Vừa khung", "Xem cả timeline", some, false) { self.fit(); }
+
+        let body = Rect::new(r.x, r.y + 40.0 * k, r.w, r.h - 40.0 * k);
+        if self.canvas.over(body) && self.canvas.wheel != 0.0 {
+            if self.canvas.ctrl { let f = if self.canvas.wheel > 0.0 { 1.2 } else { 1.0 / 1.2 }; self.zoom_at(self.canvas.mx, f); }
+            else { self.scroll -= self.canvas.wheel * 80.0; }
+        }
+        let long = (self.project.track.duration() as f64 / TICKS as f64) as f32 * self.zoom;
+        let most = long + 120.0 - r.w / k;
+        if let Drag::Trim { .. } = self.drag {} else { self.scroll = limit(self.scroll, 0.0, if most > 0.0 { most } else { 0.0 }); }
+        if self.player.playing() { // turn the page
+            let x = self.x_of(self.playhead()) / k;
+            if x > r.w / k - 20.0 || x < 0.0 { self.scroll += x - 60.0; if self.scroll < 0.0 { self.scroll = 0.0; } }
+        }
+        self.ruler(Rect::new(body.x, body.y, body.w, 26.0 * k));
+        self.clips(Rect::new(body.x, body.y + 38.0 * k, body.w, 68.0 * k), body);
+        if some {
+            let x = self.x_of(self.playhead()).floor();
+            self.canvas.rect(Rect::new(x - 5.0 * k, body.y + 12.0 * k, 11.0 * k, 11.0 * k), TEXT, 5.0 * k);
+            self.canvas.rect(Rect::new(x, body.y + 16.0 * k, 1.0 + k.floor(), body.h - 24.0 * k), TEXT, 0.0);
+        }
+    }
+    fn zoom_at(&mut self, x: f32, by: f32) {
+        let t = self.time_at(x);
+        self.zoom = limit(self.zoom * by, 0.2, 600.0);
+        self.scroll += (self.x_of(t) - x) / self.canvas.k;
+    }
+    fn ruler(&mut self, r: Rect) {
+        let k = self.canvas.k;
+        let steps = [1i64, 2, 5, 10, 30, 60, 300, 600, 1800, 3600];
+        let mut step = 7200;
+        for s in steps.iter().rev() { if *s as f32 * self.zoom >= 70.0 { step = *s; } }
+        let first = self.time_at(0.0) / TICKS / step * step;
+        let mut t = if first < 0 { 0 } else { first };
+        loop {
+            let x = self.x_of(t * TICKS);
+            if x > r.w { break; }
+            self.canvas.rect(Rect::new(x.floor(), r.y + 18.0 * k, 1.0, 8.0 * k), 0xFF5A_5450, 0.0);
+            let s = if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{:02}:{:02}", t / 60, t % 60) };
+            self.canvas.label(&s, 11.0, x + 4.0 * k, r.y + 13.0 * k, 60.0 * k, DIM);
+            t += step;
+        }
+    }
+
+    fn clips(&mut self, r: Rect, body: Rect) {
+        let k = self.canvas.k;
+        // While the left edge is dragged the right one stays where it is, and the edge follows the mouse.
+        let shift = match self.drag { Drag::Trim { at, old, left: true, .. } => old.len - self.project.track.clips[at].len, _ => 0 };
+        let mut t = shift;
+        let mut hit = false;
+        let over_track = self.canvas.over(r);
+        for i in 0..self.project.track.clips.len() {
+            let c = self.project.track.clips[i];
+            let (x0, x1) = (self.x_of(t), self.x_of(t + c.len));
+            t += c.len;
+            if x1 < 0.0 || x0 > r.w { continue; }
+            let box_ = Rect::new(x0 + 1.0, r.y, x1 - x0 - 2.0, r.h);
+            let (name, duration, missing) = match self.project.find(c.media) { Some(m) => (String::from(m.name()), m.duration, m.missing), None => continue };
+            let chosen = self.selected == Some(i);
+            if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), ACCENT, 7.0 * k); }
+            self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF6A_4E2C }, 5.0 * k);
+            let tile = 80.0 * k;
+            let strip = Rect::new(box_.x + 2.0 * k, r.y + 20.0 * k, box_.w - 4.0 * k, 45.0 * k);
+            let mut x = strip.x;
+            if x < 0.0 { x += (-x / tile).floor() * tile; }
+            while x < strip.x + strip.w && x < r.w {
+                let room = strip.x + strip.w - x;
+                let w = if room < tile { room } else { tile };
+                let into = ((x - x0) / k / self.zoom) as f64 * TICKS as f64;
+                let tex = self.picture(c.media, c.from + into as i64, duration);
+                if tex != 0 && w >= 1.0 { self.canvas.picture(tex, Rect::new(x, strip.y, w, strip.h), 0.0, w / tile, 0.0); }
+                x += tile;
+            }
+            let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
+            let label = if missing { format!("Thiếu file: {}", name) } else if c.muted { format!("(tắt tiếng) {}", name) } else { name };
+            self.canvas.label(&label, 11.0, left, r.y + 10.0 * k, box_.x + box_.w - left - 4.0 * k, TEXT);
+            let edge = if box_.w > 30.0 * k { 8.0 * k } else { box_.w / 4.0 };
+            if chosen {
+                for x in [box_.x, box_.x + box_.w - 5.0 * k] { self.canvas.rect(Rect::new(x, r.y + 18.0 * k, 5.0 * k, r.h - 36.0 * k), TEXT, 2.0 * k); }
+            }
+            if !over_track || !box_.has(self.canvas.mx, self.canvas.my) { continue; }
+            let mx = self.canvas.mx;
+            let (on_left, on_right) = (mx < box_.x + edge, mx >= box_.x + box_.w - edge);
+            if let Drag::None = self.drag { self.canvas.cursor = if on_left || on_right { 1 } else { 2 }; }
+            if self.canvas.pressed {
+                hit = true;
+                self.selected = Some(i);
+                self.player.set_playing(false);
+                let mark = self.playhead();
+                self.drag = if on_left || on_right { Drag::Trim { at: i, old: c, left: on_left, x: mx, mark } }
+                    else { Drag::Clip { at: i, grab: mx - x0, x: mx, moved: false } };
+            }
+        }
+        if self.canvas.click(body) && !hit {
+            self.selected = None;
+            if !self.project.track.clips.is_empty() { self.drag = Drag::Seek; }
+        }
+    }
+
+    /// Carries on what the mouse is dragging, and draws it.
+    fn dragged(&mut self) {
+        let (mx, my, k) = (self.canvas.mx, self.canvas.my, self.canvas.k);
+        let far = 4.0 * k;
+        let on_timeline = my > self.canvas.h - 210.0 * k;
+        match self.drag {
+            Drag::None => return,
+            Drag::Seek => {
+                let mut t = self.time_at(mx);
+                let mut best = 7.0 * k;
+                let mut edge = 0;
+                for i in 0..self.project.track.clips.len() + 1 {
+                    let d = (self.x_of(edge) - mx).abs();
+                    if d < best { best = d; t = edge; }
+                    if i < self.project.track.clips.len() { edge += self.project.track.clips[i].len; }
+                }
+                let t = to_100ns(if t < 0 { 0 } else { t });
+                if self.canvas.held && (t - self.player.now()).abs() > 1 || self.canvas.pressed { self.player.seek(t); }
+            }
+            Drag::Trim { at, old, left, x, mark } => {
+                self.canvas.cursor = 1;
+                let start = self.project.track.start(at);
+                let near = ((8.0 / self.zoom) as f64 * TICKS as f64) as i64;
+                let by = to_grid((((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64);
+                let limit_end = match self.project.find(old.media) { Some(m) => m.duration, None => old.from + old.len };
+                let inside = mark - start; // the playhead, from the clip's old beginning
+                let c = &mut self.project.track.clips[at];
+                if left {
+                    let mut by = by;
+                    if inside > 0 && inside < old.len && (by - inside).abs() < near { by = inside; }
+                    if by < -old.from { by = -old.from; }
+                    if by > old.len - MIN_LEN { by = old.len - MIN_LEN; }
+                    c.from = old.from + by;
+                    c.len = old.len - by;
+                } else {
+                    let mut len = old.len + by;
+                    if inside > 0 && (len - inside).abs() < near { len = inside; }
+                    if len < MIN_LEN { len = MIN_LEN; }
+                    if len > limit_end - old.from { len = limit_end - old.from; }
+                    c.len = len;
+                }
+                let now = *c;
+                if (mx - x).abs() > 1.0 && !self.canvas.released {
+                    let t = if left { start } else { start + now.len - GRID };
+                    self.player.load(segments(&self.project), to_100ns(t));
+                }
+                let s = format!("{}  ({}{})", time(now.len), if now.len < old.len { "−" } else { "+" }, time((now.len - old.len).abs()));
+                let w = self.canvas.width(&s, 12.0) + 16.0 * k;
+                let b = Rect::new(mx - w / 2.0, self.canvas.h - 210.0 * k + 44.0 * k, w, 24.0 * k);
+                self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
+                self.canvas.centered(&s, 12.0, b, TEXT);
+            }
+            Drag::Clip { at, grab, x, moved } => {
+                let moved = moved || (mx - x).abs() > far;
+                self.drag = Drag::Clip { at, grab, x, moved };
+                if moved {
+                    let w = self.project.track.clips[at].len as f64 / TICKS as f64;
+                    let w = limit(w as f32 * self.zoom * k, 8.0, 400.0 * k);
+                    let grab = if grab > w { w / 2.0 } else { grab };
+                    self.canvas.rect(Rect::new(mx - grab, my - 30.0 * k, w, 60.0 * k), 0x90E0_B43A, 6.0 * k);
+                    self.mark(mx);
+                }
+            }
+            Drag::Media { id, x, y, moved } => {
+                let moved = moved || (mx - x).abs() > far || (my - y).abs() > far;
+                self.drag = Drag::Media { id, x, y, moved };
+                if moved {
+                    let r = Rect::new(mx - 64.0 * k, my - 36.0 * k, 128.0 * k, 72.0 * k);
+                    let tex = self.picture(id, 0, 1);
+                    self.canvas.rect(r.inset(-2.0 * k), ACCENT, 7.0 * k);
+                    if tex != 0 { self.canvas.picture(tex, r, 0.0, 1.0, 5.0 * k); }
+                    if on_timeline { self.mark(mx); }
+                }
+            }
+        }
+        if self.canvas.released { self.end_drag(true); }
+    }
+    /// The line where what is dragged will go.
+    fn mark(&mut self, x: f32) {
+        let k = self.canvas.k;
+        let slot = self.project.track.slot(self.time_at(x));
+        let at = self.x_of(self.project.track.start(slot));
+        self.canvas.rect(Rect::new(at - 1.5 * k, self.canvas.h - 138.0 * k, 3.0 * k, 80.0 * k), ACCENT, 1.5 * k);
+    }
+    /// Lets go. A trim was only shown until now; here it becomes one step of the history, or is taken back.
+    fn end_drag(&mut self, keep: bool) {
+        let mx = self.canvas.mx;
+        let drag = self.drag;
+        self.drag = Drag::None;
+        match drag {
+            Drag::Trim { at, old, left, mark, .. } => {
+                let c = self.project.track.clips[at];
+                self.project.track.clips[at] = old;
+                let done = keep && self.project.run(Edit::Trim { at, from: c.from, len: c.len });
+                let start = self.project.track.start(at);
+                let t = if !done || mark <= start { mark }
+                    else if mark >= start + old.len { mark - old.len + c.len }
+                    else if left { let t = mark - (c.from - old.from); if t < start { start } else { t } }
+                    else if mark > start + c.len { start + c.len - GRID } else { mark };
+                self.reload(t);
+            }
+            Drag::Clip { at, moved: true, .. } => {
+                let slot = self.project.track.slot(self.time_at(mx));
+                let to = if slot > at { slot - 1 } else { slot };
+                if keep && self.project.run(Edit::Move { from: at, to }) { self.selected = Some(to); }
+            }
+            Drag::Clip { grab, at, .. } => { // a click: the playhead goes there
+                if keep {
+                    let into = ((grab / self.canvas.k / self.zoom) as f64 * TICKS as f64) as i64;
+                    self.player.seek(to_100ns(self.project.track.start(at) + into));
+                }
+            }
+            Drag::Media { id, moved: true, .. } => {
+                if keep && self.canvas.my > self.canvas.h - 210.0 * self.canvas.k {
+                    let slot = self.project.track.slot(self.time_at(mx));
+                    if self.project.insert_media(id, slot) { self.selected = Some(slot); }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn dialogs(&mut self) {
+        let (w, h, k) = (self.canvas.w, self.canvas.h, self.canvas.k);
+        self.canvas.live = true;
+        self.canvas.cursor = 0;
+        self.canvas.rect(Rect::new(0.0, 0.0, w, h), 0xA000_0000, 0.0);
+        let r = Rect::new(w / 2.0 - 190.0 * k, h / 2.0 - 120.0 * k, 380.0 * k, 240.0 * k);
+        self.canvas.rect(r, PANEL, 12.0 * k);
+        let at = |x: f32, y: f32, w: f32| Rect::new(r.x + x * k, r.y + y * k, w * k, 34.0 * k);
+        if self.dialog == Dialog::Options {
+            self.canvas.label("Xuất video", 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
+            self.canvas.label("Độ phân giải", 13.0, r.x + 24.0 * k, r.y + 83.0 * k, 110.0 * k, DIM);
+            let (hd, fast) = (self.size.h == 1080, self.size.fps == 60);
+            if self.canvas.button(at(136.0, 66.0, 104.0), "1080p", "", true, hd) { self.size.w = 1920; self.size.h = 1080; }
+            if self.canvas.button(at(248.0, 66.0, 104.0), "720p", "", true, !hd) { self.size.w = 1280; self.size.h = 720; }
+            self.canvas.label("Khung/giây", 13.0, r.x + 24.0 * k, r.y + 127.0 * k, 110.0 * k, DIM);
+            if self.canvas.button(at(136.0, 110.0, 104.0), "30", "", true, !fast) { self.size.fps = 30; }
+            if self.canvas.button(at(248.0, 110.0, 104.0), "60", "", true, fast) { self.size.fps = 60; }
+            if self.canvas.button(at(136.0, 182.0, 104.0), "Hủy", "", true, false) { self.dialog = Dialog::None; }
+            if self.canvas.button(at(248.0, 182.0, 104.0), "Xuất…", "", true, true) { self.start_export(); }
+        } else {
+            let (part, hardware) = match &self.export { Some(e) => (e.part(), e.hardware()), None => (1.0, true) };
+            self.canvas.label("Đang xuất video", 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
+            let line = Rect::new(r.x + 24.0 * k, r.y + 90.0 * k, r.w - 48.0 * k, 10.0 * k);
+            self.canvas.rect(line, RAISED, 5.0 * k);
+            self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 5.0 * k);
+            let s = format!("{}%", (part * 100.0) as i32);
+            self.canvas.label(&s, 14.0, r.x + 24.0 * k, r.y + 122.0 * k, 80.0 * k, TEXT);
+            if !hardware { self.canvas.label("Không dùng được GPU để nén, nên sẽ chậm hơn", 12.0, r.x + 24.0 * k, r.y + 148.0 * k, r.w - 48.0 * k, DIM); }
+            if self.canvas.button(at(248.0, 182.0, 104.0), "Hủy", "", true, false) { if let Some(e) = &self.export { e.cancel(); } }
+        }
+    }
+}
+
+fn limit(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
+
+/// Looks for a file beside the project, then in the folders below it that the file used to be in.
+fn moved_with(folder: &str, path: &str) -> Option<String> {
+    if folder.is_empty() { return None; }
+    let mut end = path.len();
+    while let Some(i) = path[..end].rfind('\\') {
+        let p = format!("{}{}", folder, &path[i + 1..]);
+        if std::fs::metadata(&p).is_ok() { return Some(p); }
+        end = i;
+    }
+    None
+}
+
+/// The old file stays whole until the new one is on the disk.
+fn write_whole(path: &str, text: &str) -> std::io::Result<()> {
+    let part = format!("{}.part", path);
+    {
+        let mut f = std::fs::File::create(&part)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&part, path)
+}

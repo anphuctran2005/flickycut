@@ -27,7 +27,7 @@ static Com<ID3D11RasterizerState> g_rast;
 static Com<ID2D1Factory> g_d2d;
 static Com<IDWriteFactory> g_dw;
 static uint32_t g_w, g_h;
-static const uint32_t MAX_QUADS = 4096;
+static const uint32_t MAX_QUADS = 8192;
 
 struct Slot { uint32_t gen = 1; bool used = false; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> a, b; };
 static const uint32_t SLOTS = 2048;

@@ -1,33 +1,43 @@
 #![dialect(Rust)]
-//! RattleEdit, phase 1: plays one video, with the audio device's clock as the master.
-//!
-//! Three threads: this one (events, drawing), a decoder and an audio writer. They share `Shared`.
+//! RattleEdit. This thread handles events and draws; `player`, `loader` and `export` have threads of their own.
 
+mod canvas;
+mod editor;
+mod export;
+mod json;
+mod loader;
+mod mixer;
+mod mp4;
 mod platform;
 mod player;
-mod ui;
+mod project;
+mod sequence;
+mod source;
+mod timeline;
 
+use editor::Editor;
 use platform::{Event, Memory};
-use player::{Player, SECOND};
+use player::SECOND;
 use std::time::{Duration, Instant};
 
-struct Options { file: Option<String>, bench: u64, seeks: u32, adapter: u32, idle: u64 }
+/// For measuring: --bench SECONDS plays, --seek-bench COUNT seeks, --idle SECONDS waits, --export FILE exports, each once
+/// the files are loaded, and then the program ends.
+struct Options { files: Vec<String>, bench: u64, seeks: u32, adapter: u32, idle: u64, export: Option<String> }
 
 fn options() -> Options {
-    let mut o = Options { file: None, bench: 0, seeks: 0, adapter: 0, idle: 0 };
+    let mut o = Options { files: Vec::new(), bench: 0, seeks: 0, adapter: 0, idle: 0, export: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--bench" { o.bench = number(args.next()); }
         else if a == "--seek-bench" { o.seeks = number(args.next()) as u32; }
         else if a == "--adapter" { o.adapter = number(args.next()) as u32; }
         else if a == "--idle" { o.idle = number(args.next()); }
-        else { o.file = Some(a); }
+        else if a == "--export" { o.export = args.next(); }
+        else { o.files.push(a); }
     }
     o
 }
-fn number(text: Option<String>) -> u64 {
-    match text { Some(t) => t.parse::<u64>().unwrap_or(0), None => 0 }
-}
+fn number(text: Option<String>) -> u64 { match text { Some(t) => t.parse::<u64>().unwrap_or(0), None => 0 } }
 
 fn main() {
     let started = Instant::now();
@@ -36,7 +46,7 @@ fn main() {
         println!("error: re_platform.dll is of another version");
         std::process::exit(1);
     }
-    if !platform::init(1280, 800, o.adapter) {
+    if !platform::init(1280, 800, o.adapter, true) {
         println!("error: {}", platform::last_error());
         std::process::exit(1);
     }
@@ -46,112 +56,84 @@ fn main() {
 }
 
 fn run(o: &Options, started: Instant) -> i32 {
-    let mut ui = ui::Ui::new();
-    let mut player: Option<Player> = None;
-    let mut message = String::from("Kéo video vào đây, hoặc bấm để chọn file");
-    if let Some(f) = &o.file {
-        match Player::open(f) {
-            Ok(p) => player = Some(p),
-            Err(e) => { println!("error: {}", e); message = e; }
-        }
-    }
-    let measuring = o.bench > 0 || o.seeks > 0;
-    if measuring && player.is_none() { return 1; }
-    ui.draw(player.as_mut(), &message, false);
+    let measuring = o.bench > 0 || o.seeks > 0 || o.idle > 0 || o.export.is_some();
+    let mut e = Editor::new();
+    e.frame();
+    platform::draw(&e.canvas.quads, canvas::BACK, false);
     println!("adapter: {}", platform::adapter_name());
     println!("first frame drawn after {} ms", started.elapsed().as_millis());
-    if o.seeks > 0 {
-        if let Some(p) = player.as_mut() { return seek_bench(p, &mut ui, o.seeks); }
+    if !measuring && o.files.is_empty() { e.offer_recovery(); }
+    for (i, f) in o.files.iter().enumerate() {
+        if f.ends_with(".rtedit") { e.open(f); } else { e.import(f, Some(i)); }
     }
-    if o.bench > 0 {
-        if let Some(p) = player.as_mut() { p.toggle(); }
+    let mut events: Vec<Event> = Vec::new();
+    if measuring {
+        while e.loading() || !e.player.settled() {
+            platform::wait_events(&mut events, 5);
+            e.tick();
+            e.player.advance(false);
+            if started.elapsed().as_secs() > 30 { println!("error: loading did not end"); return 1; }
+        }
+        println!("loaded after {} ms", started.elapsed().as_millis());
+        report_memory("loaded");
+        if o.seeks > 0 { return seek_bench(&mut e, o.seeks); }
+        if o.bench > 0 { e.player.toggle(); }
+        if let Some(p) = &o.export { e.export_to(p); }
     }
 
     let begin = Instant::now();
     let mut next_report = 5u64;
     let mut dirty = true;
-    let mut held = false;
     let mut awake = false;
     let mut hidden = false;
     // For --bench: what the present second was like, printed only if it skipped a frame.
-    let mut second = 0u64;
-    let mut skipped_before = 0u64;
-    let mut draws = 0u32;
-    let mut refused = 0u32;
-    let mut worst_draw = 0u64;
-    let mut worst_loop = 0u64;
+    let (mut second, mut skipped_before, mut draws, mut refused, mut worst_draw, mut worst_loop) = (0u64, 0u64, 0u32, 0u32, 0u64, 0u64);
     let mut loop_start = Instant::now();
-    let mut events: Vec<Event> = Vec::new();
     loop {
-        let playing = match &player { Some(p) => p.playing(), None => false };
-        if playing != awake {
-            awake = playing;
+        let playing = e.player.playing();
+        let busy = playing || e.exporting();
+        if busy != awake {
+            awake = busy;
             if !platform::keep_awake(awake) { println!("error: {}", platform::last_error()); }
         }
-        // Idle: sleep until something happens. The decoder wakes this thread when a sought frame is ready.
-        let wait = if playing || dirty { 0 } else if o.idle > 0 { 200 } else { 60_000 };
-        platform::wait_events(&mut events, wait);
-        for e in events.iter() {
-            dirty = true;
-            if e.kind == platform::CLOSE { return 0; }
-            if e.kind == platform::UP { held = false; }
-            let mut open: Option<String> = None;
-            if e.kind == platform::DROP {
-                while let Some(path) = platform::take_drop() { open = Some(path); }
-            }
-            if e.kind == platform::DOWN && player.is_none() { open = platform::open_dialog(); }
-            if e.kind == platform::KEY && e.code == 0x4F && e.mods & 1 == 1 { open = platform::open_dialog(); }
-            if let Some(path) = open {
-                player = None; // close the old file first, so that two are never held at once
-                match Player::open(&path) { Ok(p) => player = Some(p), Err(text) => message = text }
-                continue;
-            }
-            if let Some(p) = player.as_mut() {
-                if e.kind == platform::DOWN {
-                    if ui.on_button(e.x, e.y) { p.toggle(); }
-                    held = ui.on_bar(e.x, e.y);
-                }
-                if held && (e.kind == platform::DOWN || e.kind == platform::MOVE) { p.seek(ui.bar_time(e.x, p.duration())); }
-                if e.kind == platform::KEY {
-                    if e.code == 0x20 { p.toggle(); }
-                    if e.code == 0x25 { p.step(-1); }
-                    if e.code == 0x27 { p.step(1); }
-                }
-            }
-        }
-        if let Some(p) = player.as_mut() { if p.advance(hidden) { dirty = true; } }
+        // Idle: sleep until something happens. The other threads wake this one when they have something to show.
+        let wait = if dirty { 0 } else { e.wait() };
+        platform::wait_events(&mut events, if o.idle > 0 && wait > 200 { 200 } else { wait });
+        for x in events.iter() { dirty = true; e.event(x); if e.quit { return 0; } }
+        if e.tick() { dirty = true; }
+        if e.player.advance(hidden) { dirty = true; }
         if dirty || playing {
             let t = Instant::now();
-            let drawn = ui.draw(player.as_mut(), &message, true);
+            e.frame();
+            hidden = !platform::draw(&e.canvas.quads, canvas::BACK, true);
             let took = t.elapsed().as_micros() as u64;
             if took > worst_draw { worst_draw = took; }
             draws += 1;
-            hidden = !drawn;
             // Minimized: the sound goes on, and the picture only has to keep up.
             if hidden { refused += 1; std::thread::sleep(Duration::from_millis(33)); }
             dirty = false;
         }
-        let seconds = begin.elapsed().as_secs();
-        if o.idle > 0 && seconds >= o.idle { report_memory("idle"); return 0; }
         let took = loop_start.elapsed().as_micros() as u64;
         if took > worst_loop { worst_loop = took; }
         loop_start = Instant::now();
-        if o.bench > 0 && seconds != second {
-            let skipped = match &player { Some(p) => p.skipped(), None => 0 };
-            if skipped != skipped_before {
-                println!("second {}: skipped {}, draws {}, refused {}, longest draw {} us, longest loop {} us",
-                    second, skipped - skipped_before, draws, refused, worst_draw, worst_loop);
-            }
-            second = seconds; skipped_before = skipped; draws = 0; refused = 0; worst_draw = 0; worst_loop = 0;
+        let seconds = begin.elapsed().as_secs();
+        if o.idle > 0 && seconds >= o.idle { report_memory("idle"); return 0; }
+        if o.export.is_some() && !e.exporting() {
+            println!("exported in {} ms", begin.elapsed().as_millis());
+            report_memory("end");
+            return 0;
         }
         if o.bench > 0 {
-            if seconds >= next_report { report_memory(&format!("{} s", seconds)); if let Some(p) = &player { p.report(); } next_report = next_report * 2; }
-            let ended = match &player { Some(p) => !p.playing(), None => true };
-            if seconds >= o.bench || ended {
-                if let Some(p) = &player { p.report(); }
-                report_memory("end");
-                return 0;
+            if seconds != second {
+                let skipped = e.player.skipped();
+                if skipped != skipped_before {
+                    println!("second {}: skipped {}, draws {}, refused {}, longest draw {} us, longest loop {} us",
+                        second, skipped - skipped_before, draws, refused, worst_draw, worst_loop);
+                }
+                second = seconds; skipped_before = skipped; draws = 0; refused = 0; worst_draw = 0; worst_loop = 0;
             }
+            if seconds >= next_report { report_memory(&format!("{} s", seconds)); e.player.report(); next_report = next_report * 2; }
+            if seconds >= o.bench || !e.player.playing() { e.player.report(); report_memory("end"); return 0; }
         }
     }
 }
@@ -162,25 +144,27 @@ fn report_memory(when: &str) {
         m.private_ws / 1_000_000, m.private_bytes / 1_000_000, m.vram / 1_000_000);
 }
 
-/// Seeks to random times, and measures each from the request to the exact frame's being on the screen.
-fn seek_bench(p: &mut Player, ui: &mut ui::Ui, count: u32) -> i32 {
+/// Seeks to random times, and measures each from the request to the exact frame's being drawn.
+fn seek_bench(e: &mut Editor, count: u32) -> i32 {
     let mut x: u64 = 88172645463325252;
     let mut took: Vec<u64> = Vec::new();
     let mut events: Vec<Event> = Vec::new();
     let mut wrong = 0;
     for _ in 0..count {
         x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-        let target = (x % (p.duration() - SECOND / 10) as u64) as i64;
+        let target = (x % (e.player.duration() - SECOND / 10) as u64) as i64;
         let start = Instant::now();
-        p.seek(target);
-        while !p.settled() {
+        e.player.seek(target);
+        while !e.player.settled() {
             platform::wait_events(&mut events, 5);
-            p.advance(false);
+            e.player.advance(false);
             if start.elapsed().as_secs() > 5 { println!("error: a seek to {} did not end", target); return 1; }
         }
-        ui.draw(Some(&mut *p), "", false);
+        e.frame();
+        platform::draw(&e.canvas.quads, canvas::BACK, false);
         took.push(start.elapsed().as_micros() as u64);
-        if !p.shows(target) { wrong += 1; }
+        let right = match e.player.pic() { Some(p) => p.at <= target + 1000 && target < p.until, None => false };
+        if !right { wrong += 1; }
     }
     took.sort();
     let n = took.len();
