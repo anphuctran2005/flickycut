@@ -55,11 +55,14 @@ static Slot* find(uint64_t h) {
     return i < SLOTS && g_slots[i].used && g_slots[i].gen == (uint32_t)(h >> 32) ? &g_slots[i] : nullptr;
 }
 bool tex_remove(uint64_t h) {
+    // Let go of after the lock: that takes D3D's own, and drawing takes this one while it holds D3D's.
+    Com<ID3D11Texture2D> t;
+    Com<ID3D11ShaderResourceView> a, b;
     Lock l(g_slot_lock);
     Slot* s = find(h);
     if (!s) return false;
     s->used = false; s->gen++;
-    s->t.reset(); s->a.reset(); s->b.reset();
+    t = std::move(s->t); a = std::move(s->a); b = std::move(s->b);
     return true;
 }
 RE_API int32_t re_texture_free(uint64_t h) { return tex_remove(h) ? RE_OK : RE_BAD_HANDLE; }

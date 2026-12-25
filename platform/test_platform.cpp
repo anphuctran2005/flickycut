@@ -2,11 +2,14 @@
 //   test_platform video FILE FRAMES TURNS   FRAMES 0: a damaged file, only must not crash
 //   test_platform audio FILE SECONDS
 //   test_platform core
+//   test_platform locks   hangs if drawing and letting go of a picture take the locks in different orders
 #include "re_platform.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 static int bad = 0;
@@ -57,6 +60,22 @@ static void video(const char* f, int frames, uint32_t turns) {
     CHECK(re_frame_release(x.tex) == 0);  // a frame outlives its media
     for (int i = 1; i < 8; i++) CHECK(re_frame_release(held[i].tex) == 0);
     CHECK(re_frame_release(x.tex) == RE_BAD_HANDLE);
+}
+
+static void locks() {
+    std::atomic<bool> stop{false};
+    ReQuad q{};
+    q.w = q.h = 16; q.color = 0xffffffff;
+    auto once = [&q] {
+        uint64_t t = 0;
+        return re_texture_render(&q, 1, 16, 16, 0, &t) == 0 && re_texture_free(t) == 0;
+    };
+    std::atomic<int> failed{0};
+    std::thread other([&] { while (!stop) if (!once()) failed++; });
+    for (int i = 0; i < 20000; i++) if (!once()) failed++;
+    stop = true;
+    other.join();
+    CHECK(failed == 0);
 }
 
 static void audio(const char* f, double seconds) {
@@ -152,6 +171,7 @@ int main(int n, char** v) {
         if (n == 5 && !strcmp(v[1], "video")) video(v[2], atoi(v[3]), atoi(v[4]));
         else if (n == 4 && !strcmp(v[1], "audio")) audio(v[2], atof(v[3]));
         else if (n == 3 && !strcmp(v[1], "write")) write(v[2]);
+        else if (n == 2 && !strcmp(v[1], "locks")) locks();
         else core();
         re_shutdown();
     }

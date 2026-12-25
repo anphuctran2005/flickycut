@@ -34,9 +34,9 @@ $names = 'core', 'os', 'access', 'heap', 'global', 'alloc', 'std'
 $list = $names -join ','
 $built = $names | ForEach-Object { "`"$_=$rattle\std\$_.rti`"" }
 if (-not $DllOnly) {
-foreach ($t in 'test_logic', 'test_engine') {
-    Wait-Tool @(Start-Tool "$rattle\rattle.exe" "build --unproved --baseline --target x86_64-windows --library-crates $list --crate-name app --output `"$out\$t.exe`" --image `"$out\re_platform.dll`" $built `"app=$root\app\$t.rt,$list`"" "$obj\$t.log")
-}
+Wait-Tool @('test_logic', 'test_engine' | ForEach-Object {
+    $t = $_
+    Start-Tool "$rattle\rattle.exe" "build --unproved --baseline --target x86_64-windows --library-crates $list --crate-name app --output `"$out\$t.exe`" --image `"$out\re_platform.dll`" $built `"app=$root\app\$t.rt,$list`"" "$obj\$t.log" })
 $level = if ($O3) { '-O3 --whole-program' } else { '--baseline' }
 $exe = "$out\rattleedit.exe"
 Wait-Tool @(Start-Tool "$rattle\rattle.exe" "build --unproved $level --target x86_64-windows --library-crates $list --crate-name app --output `"$exe`" --image `"$out\re_platform.dll`" $built `"app=$root\app\main.rt,$list`"" "$obj\rattle.log")

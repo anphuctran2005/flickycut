@@ -39,3 +39,24 @@ App tự tìm các khung MP3, đưa cho Windows từng phần khoảng 50 giây 
 **Cách làm:** khung xem trước và file xuất dùng chung `app/title.rt`. Chữ được dàn dòng ở cỡ của khung 1080 rồi mới thu phóng, nên mọi cỡ khung đều ngắt dòng ở cùng chỗ. Project (file version 3) lưu khung ngang hay dọc.
 
 **Hạn chế:** chỉ có một dải chữ, nên hai chữ không hiện cùng lúc. Một phông (Segoe UI đậm), emoji một màu. Ô nhập chưa chọn được từng đoạn chữ và chưa chép ra được. Lần vẽ chữ đầu tiên mất khoảng 117 ms trên Intel. Phần lớn khung bị bỏ nằm ở chỗ cắt cảnh, để lại cho Task 4.
+
+## Task 3: tốc độ clip (2026-12-25)
+
+Đo trên máy chỉ có RTX 3050, không có Intel UHD, nên **chưa có số đo trên Intel**.
+
+| | Kết quả |
+|---|---|
+| Hình và tiếng trong file xuất, 0,25x đến 4x (7 tốc độ) | lệch nhau tối đa 18 ms (mục tiêu 40 ms), ở 0,5x |
+| Cao độ, tiếng 1000 Hz và tiếng trầm 110 Hz có họa âm | giữ nguyên, lệch dưới 0,1 Hz |
+| Âm lượng của tiếng đều sau khi đổi tốc độ | 94-102% mức trung bình |
+| Phát 1080p60 ở 4x, 8 giây | bỏ 0/474 khung, 111 MB (1x: 0/472, 65 MB) |
+
+Thời lượng, tách và cắt mép được thử ở mọi tốc độ từ 25% đến 400% trong `app/test_logic.rt`. Đã thử qua cửa sổ thật: đổi tốc độ, hoàn tác, làm lại, cắt mép, tách, lưu, và cửa sổ hẹp nhất.
+
+**Cách làm:** `Clip.len` là độ dài trên timeline, phần của file được dùng là `len * speed / 100`. File project lên version 4. `app/stretch.rt` ghép các mẩu tiếng 40 ms (20 ms nếu dưới 0,5x), mỗi mẩu lấy ở chỗ khớp nhất với mẩu trước (WSOLA). Khi chạy nhanh, app bỏ những khung không kịp hiện trong 1/60 giây.
+
+**Lỗi có từ trước, đã sửa:** app có lúc treo hẳn khi tua hoặc hoàn tác. Luồng vẽ và luồng giải mã lấy hai khóa trong DLL theo thứ tự ngược nhau (`tex_remove` trong `platform/render.cpp`). `test_platform locks` treo với DLL cũ và xong trong 1,3 giây với DLL mới; kịch bản từng treo chạy lại 10 lần đều qua.
+
+**Hạn chế:** mới thử bằng tiếng tổng hợp, chưa nghe thử với giọng nói hay nhạc thật. Nhạc nền không đổi tốc độ được và không dời theo khi clip dài ra hay ngắn lại.
+
+`tests/run.ps1` giờ chạy song song mọi phần trừ phần đo phát video, mất khoảng 30 giây.

@@ -9,6 +9,9 @@ use std::sync::Arc;
 const SLACK: i64 = 1000;
 /// How long before a cut the next file is opened. A decoder takes up to 100 MB, so it isn't kept for longer than needed.
 const AHEAD: i64 = 20_000_000;
+/// No screen or export shows more pictures in a second.
+const MOST: i64 = 60;
+const SECOND: i64 = 10_000_000;
 
 struct Reader { media: Media, path: String, turns: u32, held: Option<Frame>, reach: i64 }
 impl Reader {
@@ -74,7 +77,7 @@ impl Source {
         }
         let same = match &self.reader { Some(r) => r.path == s.path, None => false };
         if !same { self.reader = None; self.reader = Reader::open(&s.path); }
-        match self.reader.as_mut() { Some(r) => r.seek(s.from + self.offset), None => false }
+        match self.reader.as_mut() { Some(r) => r.seek(s.in_file(self.offset)), None => false }
     }
     fn leave(&mut self) {
         let on = self.index + 1 < self.all.len() && self.all[self.index].continues(&self.all[self.index + 1]);
@@ -95,10 +98,10 @@ impl Source {
                 let none = Frame { tex: 0, pts: 0, dur: 0, w: 0, h: 0, tex_w: 0, tex_h: 0 };
                 return Some(Pic { frame: none, at, until, turns: 0 });
             }
-            let (start, end, from) = { let s = &self.all[self.index]; (s.start, s.end, s.from) };
+            let (start, end, fast) = { let s = &self.all[self.index]; (s.start, s.end, s.speed > 100) };
             let got = match self.reader.as_mut() { Some(r) => r.read(), None => None };
-            let f = match got { Some(f) => f, None => { self.reader = None; self.leave(); continue; } };
-            let at = start + f.pts - from;
+            let mut f = match got { Some(f) => f, None => { self.reader = None; self.leave(); continue; } };
+            let mut at = self.all[self.index].on_timeline(f.pts);
             if at + SLACK > end {
                 if let Some(r) = self.reader.as_mut() { r.held = Some(f); }
                 self.leave();
@@ -106,7 +109,24 @@ impl Source {
                 continue;
             }
             let begin = start + self.offset;
-            let until = if at + f.dur < end { at + f.dur } else { end };
+            let mut until = self.all[self.index].on_timeline(f.pts + f.dur);
+            if fast && !entering {
+                // Of the frames that come before the next 1/60 s, only the last would be seen.
+                let tick = ((at - SLACK) * MOST + SECOND - 1).div_euclid(SECOND) * SECOND / MOST + SLACK;
+                while let Some(n) = match self.reader.as_mut() { Some(r) => r.read(), None => None } {
+                    let next = self.all[self.index].on_timeline(n.pts);
+                    if next > tick || next + SLACK > end {
+                        until = next;
+                        if let Some(r) = self.reader.as_mut() { r.held = Some(n); }
+                        break;
+                    }
+                    platform::release(f.tex);
+                    f = n;
+                    at = next;
+                    until = self.all[self.index].on_timeline(f.pts + f.dur);
+                }
+            }
+            let until = if until < end { until } else { end };
             let turns = match &self.reader { Some(r) => r.turns, None => 0 };
             self.near = until > end - AHEAD;
             return Some(Pic { frame: f, at: if at < start || (entering && at > begin) { begin } else { at }, until, turns });

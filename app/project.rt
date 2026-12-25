@@ -2,7 +2,7 @@
 
 use crate::json;
 use crate::json::Json;
-use crate::timeline::{gap, Clip, Edit, History, Sound, Title, Track, MAX_VOLUME, MIN_LEN, TICKS, WHOLE};
+use crate::timeline::{gap, lasting, Clip, Edit, History, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, TICKS, WHOLE};
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
 const LONGEST: i64 = 22_251_801_600_000_000;
@@ -75,13 +75,18 @@ impl Project {
     pub fn set_tall(&mut self, tall: bool) { if self.upright != Some(tall) { self.upright = Some(tall); self.revision += 1; } }
     fn fits(&self, edit: &Edit) -> bool {
         match edit {
-            Edit::Insert { clip, .. } => self.seen(clip.media) && self.inside(clip.media, clip.from, clip.len),
+            Edit::Insert { clip, .. } => self.shown(clip),
             Edit::AddSound { sound } | Edit::SetSound { sound } => self.heard(sound.media) && self.inside(sound.media, sound.from, sound.len),
-            Edit::Trim { at, from, len } => *at < self.track.clips.len() && self.inside(self.track.clips[*at].media, *from, *len),
+            Edit::Trim { at, from, len } => *at < self.track.clips.len() && self.shown(&Clip { from: *from, len: *len, ..self.track.clips[*at] }),
+            Edit::SetSpeed { at, speed, len } => *at < self.track.clips.len() && self.shown(&Clip { speed: *speed, len: *len, ..self.track.clips[*at] }),
             _ => true,
         }
     }
-    fn seen(&self, media: u32) -> bool { match self.find(media) { Some(m) => m.w > 0, None => false } }
+    /// Whether there is that much of its file to see. The length is checked first, which keeps the rest from overflow.
+    fn shown(&self, c: &Clip) -> bool {
+        if c.len < MIN_LEN || c.len > LONGEST || c.speed < MIN_SPEED || c.speed > MAX_SPEED || c.from < 0 { return false; }
+        match self.find(c.media) { Some(m) => m.w > 0 && c.span() <= m.duration && c.from <= m.duration - c.span(), None => false }
+    }
     fn heard(&self, media: u32) -> bool { match self.find(media) { Some(m) => m.audio, None => false } }
     fn inside(&self, media: u32, from: i64, len: i64) -> bool {
         match self.find(media) { Some(m) => from >= 0 && len >= MIN_LEN && len <= m.duration && from <= m.duration - len, None => false }
@@ -89,7 +94,7 @@ impl Project {
     /// The whole of a file, put in at `at`.
     pub fn insert_media(&mut self, id: u32, at: usize) -> bool {
         let len = match self.find(id) { Some(m) => m.duration, None => return false };
-        let clip = Clip { id: self.id(), media: id, from: 0, len, muted: false, volume: 100 };
+        let clip = Clip { id: self.id(), media: id, from: 0, len, muted: false, volume: 100, speed: 100 };
         self.run(Edit::Insert { at, clip })
     }
     /// As much of a file's sound as there is room for, from `time` or the end of the sound that is on then, to the end
@@ -120,6 +125,12 @@ impl Project {
             None => false,
         }
     }
+    /// Shows the same part of the file, faster or slower.
+    pub fn set_speed(&mut self, at: usize, speed: u32) -> bool {
+        if at >= self.track.clips.len() || speed < MIN_SPEED || speed > MAX_SPEED { return false; }
+        let len = lasting(self.track.clips[at].span(), speed);
+        self.run(Edit::SetSpeed { at, speed, len })
+    }
     pub fn undo(&mut self) -> bool {
         let titles = match self.history.next(true) { Some(e) => e.only_titles(), None => false };
         let done = self.history.undo(&mut self.track);
@@ -132,7 +143,7 @@ impl Project {
     }
 
     pub fn write(&self) -> String {
-        let mut s = format!("{{\n  \"version\": 3,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 4,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -142,7 +153,7 @@ impl Project {
         s.push_str("\n  ],\n  \"clips\": [");
         for (i, c) in self.track.clips.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
-            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}}}", c.id, c.media, c.from, c.len, c.muted, c.volume));
+            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"speed\": {}}}", c.id, c.media, c.from, c.len, c.muted, c.volume, c.speed));
         }
         s.push_str("\n  ],\n  \"music\": [");
         for (i, c) in self.track.music.iter().enumerate() {
@@ -165,7 +176,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err("File project bị hỏng") };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) => {}
+            Some(1) | Some(2) | Some(3) | Some(4) => {}
             Some(_) => return Err("File project thuộc phiên bản mới hơn của RattleEdit"),
             None => return Err("Đây không phải file project của RattleEdit"),
         }
@@ -184,22 +195,22 @@ impl Project {
             });
             if id > top { top = id; }
         }
+        let version = root.get("version").int()?;
         let clips = root.get("clips").list()?;
         if clips.len() > 10_000 { return None; }
         for c in clips.iter() {
             let clip = Clip {
                 id: small(c.get("id"))?, media: small(c.get("media"))?,
                 from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
-                volume: volume(c.get("volume"))?,
+                volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 },
             };
-            if !p.seen(clip.media) || !p.inside(clip.media, clip.from, clip.len) { return None; }
+            if !p.shown(&clip) { return None; }
             if clip.id > top { top = clip.id; }
             p.track.clips.push(clip);
         }
         // i64 holds 400 years of ticks, so only a file made to do so can overflow the total.
         let mut total = 0i64;
         for c in p.track.clips.iter() { total = total.checked_add(c.len)?; }
-        let version = root.get("version").int()?;
         if version >= 2 {
             let music = root.get("music").list()?;
             if music.len() > 10_000 { return None; }

@@ -11,6 +11,7 @@ mod player;
 mod project;
 mod sequence;
 mod source;
+mod stretch;
 mod timeline;
 mod title;
 
@@ -294,6 +295,60 @@ fn damaged() {
     }
 }
 
+/// `tests/speeds.py` looks at what this exports: the picture and the tone still begin together, at the same pitch.
+fn with_speeds(name: &str) {
+    for speed in [25, 50, 75, 100, 150, 200, 400] {
+        let mut p = Project::new();
+        let a = add(&mut p, &format!("media/{}.mp4", name));
+        assert!(p.insert_media(a, 0) && (speed == 100 || p.set_speed(0, speed)));
+        let e = Export::start(segments(&p), music(&p), captions(&p), &format!("speed_{}_{}.mp4", name, speed), Size { w: 1280, h: 720, fps: 60 });
+        while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert!(e.outcome() == Outcome::Done);
+    }
+}
+/// 4 s of 60 frames a second in 1 s: no more pictures than can be seen, and the right one wherever it begins.
+fn speed_pictures() {
+    for (speed, seen) in [(400u32, 60i64), (200, 60), (50, 30)] {
+        let mut p = Project::new();
+        let a = add(&mut p, "media/bench60.mp4");
+        assert!(p.insert_media(a, 0) && p.run(Edit::Trim { at: 0, from: 3 * TICKS, len: speed as i64 * TICKS / 100 }) && p.set_speed(0, speed));
+        assert!(p.track.duration() == TICKS && p.split(TICKS / 2));
+        let all = Arc::new(segments(&p));
+        let mut s = source::Source::new();
+        s.start(all.clone(), 0);
+        let (mut n, mut last) = (0, -1);
+        while let Some(x) = s.next() {
+            let want = 3 * SECOND + x.at * speed as i64 / 100;
+            assert!(x.at > last && x.until > x.at && x.until <= SECOND && (x.frame.pts - want).abs() < 100);
+            last = x.at;
+            n += 1;
+            drop_pic(x);
+        }
+        println!("{}%: {} pictures in 1 s", speed, n);
+        assert!(n >= seen && n <= seen + 2); // the last one before the split, and before the end, may be on for less than 1/60 s
+        for i in 0..20i64 {
+            let t = i * 456_789;
+            s.start(all.clone(), t);
+            let x = s.next().unwrap();
+            let want = 3 * SECOND + t * speed as i64 / 100;
+            assert!(x.frame.pts <= want + 1100 && want < x.frame.pts + x.frame.dur + 100);
+            drop_pic(x);
+        }
+        // The split at the same speed is not heard: a quiet 440 Hz tone moves little from one sample to the next.
+        let mut m = mixer::Mixer::new();
+        m.start(all, none(), 0);
+        let mut b = vec![0.0f32; 96_000];
+        m.fill(&mut b, 48_000);
+        let (mut jump, mut peak) = (0.0f32, 0.0f32);
+        for i in 1000..47_000 {
+            let d = (b[i * 2] - b[i * 2 - 2]).abs();
+            if d > jump { jump = d; }
+            if b[i * 2].abs() > peak { peak = b[i * 2].abs(); }
+        }
+        println!("{}%: peak {}, largest step {}", speed, peak, jump);
+        assert!(peak > 0.002 && jump < peak * 0.1);
+    }
+}
 fn missing(p: &mut Project) {
     p.media[1].missing = true;
     let mut s = source::Source::new();
@@ -328,20 +383,19 @@ fn playing(p: &mut Project) {
     p.undo();
 }
 
+/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing`, which measures.
 fn main() {
+    let part = std::env::args().nth(1);
+    let on = |name: &str| match &part { Some(p) => p.as_str() == name, None => true };
     assert!(platform::init(640, 480, 0, false));
     let mut p = sample();
-    pictures(&p);
-    samples(&p);
-    together();
-    with_music();
-    fading();
-    with_titles();
-    long_mp3();
-    damaged();
-    missing(&mut p);
-    playing(&mut p);
-    exporting(&p);
+    if on("pictures") { pictures(&p); samples(&p); together(); damaged(); missing(&mut p); speed_pictures(); }
+    if on("music") { with_music(); fading(); long_mp3(); }
+    if on("titles") { with_titles(); }
+    if on("sync") { with_speeds("sync"); }
+    if on("voice") { with_speeds("voice"); }
+    if on("exporting") { exporting(&p); }
+    if on("playing") { playing(&mut p); }
     platform::shutdown();
     println!("engine ok");
 }

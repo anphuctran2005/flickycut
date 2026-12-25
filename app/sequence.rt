@@ -13,15 +13,20 @@ pub struct Segment {
     pub start: i64, pub end: i64, pub from: i64,
     pub s_start: i64, pub s_end: i64, pub s_from: i64,
     pub gain: f32,
+    /// In percent. The file goes by that much faster than the timeline.
+    pub speed: i64,
     /// How many of the last samples fade out.
     pub fade: i64,
 }
 impl Segment {
     /// Whether `next` goes on in the file where this one stops, as after a split.
     pub fn continues(&self, next: &Segment) -> bool {
-        let gap = next.from - (self.from + self.end - self.start);
-        self.path == next.path && gap >= -1 && gap <= 1
+        let gap = next.from - self.in_file(self.end - self.start);
+        self.path == next.path && self.speed == next.speed && gap.abs() <= 1 + self.speed / 100 // of rounding
     }
+    /// The file's time at `offset` into this, and back.
+    pub fn in_file(&self, offset: i64) -> i64 { self.from + offset * self.speed / 100 }
+    pub fn on_timeline(&self, time: i64) -> i64 { self.start + ((time - self.from) * 100).div_euclid(self.speed) }
 }
 
 pub fn segments(p: &Project) -> Vec<Segment> {
@@ -33,7 +38,7 @@ pub fn segments(p: &Project) -> Vec<Segment> {
                 path: m.path.clone(), missing: m.missing, sound: m.audio && !c.muted && !m.missing,
                 start: to_100ns(t), end: to_100ns(t + c.len), from: to_100ns(c.from),
                 s_start: to_samples(t), s_end: to_samples(t + c.len), s_from: to_samples(c.from),
-                gain: c.volume as f32 / 100.0, fade: 0,
+                gain: c.volume as f32 / 100.0, speed: c.speed as i64, fade: 0,
             });
         }
         t += c.len;
@@ -47,7 +52,7 @@ pub fn music(p: &Project) -> Vec<Segment> {
     let mut t = 0;
     let quiet = |from: i64, to: i64| Segment {
         path: String::new(), missing: false, sound: false, start: to_100ns(from), end: to_100ns(to), from: 0,
-        s_start: to_samples(from), s_end: to_samples(to), s_from: 0, gain: 0.0, fade: 0,
+        s_start: to_samples(from), s_end: to_samples(to), s_from: 0, gain: 0.0, speed: 100, fade: 0,
     };
     for c in p.track.music.iter() {
         if c.start >= total { break; }

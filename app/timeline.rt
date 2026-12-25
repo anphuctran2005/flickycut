@@ -10,6 +10,9 @@ pub const MIN_LEN: i64 = GRID * 2;
 pub const MAX_UNDO: usize = 500;
 /// In percent.
 pub const MAX_VOLUME: u32 = 200;
+/// In percent. The pitch stays what it was.
+pub const MIN_SPEED: u32 = 25;
+pub const MAX_SPEED: u32 = 400;
 /// How long a sound takes to fade out, if it does.
 pub const FADE: i64 = TICKS * 2;
 /// A title's size, in pixels of a frame whose shorter side has 1080.
@@ -26,10 +29,20 @@ pub struct Clip {
     pub media: u32,
     /// Where it begins in the media.
     pub from: i64,
+    /// On the timeline.
     pub len: i64,
     pub muted: bool,
     pub volume: u32,
+    pub speed: u32,
 }
+impl Clip {
+    /// How much of the media it shows.
+    pub fn span(&self) -> i64 { span(self.len, self.speed) }
+}
+/// How much of a file goes by in `len` at a speed, and how long a part of a file takes. Both round down, so that neither
+/// reaches past the end of the file.
+pub fn span(len: i64, speed: u32) -> i64 { (len * speed as i64).div_euclid(100) }
+pub fn lasting(span: i64, speed: u32) -> i64 { (span * 100).div_euclid(speed as i64) }
 
 /// Music, or any other sound, laid under the clips. It stays at its time when they change.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -136,6 +149,8 @@ pub enum Edit {
     Join { at: usize },
     SetMuted { at: usize, muted: bool },
     SetVolume { at: usize, volume: u32 },
+    /// `len` is the length that it has then.
+    SetSpeed { at: usize, speed: u32, len: i64 },
     AddSound { sound: Sound },
     DeleteSound { id: u32 },
     /// Replaces the one with the same id.
@@ -209,7 +224,7 @@ impl Track {
         let n = self.clips.len();
         match edit {
             Edit::Insert { at, clip } => {
-                if at > n || clip.len < MIN_LEN || clip.from < 0 { return None; }
+                if at > n || clip.len < MIN_LEN || clip.from < 0 || clip.speed < MIN_SPEED || clip.speed > MAX_SPEED { return None; }
                 self.clips.insert(at, clip);
                 Some(Edit::Delete { at })
             }
@@ -237,13 +252,13 @@ impl Track {
                 let old = self.clips[at];
                 if offset < MIN_LEN || old.len - offset < MIN_LEN { return None; }
                 self.clips[at].len = offset;
-                self.clips.insert(at + 1, Clip { id, from: old.from + offset, len: old.len - offset, ..old });
+                self.clips.insert(at + 1, Clip { id, from: old.from + span(offset, old.speed), len: old.len - offset, ..old });
                 Some(Edit::Join { at })
             }
             Edit::Join { at } => {
                 if at + 1 >= n { return None; }
                 let (a, b) = (self.clips[at], self.clips[at + 1]);
-                if a.media != b.media || a.from + a.len != b.from { return None; }
+                if a.media != b.media || a.speed != b.speed || a.from + a.span() != b.from { return None; }
                 self.clips.remove(at + 1);
                 self.clips[at].len = a.len + b.len;
                 Some(Edit::Split { at, offset: a.len, id: b.id })
@@ -258,6 +273,13 @@ impl Track {
                 let old = self.clips[at].volume;
                 self.clips[at].volume = volume;
                 Some(Edit::SetVolume { at, volume: old })
+            }
+            Edit::SetSpeed { at, speed, len } => {
+                if at >= n || speed < MIN_SPEED || speed > MAX_SPEED || len < MIN_LEN || self.clips[at].speed == speed { return None; }
+                let old = self.clips[at];
+                self.clips[at].speed = speed;
+                self.clips[at].len = len;
+                Some(Edit::SetSpeed { at, speed: old.speed, len: old.len })
             }
             Edit::AddSound { sound } => {
                 if self.sound(sound.id).is_some() || !self.put(sound) { return None; }

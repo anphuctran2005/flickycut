@@ -26,6 +26,8 @@ enum Drag {
     /// `now` is where the sound would go if it were let go of.
     Sound { old: Sound, now: Sound, part: Part, x: f32 },
     Volume { now: u32 },
+    /// `line` is where the slider begins and how long it is, before the display's scale.
+    Speed { now: u32, line: (f32, f32) },
     /// A title on its lane: when it was, and when it would be.
     Title { id: u32, was: (i64, i64), now: (i64, i64), part: Part, x: f32 },
     /// A title on the picture: `now` is its middle, and `dx`, `dy` are from the mouse to it.
@@ -44,6 +46,8 @@ struct Typing {
     half: u32,
 }
 const COLORS: [u32; 8] = [0xFF_FFFF, 0x10_1010, 0xFF_D60A, 0xFF_3B30, 0xFF_6FB5, 0x32_ADE6, 0x34_C759, 0xFF_9500];
+/// The speeds that the slider stops at, the usual one in the middle.
+const SPEEDS: [u32; 19] = [25, 30, 40, 50, 60, 70, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 350, 400];
 #[derive(Clone, Copy, PartialEq)]
 enum Part { Left, Middle, Right }
 #[derive(Clone, Copy, PartialEq)]
@@ -273,7 +277,7 @@ impl Editor {
     }
     fn relink(&mut self, id: u32, path: &str, duration: i64, w: u32, h: u32, audio: bool) {
         for c in self.project.track.clips.iter() {
-            if c.media == id && c.from + c.len > duration {
+            if c.media == id && c.from + c.span() > duration {
                 platform::tell("File này ngắn hơn đoạn đang dùng trên timeline, nên không thay được.");
                 return;
             }
@@ -432,6 +436,16 @@ impl Editor {
         self.end_drag(false);
         let done = if back { self.project.undo() } else { self.project.redo() };
         if done { self.pick(None, None, None); }
+    }
+    fn set_speed(&mut self, at: usize, speed: u32) {
+        let (now, start) = (self.playhead(), self.project.track.start(at));
+        let old = self.project.track.clips[at];
+        if old.speed == speed { return; }
+        if !self.project.set_speed(at, speed) { self.say("Clip này quá ngắn để chạy nhanh như vậy"); return; }
+        let len = self.project.track.clips[at].len;
+        // The picture on the screen stays.
+        self.reload(if now <= start { now } else if now >= start + old.len { now - old.len + len }
+            else { start + lasting(span(now - start, old.speed), speed) });
     }
     fn say(&mut self, s: &str) { self.toast = Some((String::from(s), Instant::now())); }
     fn fit(&mut self) {
@@ -877,6 +891,7 @@ impl Editor {
         let muted = match (self.selected, self.chosen_sound()) { (Some(i), _) => self.project.track.clips[i].muted, (_, Some(s)) => s.muted, _ => false };
         if self.canvas.button(b(132.0, 84.0), if muted { "Bật tiếng" } else { "Tắt tiếng" }, "Bật hoặc tắt tiếng của clip (M)", chosen, false) { self.mute(); }
         self.volume(r.y);
+        self.speed(r.y, r.w / k);
         let right = r.w / k;
         if self.canvas.button(b(right - 176.0, 36.0), "−", "Thu nhỏ (Ctrl+lăn chuột)", some, false) { self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4); }
         if self.canvas.button(b(right - 134.0, 36.0), "+", "Phóng to (Ctrl+lăn chuột)", some, false) { self.zoom_at(self.canvas.w / 2.0, 1.4); }
@@ -928,6 +943,26 @@ impl Editor {
                 self.project.run(Edit::SetSound { sound: Sound { fade: if fades { 0 } else { FADE }, ..s } });
             }
         }
+    }
+    /// The speed of the clip that is selected. In a narrow window there is no room for the word.
+    fn speed(&mut self, top: f32, wide: f32) {
+        let k = self.canvas.k;
+        let set = match self.selected { Some(i) => self.project.track.clips[i].speed, None => return };
+        let now = match self.drag { Drag::Speed { now, .. } => now, _ => set };
+        let y = top + 20.0 * k;
+        let place = if wide >= 860.0 { (520.0, 110.0) } else { (470.0, 60.0) };
+        if wide >= 860.0 { self.canvas.label("Tốc độ", 12.0, 466.0 * k, y, 50.0 * k, DIM); }
+        let line = Rect::new(place.0 * k, y - 2.0 * k, place.1 * k, 4.0 * k);
+        let part = SPEEDS.iter().take_while(|s| **s < now).count() as f32 / (SPEEDS.len() - 1) as f32;
+        self.canvas.rect(line, RAISED, 2.0 * k);
+        self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+        self.canvas.rect(Rect::new(line.x + line.w / 2.0, line.y - 3.0 * k, k, 10.0 * k), RAISED, 0.0);
+        self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
+        self.canvas.label(&times(now), 12.0, line.x + line.w + 12.0 * k, y, 40.0 * k, TEXT);
+        let grip = Rect::new(line.x - 8.0 * k, top + 6.0 * k, line.w + 16.0 * k, 28.0 * k);
+        self.canvas.tip(grip, "Kéo để đổi tốc độ. Giọng nói giữ nguyên cao độ");
+        if self.canvas.over(grip) { self.canvas.cursor = 2; }
+        if self.canvas.click(grip) { self.drag = Drag::Speed { now: set, line: place }; }
     }
     fn zoom_at(&mut self, x: f32, by: f32) {
         let t = self.time_at(x);
@@ -1127,13 +1162,14 @@ impl Editor {
                 let room = strip.x + strip.w - x;
                 let w = if room < tile { room } else { tile };
                 let into = ((x - x0) / k / self.zoom) as f64 * TICKS as f64;
-                let tex = self.picture(c.media, c.from + into as i64, duration);
+                let tex = self.picture(c.media, c.from + span(into as i64, c.speed), duration);
                 if tex != 0 && w >= 1.0 { self.canvas.picture(tex, Rect::new(x, strip.y, w, strip.h), 0.0, w / tile, 0.0); }
                 x += tile;
             }
             let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
             let label = if missing { format!("Thiếu file: {}", name) } else if c.muted { format!("(tắt tiếng) {}", name) }
                 else if c.volume != 100 { format!("{}%  {}", c.volume, name) } else { name };
+            let label = if c.speed != 100 { format!("{}  {}", times(c.speed), label) } else { label };
             self.canvas.label(&label, 11.0, left, r.y + 10.0 * k, box_.x + box_.w - left - 4.0 * k, TEXT);
             let edge = if box_.w > 30.0 * k { 8.0 * k } else { box_.w / 4.0 };
             if chosen {
@@ -1183,21 +1219,22 @@ impl Editor {
                 let start = self.project.track.start(at);
                 let near = ((8.0 / self.zoom) as f64 * TICKS as f64) as i64;
                 let by = to_grid((((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64);
-                let limit_end = match self.project.find(old.media) { Some(m) => m.duration, None => old.from + old.len };
+                let most = match self.project.find(old.media) { Some(m) => lasting(m.duration - old.from, old.speed), None => old.len };
+                let before = lasting(old.from, old.speed);
                 let inside = mark - start; // the playhead, from the clip's old beginning
                 let c = &mut self.project.track.clips[at];
                 if left {
                     let mut by = by;
                     if inside > 0 && inside < old.len && (by - inside).abs() < near { by = inside; }
-                    if by < -old.from { by = -old.from; }
+                    if by < -before { by = -before; }
                     if by > old.len - MIN_LEN { by = old.len - MIN_LEN; }
-                    c.from = old.from + by;
+                    c.from = old.from + span(by, old.speed);
                     c.len = old.len - by;
                 } else {
                     let mut len = old.len + by;
                     if inside > 0 && (len - inside).abs() < near { len = inside; }
                     if len < MIN_LEN { len = MIN_LEN; }
-                    if len > limit_end - old.from { len = limit_end - old.from; }
+                    if len > most { len = most; }
                     c.len = len;
                 }
                 let now = *c;
@@ -1215,6 +1252,12 @@ impl Editor {
                 let part = (mx / k - 292.0) / 110.0 * MAX_VOLUME as f32;
                 let now = (limit(part, 0.0, MAX_VOLUME as f32) / 5.0 + 0.5) as u32 * 5;
                 self.drag = Drag::Volume { now };
+                self.canvas.cursor = 2;
+            }
+            Drag::Speed { line, .. } => {
+                let last = (SPEEDS.len() - 1) as f32;
+                let i = (limit((mx / k - line.0) / line.1, 0.0, 1.0) * last + 0.5) as usize;
+                self.drag = Drag::Speed { now: SPEEDS[i], line };
                 self.canvas.cursor = 2;
             }
             Drag::Sound { old, part, x, .. } => {
@@ -1314,7 +1357,7 @@ impl Editor {
                 let start = self.project.track.start(at);
                 let t = if !done || mark <= start { mark }
                     else if mark >= start + old.len { mark - old.len + c.len }
-                    else if left { let t = mark - (c.from - old.from); if t < start { start } else { t } }
+                    else if left { let t = mark - (old.len - c.len); if t < start { start } else { t } }
                     else if mark > start + c.len { start + c.len - GRID } else { mark };
                 self.reload(t);
             }
@@ -1323,6 +1366,7 @@ impl Editor {
                 if let Some(at) = self.selected { self.project.run(Edit::SetVolume { at, volume: now }); }
                 if let Some(s) = self.chosen_sound() { self.project.run(Edit::SetSound { sound: Sound { volume: now, ..s } }); }
             }
+            Drag::Speed { now, .. } => { if keep { if let Some(at) = self.selected { self.set_speed(at, now); } } }
             Drag::Title { id, was, now, x, .. } => {
                 if !keep { return; }
                 if now != was {
@@ -1415,6 +1459,11 @@ impl Editor {
 fn part_at(b: Rect, mx: f32, k: f32) -> Part {
     let edge = if b.w > 30.0 * k { 8.0 * k } else { b.w / 4.0 };
     if mx < b.x + edge { Part::Left } else if mx >= b.x + b.w - edge { Part::Right } else { Part::Middle }
+}
+/// A speed as it is written: 1,5x.
+fn times(speed: u32) -> String {
+    if speed % 100 == 0 { format!("{}x", speed / 100) } else if speed % 10 == 0 { format!("{},{}x", speed / 100, speed % 100 / 10) }
+    else { format!("{},{:02}x", speed / 100, speed % 100) }
 }
 fn limit(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
 

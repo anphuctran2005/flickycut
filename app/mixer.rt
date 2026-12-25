@@ -3,6 +3,7 @@
 
 use crate::platform::Media;
 use crate::sequence::Segment;
+use crate::stretch::{Input, Stretch};
 use std::sync::Arc;
 
 const CHUNK: usize = 4800;
@@ -34,20 +35,14 @@ struct Voice {
     index: usize,
     /// The next sample to give out, on the timeline.
     pos: i64,
-    media: Option<Media>,
-    path: String,
-    ended: bool,
+    file: File,
+    stretch: Stretch,
     entered: bool,
-    chunk: Vec<f32>,
-    /// `chunk[..len]` begins at the media's sample `at`.
-    len: usize,
-    at: i64,
 }
 
 impl Voice {
     fn new() -> Voice {
-        Voice { all: Arc::new(Vec::new()), index: 0, pos: 0, media: None, path: String::new(), ended: false, entered: false,
-            chunk: vec![0.0; CHUNK * 2], len: 0, at: 0 }
+        Voice { all: Arc::new(Vec::new()), index: 0, pos: 0, file: File::new(), stretch: Stretch::new(), entered: false }
     }
     fn start(&mut self, all: Arc<Vec<Segment>>, sample: i64) {
         self.all = all;
@@ -58,24 +53,18 @@ impl Voice {
     }
     fn enter(&mut self) {
         self.entered = true;
-        self.len = 0;
-        self.ended = false;
         let s = &self.all[self.index];
         if !s.sound { return; }
-        if self.media.is_none() || self.path != s.path {
-            self.media = None;
-            self.media = match Media::open(&s.path, 2) { Ok(m) => Some(m), Err(_) => None };
-            self.path = s.path.clone();
-        }
-        let from = s.s_from + self.pos - s.s_start;
-        match &self.media { Some(m) => { let t = if from > EARLY { from - EARLY } else { 0 }; self.ended = !m.seek(t * 10_000 / 48); } None => self.ended = true }
+        self.file.open(&s.path);
+        let from = s.s_from + (self.pos - s.s_start) * s.speed / 100;
+        if s.speed == 100 { self.file.seek(from); } else { self.stretch.start(&mut self.file, from, s.speed); }
     }
     fn fill(&mut self, out: &mut Vec<f32>, frames: usize) {
         let mut done = 0;
         while done < frames {
             if self.index >= self.all.len() { quiet(out, done, frames); self.pos += (frames - done) as i64; return; }
             if !self.entered { self.enter(); }
-            let (start, end, from, sound, gain, fade) = { let s = &self.all[self.index]; (s.s_start, s.s_end, s.s_from, s.sound, s.gain, s.fade) };
+            let (end, sound, gain, fade, speed) = { let s = &self.all[self.index]; (s.s_end, s.sound, s.gain, s.fade, s.speed) };
             let left = end - self.pos;
             if left <= 0 {
                 let n = self.index + 1;
@@ -85,10 +74,57 @@ impl Voice {
                 self.entered = on;
                 continue;
             }
-            let room = if left < (frames - done) as i64 { left as usize } else { frames - done };
-            if !sound || self.ended { quiet(out, done, done + room); done += room; self.pos += room as i64; continue; }
-            let want = from + self.pos - start;
-            if self.len == 0 || self.at + self.len as i64 <= want {
+            let k = if left < (frames - done) as i64 { left as usize } else { frames - done };
+            if !sound { quiet(out, done, done + k); }
+            else if speed == 100 { self.file.read(out, done, k); }
+            else { self.stretch.read(&mut self.file, out, done, k); }
+            if sound {
+                for i in 0..k {
+                    let left = left - i as i64;
+                    let g = if left < fade { gain * left as f32 / fade as f32 } else { gain };
+                    out[(done + i) * 2] *= g;
+                    out[(done + i) * 2 + 1] *= g;
+                }
+            }
+            done += k;
+            self.pos += k as i64;
+        }
+    }
+}
+
+/// A file's samples, from wherever it was sent to.
+struct File {
+    media: Option<Media>,
+    path: String,
+    ended: bool,
+    /// The next sample to give out.
+    pos: i64,
+    chunk: Vec<f32>,
+    /// `chunk[..len]` begins at the media's sample `at`.
+    len: usize,
+    at: i64,
+}
+impl File {
+    fn new() -> File { File { media: None, path: String::new(), ended: false, pos: 0, chunk: vec![0.0; CHUNK * 2], len: 0, at: 0 } }
+    fn open(&mut self, path: &str) {
+        if self.media.is_some() && self.path.as_str() == path { return; }
+        self.media = None;
+        self.media = match Media::open(path, 2) { Ok(m) => Some(m), Err(_) => None };
+        self.path = String::from(path);
+    }
+}
+impl Input for File {
+    fn seek(&mut self, sample: i64) {
+        self.len = 0;
+        self.pos = sample;
+        let t = if sample > EARLY { sample - EARLY } else { 0 };
+        self.ended = match &self.media { Some(m) => !m.seek(t * 10_000 / 48), None => true };
+    }
+    fn read(&mut self, out: &mut Vec<f32>, at: usize, n: usize) {
+        let mut done = 0;
+        while done < n {
+            if self.ended { quiet(out, at + done, at + n); self.pos += (n - done) as i64; return; }
+            if self.len == 0 || self.at + self.len as i64 <= self.pos {
                 let got = match &self.media { Some(m) => m.read_audio(&mut self.chunk), None => Err(0) };
                 match got {
                     Ok((n, time)) => { self.len = n; self.at = (time * 48 + 5_000) / 10_000; }
@@ -96,22 +132,18 @@ impl Voice {
                 }
                 continue;
             }
-            if self.at > want { // the file's sound begins later
-                let gap = self.at - want;
+            let room = n - done;
+            if self.at > self.pos { // the file's sound begins later
+                let gap = self.at - self.pos;
                 let k = if gap < room as i64 { gap as usize } else { room };
-                quiet(out, done, done + k);
+                quiet(out, at + done, at + done + k);
                 done += k;
                 self.pos += k as i64;
                 continue;
             }
-            let skip = (want - self.at) as usize;
+            let skip = (self.pos - self.at) as usize;
             let k = if self.len - skip < room { self.len - skip } else { room };
-            for i in 0..k {
-                let left = end - self.pos - i as i64;
-                let g = if left < fade { gain * left as f32 / fade as f32 } else { gain };
-                out[(done + i) * 2] = self.chunk[(skip + i) * 2] * g;
-                out[(done + i) * 2 + 1] = self.chunk[(skip + i) * 2 + 1] * g;
-            }
+            out[(at + done) * 2..(at + done + k) * 2].copy_from_slice(&self.chunk[skip * 2..(skip + k) * 2]);
             done += k;
             self.pos += k as i64;
         }

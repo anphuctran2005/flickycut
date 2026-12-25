@@ -75,7 +75,7 @@ fn write(all: Arc<Vec<Segment>>, music: Arc<Vec<Segment>>, captions: &Vec<Captio
     for i in 0..total {
         let t = i * SECOND / fps;
         while let Some(p) = next {
-            if p.at > t { break; }
+            if p.at > t + 1000 { break; } // 0.1 ms, as times are rounded
             if let Some(old) = shown { drop_pic(old); }
             shown = Some(p);
             next = source.next();

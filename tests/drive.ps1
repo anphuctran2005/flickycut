@@ -2,6 +2,7 @@
 #   click X Y | drag X1 Y1 X2 Y2 | down X Y | move X Y | up X Y | key CODE | wait MS | shot NAME | close | kill
 #   answer ID (a message box: 6 yes, 7 no, 2 cancel) | file PATH (a file dialog) | drop PATH X Y
 #   type TEXT (as an input method sends it; \uXXXX, \b and \r are understood)
+#   size W H (of the window)
 #   ctrl CODE: a key with Ctrl, set in the key state of the app's own thread only
 # Shots go to out\shots.
 param([string]$AppArgs = '', [string]$Steps, [string]$Log = 'log')
@@ -82,6 +83,7 @@ foreach ($s in $Steps.Split(';')) {
         'key' { Send 0x100 $a[1] 0 0 }
         'type' { foreach ($c in [regex]::Unescape($s.Trim().Substring(5)).ToCharArray()) { Send 0x102 ([int]$c) 0 0 } }
         'ctrl' { if (-not [W]::Ctrl($h, [int]$a[1])) { "could not send: $s" }; Start-Sleep -Milliseconds 100 }
+        'size' { $null = [W]::SetWindowPos($h, [IntPtr]1, 0, 0, [int]$a[1], [int]$a[2], 0x12); Start-Sleep -Milliseconds 200 }
         'wait' { Start-Sleep -Milliseconds $a[1] }
         'shot' {
             Start-Sleep -Milliseconds 250

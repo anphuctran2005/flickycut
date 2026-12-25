@@ -31,7 +31,7 @@ Một lane nhạc dưới track chính. Đoạn nhạc đặt tự do theo thờ
 
 - 0,25x đến 4x. Tiếng giữ nguyên cao độ.
 
-- [ ] Thời lượng, tách, cắt mép đúng ở mọi tốc độ; hình và tiếng không lệch quá 40 ms.
+- [x] Thời lượng, tách, cắt mép đúng ở mọi tốc độ; hình và tiếng không lệch quá 40 ms.
 
 ## Task 4: Nợ hiệu năng
 

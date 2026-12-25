@@ -2,11 +2,13 @@
 
 Trình sửa video nhẹ cho Windows 11, viết bằng [Rattle](https://github.com/anthropics/rattle). Mục tiêu: ít RAM, nhanh, dễ dùng.
 
-**Trạng thái:** ghép, cắt, tách, sắp xếp video, thêm nhạc nền và chữ, chỉnh âm lượng và xuất MP4 được. Đang làm giai đoạn 3; chưa có đổi tốc độ, hiệu ứng.
+**Trạng thái:** ghép, cắt, tách, sắp xếp video, thêm nhạc nền và chữ, chỉnh âm lượng, đổi tốc độ clip và xuất MP4 được. Đang làm giai đoạn 3; chưa có hiệu ứng, chuyển cảnh.
 
 ## Dùng
 
 Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt. Kéo nhạc (MP3, M4A, WAV...) vào dải bên dưới các clip; thả một video vào đó thì chỉ lấy tiếng. Chọn nhạc rồi bấm **Nhỏ dần** để tiếng tắt dần trong 2 giây cuối.
+
+Chọn một clip rồi kéo thanh **Tốc độ** để chạy chậm hoặc nhanh, từ 0,25x đến 4x. Tiếng giữ nguyên cao độ.
 
 Bấm **+ Chữ** để đặt chữ tại đầu phát, gõ nội dung ở bảng bên trái, kéo chữ trên video để đổi chỗ, kéo mép trên timeline để đổi thời lượng. Nút **16:9 / 9:16** dưới video đổi khung ngang hoặc dọc.
 

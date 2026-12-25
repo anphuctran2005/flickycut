@@ -19,7 +19,8 @@ Invoke-All @(
     "-f lavfi -i testsrc2=s=1280x720:r=30000/1001:d=5 -f lavfi -i sine=440:r=44100:d=5 $fast -c:a aac ntsc.mp4"
     "-f lavfi -i testsrc2=s=1280x720:r=30:d=6 -vf `"select='if(lt(t,3),1,not(mod(n,3)))'`" -fps_mode vfr $fast vfr_silent.mp4"
     "-f lavfi -i testsrc2=s=1280x720:r=30:d=4 $fast r0.mp4"
-    "-f lavfi -i color=black:s=1280x720:r=30:d=3 -f lavfi -i sine=1000:r=48000:d=3 -vf drawbox=c=white:t=fill:enable='gte(t,1)' -af volume=0:enable='lt(t,1)' $fast -c:a aac sync.mp4")
+    "-f lavfi -i color=black:s=1280x720:r=30:d=3 -f lavfi -i sine=1000:r=48000:d=3 -vf drawbox=c=white:t=fill:enable='gte(t,1)' -af volume=0:enable='lt(t,1)' $fast -c:a aac sync.mp4"
+    "-f lavfi -i testsrc2=s=1280x720:r=30:d=3 -f lavfi -i `"aevalsrc='0.1*(sin(2*PI*110*t)+0.8*sin(2*PI*220*t+1)+0.6*sin(2*PI*330*t+2)+0.4*sin(2*PI*880*t))':s=48000:d=3`" $fast -c:a aac voice.mp4")
 Invoke-All @(
     "-f lavfi -i `"aevalsrc='0.125*sin(2*PI*1000*t)*between(t,3,5)':s=44100:d=20`" -ac 2 music.wav"
     '-i hd60.mp4 -t 10 -c copy -movflags +faststart fs.mp4'

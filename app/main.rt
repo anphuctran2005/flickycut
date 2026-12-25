@@ -14,6 +14,7 @@ mod player;
 mod project;
 mod sequence;
 mod source;
+mod stretch;
 mod timeline;
 mod title;
 
