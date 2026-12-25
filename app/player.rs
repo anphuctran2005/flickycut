@@ -321,7 +321,6 @@ fn sound(shared: &Arc<Shared>) {
                 drop(s);
                 platform::audio_reset();
                 mixer.start(&all, music, (target * 48 + 5_000) / 10_000);
-                at = BLOCK;
                 // Have the first sound ready before the clock starts.
                 mixer.fill(&mut buffer, BLOCK);
                 at = 0;

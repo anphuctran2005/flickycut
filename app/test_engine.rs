@@ -1,4 +1,4 @@
-#![dialect(Rust)]
+#![allow(dead_code)] // each test uses a part of the modules
 //! Tests, with real files, that a timeline gives the right pictures and samples, and exports. Run in `out`.
 
 mod cache;

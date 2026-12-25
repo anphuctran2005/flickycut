@@ -1,0 +1,2 @@
+# The code is denser than rustfmt would have it, so editors must not format it on save.
+disable_all_formatting = true

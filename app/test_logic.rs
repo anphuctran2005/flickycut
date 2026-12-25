@@ -1,4 +1,4 @@
-#![dialect(Rust)]
+#![allow(dead_code)] // each test uses a part of the modules
 //! Tests of the parts that need no window: the track, its history, times and project files.
 
 mod json;

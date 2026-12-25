@@ -1,0 +1,32 @@
+[package]
+name = "rattleedit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+autobins = false
+default-run = "rattleedit"
+
+# tools\build.ps1 makes the DLLs that these need, and puts all of it in out\.
+[[bin]]
+name = "rattleedit"
+path = "app/main.rs"
+[[bin]]
+name = "test_logic"
+path = "app/test_logic.rs"
+[[bin]]
+name = "test_engine"
+path = "app/test_engine.rs"
+[[bin]]
+name = "probe"
+path = "tests/ffi/probe.rs"
+
+# A panic on any thread ends the program: one that went on without its player or its loader would only seem to work.
+[profile.dev]
+panic = "abort"
+[profile.release]
+panic = "abort"
+overflow-checks = true
+lto = true
+codegen-units = 1
+strip = true

@@ -2,7 +2,7 @@
 
 [English](README.md) | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | **한국어** | [日本語](README.ja.md)
 
-[Rattle](https://github.com/anthropics/rattle)로 작성한 Windows 11용 경량 동영상 편집기입니다. 메모리를 적게 쓰고, 빠르고, 쓰기 쉬운 편집기를 목표로 합니다.
+[Rust](https://www.rust-lang.org)로 작성한 Windows 11용 경량 동영상 편집기입니다. 메모리를 적게 쓰고, 빠르고, 쓰기 쉬운 편집기를 목표로 합니다.
 
 **상태:** 동영상을 잇고, 자르고, 나누고, 순서를 바꿀 수 있습니다. 속도, 음량, 색상을 조절하고 장면 전환, 배경 음악, 자막을 넣어 MP4로 내보낼 수 있습니다. 지금까지는 NVIDIA GPU가 있는 PC 한 대에서만 테스트했습니다. 앱 화면은 아직 베트남어만 지원하므로, 아래에 각 버튼의 베트남어 이름을 함께 적었습니다.
 
@@ -33,26 +33,26 @@
 
 ## 빌드
 
-Windows 11 x86-64가 필요합니다. 테스트를 실행하려면 `PATH`에 `ffmpeg`가 있어야 하고, `numpy`가 설치된 Python도 필요합니다.
+Windows 11 x86-64와 [Rust](https://rustup.rs), 그리고 Visual Studio의 C++ 빌드 도구가 필요합니다. 테스트를 실행하려면 `PATH`에 `ffmpeg`가 있어야 하고, `numpy`가 설치된 Python도 필요합니다.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 도구 모음 두 개를 내려받고 SHA-256 확인
-powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # out\rattleedit.exe 생성
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # C++ 도구 모음을 내려받고 SHA-256 확인
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # out\rattleedit.exe 생성
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # 테스트용 미디어 생성
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # 테스트 실행
 ```
 
-이 프로젝트는 [rattle-foundation](https://github.com/rattle-foundation/rattle) 커뮤니티가 만든 Windows용 Rattle을 사용합니다. Anthropic이 만든 것이 아니며 감사를 받지 않았습니다. Windows에서는 프로그램에 대해 아무것도 증명하지 않습니다.
+이 프로젝트는 처음에 Anthropic이 만든 언어인 [Rattle](https://github.com/anthropics/rattle)과 [rattle-foundation](https://github.com/rattle-foundation/rattle) 커뮤니티의 Windows용 컴파일러로 작성했습니다. 2026-12-25에 Rust로 옮겼으며, 지금은 둘 다 사용하지 않습니다. 이 프로젝트는 Anthropic과 관련이 없습니다.
 
 ## 구조
 
 | 폴더 | 내용 |
 |---|---|
-| `app/` | Rattle로 작성한 앱 |
+| `app/` | Rust로 작성한 앱 |
 | `platform/` | `re_platform.dll`: 창, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | 테스트, 테스트용 미디어, 빌드 스크립트 |
 | `docs/` | [설계](docs/superpowers/specs/2026-12-24-rattleedit-design.md), 계획, 단계별 측정 결과 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (베트남어) |
 
 ## 라이선스
 
-이 프로젝트의 소스 코드는 [MIT 라이선스](LICENSE)를 따릅니다. Rattle과 llvm-mingw는 따로 내려받으며 각자의 라이선스가 적용됩니다.
+이 프로젝트의 소스 코드는 [MIT 라이선스](LICENSE)를 따릅니다. Rust와 llvm-mingw는 따로 내려받으며 각자의 라이선스가 적용됩니다.

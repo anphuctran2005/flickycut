@@ -2,6 +2,14 @@
 
 Ngày: 2026-12-24. Trạng thái: đã duyệt; giai đoạn 1 xong.
 
+> **Cập nhật 2026-12-25: `app/` chuyển từ Rattle sang Rust.** Tài liệu này giữ nguyên như lúc viết; chỗ nào ghi Rattle thì nay là Rust. Kiến trúc và ranh giới DLL không đổi.
+>
+> **Vì sao lúc đầu dùng Rattle của rattle-foundation:** bản của Anthropic chỉ hỗ trợ Linux, còn bản cộng đồng tạo được file `.exe` cho Windows.
+>
+> **Vì sao chuyển:** trên Windows bản đó không chứng minh được gì, lại là bản preview chưa audit. Mã nguồn biên dịch được bằng Rust mà không phải sửa logic, vẫn đạt 28/28 test. Bộ nhớ riêng đã cấp phát giảm từ khoảng 1.090 MB xuống khoảng 217 MB, RAM thật dùng tương đương.
+>
+> **Giữ như cũ:** panic trên bất kỳ luồng nào cũng kết thúc tiến trình (`panic = "abort"`). Bản release có kiểm tra tràn số.
+
 ## 1. Mục tiêu
 
 Trình sửa video cho Windows 11 x86-64, thao tác quen thuộc như CapCut, viết bằng Rattle, ưu tiên theo thứ tự: ít RAM, phản hồi nhanh, dễ dùng.

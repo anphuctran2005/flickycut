@@ -1,4 +1,4 @@
-#![dialect(Rust)]
+#![windows_subsystem = "windows"] // no console window
 //! RattleEdit. This thread handles events and draws; `player`, `loader` and `export` have threads of their own.
 
 mod cache;

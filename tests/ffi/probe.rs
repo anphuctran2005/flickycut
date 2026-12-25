@@ -1,4 +1,3 @@
-#![dialect(Rust)]
 use std::thread;
 use std::time::Instant;
 
@@ -6,6 +5,7 @@ use std::time::Instant;
 #[derive(Clone, Copy)]
 struct Vtx { x: f32, y: f32, c: u32, t: i64 }
 
+#[link(name = "re_probe")]
 unsafe extern "C" {
     fn re_abi_version() -> u32;
     fn re_add(a: i64, b: i32) -> i64;

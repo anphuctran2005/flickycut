@@ -35,6 +35,7 @@ pub struct Info { pub duration: i64, pub w: u32, pub h: u32, pub fps_num: u32, p
 #[derive(Clone, Copy)]
 pub struct Memory { pub private_ws: u64, pub private_bytes: u64, pub vram: u64 }
 
+#[link(name = "re_platform")]
 unsafe extern "C" {
     fn re_abi_version() -> u32;
     fn re_init(w: u32, h: u32, adapter: u32, visible: u32) -> i32;

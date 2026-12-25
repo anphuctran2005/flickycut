@@ -1,4 +1,4 @@
-// Tests re_platform.dll with no Rattle in the process, so that a fault can be blamed on one side.
+// Tests re_platform.dll with no Rust in the process, so that a fault can be blamed on one side.
 //   test_platform video FILE FRAMES TURNS   FRAMES 0: a damaged file, only must not crash
 //   test_platform audio FILE SECONDS
 //   test_platform core

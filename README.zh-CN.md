@@ -2,7 +2,7 @@
 
 [English](README.md) | [Tiếng Việt](README.vi.md) | **简体中文** | [한국어](README.ko.md) | [日本語](README.ja.md)
 
-一款适用于 Windows 11 的轻量视频编辑器，使用 [Rattle](https://github.com/anthropics/rattle) 编写。目标是占用内存少、速度快、简单易用。
+一款适用于 Windows 11 的轻量视频编辑器，使用 [Rust](https://www.rust-lang.org) 编写。目标是占用内存少、速度快、简单易用。
 
 **状态：** 可以拼接、裁剪、拆分和排列视频，调整速度、音量和颜色，添加转场、背景音乐和文字，并导出 MP4。目前只在一台配备 NVIDIA 显卡的电脑上测试过。应用界面目前只有越南语，因此下文会标出各按钮的越南语名称。
 
@@ -33,26 +33,26 @@
 
 ## 构建
 
-需要 Windows 11 x86-64。运行测试还需要 `PATH` 中有 `ffmpeg`，以及装有 `numpy` 的 Python。
+需要 Windows 11 x86-64，以及 [Rust](https://rustup.rs) 和 Visual Studio 的 C++ 生成工具。运行测试还需要 `PATH` 中有 `ffmpeg`，以及装有 `numpy` 的 Python。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 下载两套工具链并校验 SHA-256
-powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # 生成 out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 下载 C++ 工具链并校验 SHA-256
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # 生成 out\rattleedit.exe
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # 生成测试素材
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # 运行测试
 ```
 
-本项目使用 [rattle-foundation](https://github.com/rattle-foundation/rattle) 社区提供的 Windows 版 Rattle。它并非由 Anthropic 制作，也未经审计。在 Windows 上，它不对程序做任何证明。
+本项目最初使用 Anthropic 创建的语言 [Rattle](https://github.com/anthropics/rattle) 编写，并采用 [rattle-foundation](https://github.com/rattle-foundation/rattle) 社区的 Windows 版编译器。自 2026-12-25 起已改用 Rust，不再使用这两者。本项目与 Anthropic 没有关联。
 
 ## 目录结构
 
 | 目录 | 内容 |
 |---|---|
-| `app/` | 应用本身，使用 Rattle 编写 |
+| `app/` | 应用本身，使用 Rust 编写 |
 | `platform/` | `re_platform.dll`：窗口、Direct3D 11、Media Foundation、WASAPI |
 | `tests/`, `tools/` | 测试、测试素材、构建脚本 |
 | `docs/` | [设计文档](docs/superpowers/specs/2026-12-24-rattleedit-design.md)、计划，以及各阶段的测量结果 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md)（越南语） |
 
 ## 许可证
 
-本项目源代码采用 [MIT 许可证](LICENSE)。Rattle 和 llvm-mingw 需另行下载，各有其许可证。
+本项目源代码采用 [MIT 许可证](LICENSE)。Rust 和 llvm-mingw 需另行下载，各有其许可证。

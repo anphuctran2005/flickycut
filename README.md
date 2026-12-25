@@ -2,7 +2,7 @@
 
 **English** | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
 
-A light video editor for Windows 11, written in [Rattle](https://github.com/anthropics/rattle). It aims to use little memory, be fast, and be easy to use.
+A light video editor for Windows 11, written in [Rust](https://www.rust-lang.org). It aims to use little memory, be fast, and be easy to use.
 
 **Status:** you can join, cut, split and reorder videos, change their speed, volume and colors, add transitions, background music and titles, and export to MP4. It has only been tested on one PC with an NVIDIA GPU so far. The app itself is in Vietnamese only, so this page gives the Vietnamese label of each button.
 
@@ -33,26 +33,26 @@ When a video is slow to seek in, the app makes a light copy of it for the previe
 
 ## Building
 
-You need Windows 11 x86-64. The tests also need `ffmpeg` on the `PATH` and Python with `numpy`.
+You need Windows 11 x86-64 and [Rust](https://rustup.rs) with Visual Studio's C++ build tools. The tests also need `ffmpeg` on the `PATH` and Python with `numpy`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # download the two toolchains and check their SHA-256
-powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # build out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # download the C++ toolchain and check its SHA-256
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # build out\rattleedit.exe
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # make the test media
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # run the tests
 ```
 
-The project uses the Windows build of Rattle by the [rattle-foundation](https://github.com/rattle-foundation/rattle) community. It is not made by Anthropic and has not been audited. On Windows it proves nothing about the program.
+The project began in [Rattle](https://github.com/anthropics/rattle), a language made by Anthropic, using the [rattle-foundation](https://github.com/rattle-foundation/rattle) community's compiler for Windows. It moved to Rust on 2026-12-25 and no longer uses either. It is not affiliated with Anthropic.
 
 ## Layout
 
 | Folder | Contents |
 |---|---|
-| `app/` | The app, written in Rattle |
+| `app/` | The app, written in Rust |
 | `platform/` | `re_platform.dll`: window, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Tests, test media, build scripts |
 | `docs/` | [Design](docs/superpowers/specs/2026-12-24-rattleedit-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (in Vietnamese) |
 
 ## License
 
-The source code is under the [MIT license](LICENSE). Rattle and llvm-mingw are downloaded separately and have their own licenses.
+The source code is under the [MIT license](LICENSE). Rust and llvm-mingw are downloaded separately and have their own licenses.

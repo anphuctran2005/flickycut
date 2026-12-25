@@ -2,7 +2,7 @@
 
 [English](README.md) | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | **日本語**
 
-[Rattle](https://github.com/anthropics/rattle) で書かれた、Windows 11 向けの軽量な動画編集ソフトです。メモリ使用量が少なく、速く、使いやすいことを目指しています。
+[Rust](https://www.rust-lang.org) で書かれた、Windows 11 向けの軽量な動画編集ソフトです。メモリ使用量が少なく、速く、使いやすいことを目指しています。
 
 **現状:** 動画の結合、カット、分割、並べ替え、速度・音量・色の調整、トランジション・BGM・テキストの追加、MP4 への書き出しができます。動作確認は、今のところ NVIDIA GPU を搭載した PC 1 台のみです。アプリの画面はベトナム語のみのため、以下では各ボタンのベトナム語表記を併記しています。
 
@@ -33,26 +33,26 @@
 
 ## ビルド
 
-Windows 11 x86-64 が必要です。テストの実行には、`PATH` の通った `ffmpeg` と、`numpy` を入れた Python も必要です。
+Windows 11 x86-64 と [Rust](https://rustup.rs)、Visual Studio の C++ ビルドツールが必要です。テストの実行には、`PATH` の通った `ffmpeg` と、`numpy` を入れた Python も必要です。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 2 つのツールチェーンを取得し、SHA-256 を確認
-powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # out\rattleedit.exe を作成
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # C++ ツールチェーンを取得し、SHA-256 を確認
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # out\rattleedit.exe を作成
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # テスト用メディアを作成
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # テストを実行
 ```
 
-このプロジェクトは、[rattle-foundation](https://github.com/rattle-foundation/rattle) コミュニティによる Windows 版 Rattle を使っています。Anthropic が作成したものではなく、監査も受けていません。Windows では、プログラムについて何も証明しません。
+このプロジェクトは当初、Anthropic が作成した言語 [Rattle](https://github.com/anthropics/rattle) と、[rattle-foundation](https://github.com/rattle-foundation/rattle) コミュニティによる Windows 版コンパイラーで書かれていました。2026-12-25 に Rust へ移行し、現在はどちらも使っていません。Anthropic とは関係ありません。
 
 ## 構成
 
 | フォルダー | 内容 |
 |---|---|
-| `app/` | アプリ本体（Rattle で記述） |
+| `app/` | アプリ本体（Rust で記述） |
 | `platform/` | `re_platform.dll`: ウィンドウ、Direct3D 11、Media Foundation、WASAPI |
 | `tests/`, `tools/` | テスト、テスト用メディア、ビルドスクリプト |
 | `docs/` | [設計](docs/superpowers/specs/2026-12-24-rattleedit-design.md)、計画、各段階の測定結果 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md)（ベトナム語） |
 
 ## ライセンス
 
-このプロジェクトのソースコードは [MIT ライセンス](LICENSE) です。Rattle と llvm-mingw は別途ダウンロードされ、それぞれのライセンスが適用されます。
+このプロジェクトのソースコードは [MIT ライセンス](LICENSE) です。Rust と llvm-mingw は別途ダウンロードされ、それぞれのライセンスが適用されます。

@@ -2,7 +2,7 @@
 
 [English](README.md) | **Tiếng Việt** | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
 
-Trình sửa video nhẹ cho Windows 11, viết bằng [Rattle](https://github.com/anthropics/rattle). Mục tiêu: ít RAM, nhanh, dễ dùng.
+Trình sửa video nhẹ cho Windows 11, viết bằng [Rust](https://www.rust-lang.org). Mục tiêu: ít RAM, nhanh, dễ dùng.
 
 **Trạng thái:** ghép, cắt, tách, sắp xếp video, đổi tốc độ, âm lượng và màu, thêm chuyển cảnh, nhạc nền và chữ, xuất MP4 được. Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện chỉ có tiếng Việt.
 
@@ -33,26 +33,26 @@ Video nào tua chậm thì app tự tạo một bản nhẹ để xem trước, 
 
 ## Build
 
-Cần Windows 11 x86-64. Để chạy test cần thêm `ffmpeg` trên `PATH` và Python có `numpy`.
+Cần Windows 11 x86-64 và [Rust](https://rustup.rs) kèm bộ công cụ build C++ của Visual Studio. Để chạy test cần thêm `ffmpeg` trên `PATH` và Python có `numpy`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # tải hai bộ công cụ, kiểm tra SHA-256
-powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # tạo out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # tải bộ công cụ C++, kiểm tra SHA-256
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # tạo out\rattleedit.exe
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # tạo file thử
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # chạy test
 ```
 
-Dự án dùng bản Rattle cho Windows của cộng đồng [rattle-foundation](https://github.com/rattle-foundation/rattle), không phải của Anthropic và chưa được audit. Trên Windows bản này không chứng minh gì về chương trình.
+Ban đầu dự án viết bằng [Rattle](https://github.com/anthropics/rattle), ngôn ngữ do Anthropic tạo ra, với trình biên dịch cho Windows của cộng đồng [rattle-foundation](https://github.com/rattle-foundation/rattle). Từ 2026-12-25 dự án chuyển sang Rust và không còn dùng hai thứ đó. Dự án không liên kết với Anthropic.
 
 ## Cấu trúc
 
 | Thư mục | Nội dung |
 |---|---|
-| `app/` | Ứng dụng, viết bằng Rattle |
+| `app/` | Ứng dụng, viết bằng Rust |
 | `platform/` | `re_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Test, file thử, script build |
 | `docs/` | [Thiết kế](docs/superpowers/specs/2026-12-24-rattleedit-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) |
 
 ## Giấy phép
 
-Mã nguồn của dự án theo [giấy phép MIT](LICENSE). Rattle và llvm-mingw được tải riêng và có giấy phép của chúng.
+Mã nguồn của dự án theo [giấy phép MIT](LICENSE). Rust và llvm-mingw được tải riêng và có giấy phép của chúng.

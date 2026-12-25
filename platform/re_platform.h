@@ -1,4 +1,4 @@
-// The whole boundary between Rattle and Windows. Rattle always calls; nothing here calls back.
+// The whole boundary between the app and Windows. The app always calls; nothing here calls back.
 // Functions return 0 or a negative RE_ code. Times are in Media Foundation's 100 ns units.
 #pragma once
 #include <stddef.h>
