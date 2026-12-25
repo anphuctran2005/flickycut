@@ -1,0 +1,57 @@
+# Lộ trình: làm được việc của CapCut PC mà vẫn nhẹ
+
+Mục tiêu (2026-12-25): làm được những việc người ta dùng CapCut PC để làm, tốn ít RAM và dung lượng, chạy được từ máy yếu tới máy mạnh, hợp cả người mới lẫn dân chuyên.
+
+So với CapCut 9.8.0 cài trên máy phát triển. Danh sách tính năng lấy từ chữ trong giao diện của nó, nên có mục có thể cần tài khoản Pro hoặc chưa mở ở mọi vùng.
+
+## Đang ở đâu
+
+| Nhóm | FlickyCut đã có | Còn thiếu so với CapCut |
+|---|---|---|
+| Timeline | Cắt, tách, xếp lại, hít mép, hoàn tác, tự lưu | Chép/dán, chọn nhiều, nhóm, đánh dấu, clip ghép, nhiều máy quay |
+| Hình | Một đường video, 16:9 và 9:16 | **Ảnh, lớp đè, phóng/dời/xoay/cắt khung/lật, độ mờ**, 1:1 và 4:5, trộn lớp, mặt nạ, phông xanh |
+| Chuyển động | Tốc độ 0,25-4x | **Keyframe**, tốc độ theo đường cong, tua ngược, dừng hình, chống rung, bám theo vật |
+| Chuyển cảnh, hiệu ứng | Hòa tan, qua đen | Các kiểu trượt/phóng, hiệu ứng, bộ lọc, clip động |
+| Màu | Sáng, tương phản, đậm, ấm; 4 mẫu | Đường cong, HSL, bánh xe màu, LUT, lớp chỉnh màu |
+| Chữ | 3 đường chữ, cỡ, màu, vị trí | **Phông, viền, bóng, nền**, chữ động, sticker |
+| Phụ đề | Tự động tiếng Việt, không cần mạng | Tiếng khác, nhập/xuất SRT, dịch |
+| Tiếng | Một đường nhạc, âm lượng, nhỏ dần cuối | **Nhiều đường tiếng**, to dần đầu, ghi âm, khử ồn, cân độ to, bắt nhịp, đọc chữ thành tiếng |
+| Xuất | MP4 H.264, 720p/1080p, 30/60 | 4K, HEVC, chọn bitrate, 24/25/50, chỉ xuất tiếng |
+
+## Thứ tự làm
+
+Phần nào nhiều phần khác cần tới thì làm trước. Mỗi giai đoạn là một bản dùng được, có test và số đo riêng.
+
+| Giai đoạn | Làm gì | Vì sao ở đây |
+|---|---|---|
+| 5 | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
+| 6 | Chép/dán, chọn nhiều, nhiều đường tiếng, to dần đầu, ghi âm, dừng hình, tua ngược, 1:1 và 4:5 | Việc hằng ngày của mọi người dùng |
+| 7 | Phông, viền, bóng, nền và chữ động; keyframe; thêm chuyển cảnh; SRT | Video trông "có nghề" |
+| 8 | Tốc độ đường cong, phông xanh, mặt nạ, trộn lớp, đường cong màu, LUT, lớp chỉnh màu, 4K, HEVC, bitrate | Cho dân chuyên |
+| 9 | Khử ồn, bắt nhịp, chống rung, tách nền, clip ghép, nhiều máy quay | Khó và nặng; bộ nào lớn thì tải riêng khi cần, như phụ đề |
+
+## Giữ nhẹ bằng cách nào
+
+Mục tiêu, **chưa đo** cho các giai đoạn sau; giai đoạn nào vượt thì sửa rồi mới làm tiếp.
+
+| | Mức cho phép | CapCut 9.8.0, đo cùng máy |
+|---|---|---|
+| App sau khi giải nén, không tính bộ tải riêng | 20 MB | 1.822 MB |
+| RAM khi mở một video 1080p60 | 150 MB | ~1.940 MB |
+| RAM khi phát ba lớp hình 1080p | 400 MB | chưa đo |
+| Mở app | 1 giây | 4-11 giây |
+
+- Không dùng thì không tốn: tính năng nào không có trong project thì không giữ bộ nhớ và không chạy.
+- Máy yếu: xem trước bằng bản nhẹ, giảm độ phân giải xem trước khi không kịp. File xuất luôn đủ chất lượng.
+- Người mới chỉ thấy các nút cơ bản; công cụ chuyên sâu chỉ hiện khi chọn đúng thứ cần chỉnh.
+
+## Chấm điểm thế nào
+
+Cuối mỗi giai đoạn, làm cùng một video mẫu trong FlickyCut và CapCut trên cùng máy, rồi ghi vào [bảng so sánh](comparison.md): làm được hay không, số bước, RAM, thời gian xuất.
+
+So trên một máy mạnh không cho biết app chạy ra sao trên máy yếu. Phần đó cần một laptop yếu thật (`do-may.cmd` trong file zip).
+
+## Không làm theo
+
+- Logo, icon, hiệu ứng, mẫu, nhạc và sticker của CapCut: có bản quyền. Hiệu ứng thì tự viết; phông và âm thanh chỉ dùng thứ có giấy phép cho phép.
+- Kho mẫu và nhạc trực tuyến, lưu đám mây, AI tạo ảnh/video, người ảo: cần máy chủ và tiền thuê hằng tháng.

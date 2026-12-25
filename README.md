@@ -53,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1           # run the tests
 | `app/` | The app, written in Rust |
 | `platform/` | `fc_platform.dll`: window, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Tests, test media, build scripts |
-| `docs/` | [Design](docs/superpowers/specs/2026-12-24-flickycut-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (in Vietnamese) |
+| `docs/` | [Roadmap](docs/roadmap.md), [design](docs/superpowers/specs/2026-12-24-flickycut-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (in Vietnamese) |
 
 ## License
 

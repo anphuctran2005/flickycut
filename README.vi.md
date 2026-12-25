@@ -53,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1           # chạy test
 | `app/` | Ứng dụng, viết bằng Rust |
 | `platform/` | `fc_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Test, file thử, script build |
-| `docs/` | [Thiết kế](docs/superpowers/specs/2026-12-24-flickycut-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) |
+| `docs/` | [Lộ trình](docs/roadmap.md), [thiết kế](docs/superpowers/specs/2026-12-24-flickycut-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) |
 
 ## Giấy phép
 
