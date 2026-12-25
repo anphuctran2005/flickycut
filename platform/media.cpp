@@ -8,6 +8,13 @@
 
 STDAPI MFCreateMFByteStreamOnStream(IStream*, IMFByteStream**);  // mingw-w64's headers lack it
 
+// Nor these.
+MIDL_INTERFACE("26afea53-d9ed-42b5-ab80-e64f9ee34779") IMFSeekInfo : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetNearestKeyFrames(const GUID* format, const PROPVARIANT* at, PROPVARIANT* before, PROPVARIANT* after) = 0;
+};
+__CRT_UUID_DECL(IMFSeekInfo, 0x26afea53, 0xd9ed, 0x42b5, 0xab, 0x80, 0xe6, 0x4f, 0x9e, 0xe3, 0x47, 0x79)
+static const GUID SCRUBBING = {0xdd0ac3d8, 0x40e3, 0x4128, {0xac, 0x48, 0xc0, 0xad, 0xd0, 0x67, 0xb7, 0x14}};  // MF_SCRUBBING_SERVICE
+
 static const int POOL = 8;  // the hard limit on frames held for one media
 
 struct PoolFrame { Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> y, uv; uint64_t handle = 0; };
@@ -16,6 +23,8 @@ struct Media {
     Com<IMFSourceReader> reader;
     ReMediaInfo info{};
     uint32_t tex_w = 0, tex_h = 0;
+    Com<IMFSeekInfo> keys;
+    int64_t next = -1;  // where the video read last ends, or -1 if reading can't go on from there
     PoolFrame pool[POOL];
     std::vector<float> rest;  // decoded audio that didn't fit in the caller's buffer
     size_t rest_at = 0;
@@ -23,6 +32,7 @@ struct Media {
 };
 struct MediaSlot { uint32_t gen = 1; Media* m = nullptr; };
 static MediaSlot g_media[64];
+static const GUID LOW_LATENCY = {0x9c27891a, 0xed7a, 0x40e1, {0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}};  // MF_LOW_LATENCY
 static SRWLOCK g_lock = SRWLOCK_INIT;  // guards the table and every pool's handles
 static Com<IMFDXGIDeviceManager> g_mgr;
 
@@ -69,6 +79,7 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
     if (want == 1) {
         at->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, g_mgr.p);
         at->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        at->SetUINT32(LOW_LATENCY, TRUE);  // or the decoder takes in many frames more before it gives one out
     }
     Media* m = new Media;
     m->want = want;
@@ -101,7 +112,10 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
     PropVariantInit(&v);
     if (SUCCEEDED(m->reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &v))) m->info.duration = (int64_t)v.uhVal.QuadPart;
     PropVariantClear(&v);
-    if (want == 1) read_format(m);
+    if (want == 1) {
+        read_format(m);
+        m->reader->GetServiceForStream(MF_SOURCE_READER_MEDIASOURCE, SCRUBBING, IID_PPV_ARGS(m->keys.put()));  // not every format has it
+    }
     Lock l(g_lock);
     for (uint32_t i = 0; i < 64; i++) if (!g_media[i].m) {
         g_media[i].m = m;
@@ -146,6 +160,17 @@ RE_API int32_t re_media_seek(uint64_t h, int64_t time) {
     PropVariantInit(&v);
     v.vt = VT_I8;
     v.hVal.QuadPart = time < 0 ? 0 : time;
+    if (m->keys && m->next >= 0 && time >= m->next) {
+        // If the key frame to begin from is behind, reading on gets there sooner.
+        PROPVARIANT before, after;
+        PropVariantInit(&before);
+        PropVariantInit(&after);
+        bool on = SUCCEEDED(m->keys->GetNearestKeyFrames(&GUID_NULL, &v, &before, &after)) && before.vt == VT_I8 && before.hVal.QuadPart <= m->next;
+        PropVariantClear(&before);
+        PropVariantClear(&after);
+        if (on) return RE_OK;
+    }
+    m->next = -1;
     HRESULT hr = m->reader->SetCurrentPosition(GUID_NULL, v);
     return FAILED(hr) ? fail("seek", hr) : RE_OK;
 }
@@ -220,6 +245,7 @@ RE_API int32_t re_media_read_video(uint64_t h, int64_t min_time, ReFrame* out) {
         if (s) {
             if (FAILED(s->GetSampleDuration(&dur)) || dur <= 0)
                 dur = m->info.fps_num ? 10000000LL * m->info.fps_den / m->info.fps_num : 333333;
+            m->next = pts + dur;
             if (pts + dur > min_time) {
                 if (!f->t && FAILED(hr = make_frame(m, *f))) return fail("frame texture", hr);
                 if (FAILED(hr = copy_frame(m, s.p, *f))) return fail("frame copy", hr);
@@ -231,7 +257,7 @@ RE_API int32_t re_media_read_video(uint64_t h, int64_t min_time, ReFrame* out) {
                 return RE_OK;
             }
         }
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return RE_EOS;
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { m->next = -1; return RE_EOS; }
     }
 }
 

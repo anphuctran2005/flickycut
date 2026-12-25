@@ -60,3 +60,22 @@ Thời lượng, tách và cắt mép được thử ở mọi tốc độ từ 
 **Hạn chế:** mới thử bằng tiếng tổng hợp, chưa nghe thử với giọng nói hay nhạc thật. Nhạc nền không đổi tốc độ được và không dời theo khi clip dài ra hay ngắn lại.
 
 `tests/run.ps1` giờ chạy song song mọi phần trừ phần đo phát video, mất khoảng 30 giây.
+
+## Task 4: tua video có keyframe thưa, NVIDIA (2026-12-25)
+
+RTX 3050. File thử tạo bằng FFmpeg (`sparse.mp4`: 1280x720 60 khung/giây, xoay 90°, keyframe cách nhau 5 giây), không phải video điện thoại ở giai đoạn 2. Tua ngẫu nhiên 60 lần, chạy hai lượt, không lần nào sai khung.
+
+| Trung vị (p95) | Trước | Sau |
+|---|---|---|
+| `sparse.mp4` | 122-123 ms (217-231) | **80-81 ms** (187-189) |
+| Như trên nhưng 1920x1080, có B-frame | 321-322 ms (539-570) | **201-208 ms** (433-450) |
+| `bench60.mp4`, keyframe mỗi giây | 60-62 ms (95-109) | 46-47 ms (84-85) |
+
+Kéo đầu phát liên tục 1 giây trên `sparse.mp4` giờ hiện 13-90 hình; phát 1080p60 ở 1x và 4x vẫn bỏ 0/475 khung.
+
+- **Giới hạn là phần cứng:** GPU cần khoảng 0,7 ms cho mỗi khung 720p và 1,7 ms cho mỗi khung 1080p, nên 1080p với keyframe thưa không xuống dưới 100 ms được nếu chỉ giải mã.
+- Bộ giải mã chạy ở chế độ độ trễ thấp, không giữ lại nhiều khung trước khi trả khung đầu.
+- Nếu keyframe của đích nằm sau chỗ đang đọc thì đọc tiếp, không quay lại (`re_media_seek`).
+- Tua tới một chút thì dùng ngay các khung đã giải mã sẵn. Lần tua bị lần sau vượt qua vẫn hiện hình của nó, nên hình không đứng yên khi kéo.
+
+**Còn lại của Task 4:** bỏ khung và RAM trên Intel, cần máy có Intel UHD.

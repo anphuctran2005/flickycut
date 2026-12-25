@@ -24,6 +24,8 @@ struct State {
     playing: bool,
     quit: bool,
     pics: VecDeque<Pic>,
+    /// The picture of a seek that another one has overtaken. It is shown until that one is there.
+    passing: Option<Pic>,
     video_serial: u64,
     video_end: bool,
     audio_serial: u64,
@@ -51,7 +53,7 @@ impl Player {
     pub fn new() -> Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                all: Arc::new(Vec::new()), music: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false, pics: VecDeque::new(),
+                all: Arc::new(Vec::new()), music: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false, pics: VecDeque::new(), passing: None,
                 video_serial: 0, video_end: false, audio_serial: 0, audio_base: 0,
             }),
             changed: Condvar::new(),
@@ -112,6 +114,10 @@ impl Player {
     pub fn advance(&mut self, hidden: bool) -> bool {
         let mut changed = false;
         let mut s = self.shared.state.lock().unwrap();
+        if let Some(p) = s.passing.take() {
+            if self.shown_serial == s.serial || s.video_serial == s.serial { drop_pic(p); }
+            else { if let Some(old) = self.shown { drop_pic(old); } self.shown = Some(p); return true; }
+        }
         if s.video_serial != s.serial { return false; } // keep the old picture until the new one is there
         let fresh = self.shown_serial != s.serial;
         let now = clock(&s);
@@ -163,6 +169,7 @@ impl Drop for Player {
         while let Some(t) = self.threads.pop() { let _ = t.join(); }
         let mut s = self.shared.state.lock().unwrap();
         while let Some(p) = s.pics.pop_front() { drop_pic(p); }
+        if let Some(p) = s.passing.take() { drop_pic(p); }
         if let Some(p) = self.shown.take() { drop_pic(p); }
     }
 }
@@ -176,6 +183,7 @@ fn decode(shared: &Arc<Shared>) {
     let mut source = Source::new();
     let mut serial = 0u64;
     let mut end = false;
+    let mut all: Arc<Vec<Segment>> = Arc::new(Vec::new());
     loop {
         let mut prepare = false;
         {
@@ -187,8 +195,19 @@ fn decode(shared: &Arc<Shared>) {
             if s.quit { return; }
             if s.serial != serial {
                 serial = s.serial;
-                end = false;
                 prepare = false;
+                let same = Arc::ptr_eq(&all, &s.all);
+                // A little further on: the pictures are here already.
+                let target = s.target;
+                if same && s.pics.iter().any(|p| p.at <= target && target < p.until) {
+                    while let Some(p) = s.pics.front() { if target < p.until { break; } if let Some(p) = s.pics.pop_front() { drop_pic(p); } }
+                    s.video_serial = serial;
+                    drop(s);
+                    platform::wake();
+                    continue;
+                }
+                if !same { all = s.all.clone(); if let Some(p) = s.passing.take() { drop_pic(p); } }
+                end = false;
                 s.video_end = false;
                 while let Some(p) = s.pics.pop_front() { drop_pic(p); }
                 source.start(s.all.clone(), s.target);
@@ -198,7 +217,14 @@ fn decode(shared: &Arc<Shared>) {
         let got = source.next();
         let mut s = shared.state.lock().unwrap();
         if s.serial != serial {
-            if let Some(p) = got { drop_pic(p); }
+            if let Some(p) = got {
+                if s.video_serial != serial && Arc::ptr_eq(&all, &s.all) {
+                    if let Some(old) = s.passing.take() { drop_pic(old); }
+                    s.passing = Some(p);
+                    drop(s);
+                    platform::wake();
+                } else { drop_pic(p); }
+            }
             continue;
         }
         match got { Some(p) => s.pics.push_back(p), None => { end = true; s.video_end = true; } }

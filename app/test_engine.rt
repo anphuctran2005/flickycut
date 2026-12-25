@@ -383,7 +383,48 @@ fn playing(p: &mut Project) {
     p.undo();
 }
 
-/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing`, which measures.
+/// Drags the playhead over a file with a key frame every 5 s, which takes longer to seek in than the mouse to move: there
+/// is something new to see all along, and the right picture at the end. A small step forward finds its picture waiting.
+fn scrubbing() {
+    for speed in [100, 400] {
+        let mut p = Project::new();
+        let a = add(&mut p, "media/sparse.mp4");
+        assert!(p.insert_media(a, 0) && (speed == 100 || p.set_speed(0, speed)));
+        let mut v = Player::new();
+        v.load(segments(&p), music(&p), 0);
+        let settle = |v: &mut Player| {
+            let start = Instant::now();
+            while !v.settled() { std::thread::sleep(std::time::Duration::from_millis(1)); v.advance(false); assert!(start.elapsed().as_secs() < 5); }
+            start.elapsed().as_millis()
+        };
+        settle(&mut v);
+        let end = v.duration();
+        for back in [false, true] {
+            let mut seen = 0;
+            let mut t = 0;
+            for i in 0..100i64 {
+                t = end / 110 * if back { 100 - i } else { i + 1 };
+                v.seek(t);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                if v.advance(false) { seen += 1; }
+            }
+            let last = settle(&mut v);
+            let x = v.pic().unwrap();
+            println!("{}%, dragged {}: {} pictures in 1 s, the last one {} ms after", speed, if back { "back" } else { "on" }, seen, last);
+            assert!(seen >= 4 && x.at <= t + 1000 && t < x.until);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100)); // the next ones are decoded meanwhile
+        for _ in 0..3 {
+            let was = v.pic().unwrap();
+            v.step(true);
+            let took = settle(&mut v);
+            let now = v.pic().unwrap();
+            assert!(now.at >= was.until - 1000 && now.at <= was.until + 1000 && took < 40);
+        }
+    }
+}
+
+/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing` and `scrubbing`, which measure.
 fn main() {
     let part = std::env::args().nth(1);
     let on = |name: &str| match &part { Some(p) => p.as_str() == name, None => true };
@@ -394,6 +435,7 @@ fn main() {
     if on("titles") { with_titles(); }
     if on("sync") { with_speeds("sync"); }
     if on("voice") { with_speeds("voice"); }
+    if on("scrubbing") { scrubbing(); }
     if on("exporting") { exporting(&p); }
     if on("playing") { playing(&mut p); }
     platform::shutdown();

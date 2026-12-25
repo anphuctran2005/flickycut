@@ -22,9 +22,11 @@ foreach ($r in $running) {
     "== $($r.Name): $(if ($code -eq 0) { 'ok' } else { "FAILED ($code)" })"
     Get-Content "obj\t_$($r.Name).txt"
 }
-# It measures playback, so it runs alone.
-& .\test_engine.exe playing
-if ($LASTEXITCODE) { $failed++; "== playing: FAILED ($LASTEXITCODE)" } else { '== playing: ok' }
+# These measure, so each runs alone.
+foreach ($name in 'playing', 'scrubbing') {
+    & .\test_engine.exe $name
+    if ($LASTEXITCODE) { $failed++; "== ${name}: FAILED ($LASTEXITCODE)" } else { "== ${name}: ok" }
+}
 # What is seen and heard in the videos that it exported.
 $looks = foreach ($name in 'titles', 'speeds') {
     $p = Start-Process python "..\tests\$name.py" -NoNewWindow -PassThru -RedirectStandardOutput "obj\t_$name.py.txt"

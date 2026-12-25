@@ -36,5 +36,5 @@ Một lane nhạc dưới track chính. Đoạn nhạc đặt tự do theo thờ
 ## Task 4: Nợ hiệu năng
 
 - [ ] Tìm nguyên nhân bỏ khung trên Intel (1,9% với video điện thoại).
-- [ ] Tua video có keyframe thưa: trung vị dưới 100 ms trên NVIDIA.
+- [x] Tua video có keyframe thưa: trung vị dưới 100 ms trên NVIDIA.
 - [ ] RAM khi vừa mở project và khi xuất trên Intel.

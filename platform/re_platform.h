@@ -65,6 +65,7 @@ RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64
 // Opens the sound of an MP3 given as whole frames, which are copied. Its times begin at 0 with the first of them.
 RE_API int32_t re_media_open_mp3(const uint8_t* data, size_t len, uint64_t* out);
 RE_API int32_t re_media_info(uint64_t media, ReMediaInfo* out);
+// The frames read next may begin anywhere before `time`: give re_media_read_video the time too.
 RE_API int32_t re_media_seek(uint64_t media, int64_t time);
 // Skips, without copying, the frames that end at or before min_time.
 RE_API int32_t re_media_read_video(uint64_t media, int64_t min_time, ReFrame* out);
