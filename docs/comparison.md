@@ -19,6 +19,7 @@ Cùng một video H.264 1080p60 dài 60 giây (tạo bằng FFmpeg, 12 Mbps), ti
 ## Cách đo
 
 - RAM là phần bộ nhớ riêng đang nằm trong RAM (private working set), cộng mọi tiến trình của app. Mỗi app đo hai lượt, sau khi CPU đã lắng.
+- "Hiện cửa sổ" là lúc cửa sổ xuất hiện, chưa chắc đã vẽ xong nội dung. RattleEdit tự ghi khung hình đầu tiên vẽ xong sau khoảng 0,3 giây; ba app kia chưa đo được mốc này.
 - Proxy (bản xem trước nhẹ) để theo mặc định: Concat và Cutlass tự tạo khi mở video lần đầu, mất khoảng 9 giây và gần 3 phút, và bảng đo sau khi tạo xong. CapCut mặc định tắt; RattleEdit không dùng.
 - Mỗi app xuất H.264 theo thiết lập mặc định, chỉ đặt 60 hình/giây. Cả bốn file đều đủ 3.600 khung. Bitrate khác nhau nên thời gian xuất không phải so ở cùng chất lượng.
 - RattleEdit xuất bằng một bản build đổi mặc định từ 30 sang 60 hình/giây, vì `--export` cố định ở 30; trong cửa sổ thì chọn được 60. Concat và Cutlass xuất qua chế độ không cửa sổ (MCP) của chính chúng.

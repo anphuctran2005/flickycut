@@ -1,0 +1,21 @@
+﻿RATTLEEDIT - trình sửa video nhẹ cho Windows 11 (64-bit)
+
+CHẠY
+1. Giải nén cả thư mục ra một chỗ, ví dụ Desktop. Đừng chạy thẳng trong file zip.
+2. Mở rattleedit.exe. Không cần cài đặt, không cần mạng.
+3. Kéo video vào cửa sổ để bắt đầu.
+
+App chưa có chữ ký số nên lần đầu Windows có thể hiện "Windows protected your PC". Nếu bạn nhận file này từ người bạn tin, bấm "More info" rồi "Run anyway".
+
+ĐO TỐC ĐỘ TRÊN MÁY BẠN
+1. Đóng bớt chương trình khác. Laptop thì cắm sạc.
+2. Kéo một video dài khoảng 1 phút, thả lên file do-may.cmd.
+3. Chờ vài phút, đừng thu nhỏ cửa sổ RattleEdit. App tự mở và tự đóng bốn lần.
+4. Gửi lại file ket-qua.txt.
+
+File ket-qua.txt chỉ ghi loại CPU, card đồ họa, dung lượng RAM, bản Windows, dung lượng video và số đo. Không có tên bạn, không có tên video, và không tự gửi đi đâu.
+
+GỠ BỎ
+Xóa thư mục này. Bản nhẹ của video và ảnh thu nhỏ nằm trong %LOCALAPPDATA%\RattleEdit, xóa được.
+
+Mã nguồn: https://github.com/anphuctran2005/rattle-edit (giấy phép MIT, xem thư mục giay-phep)

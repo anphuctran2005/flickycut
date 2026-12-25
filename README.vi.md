@@ -6,6 +6,8 @@ Trình sửa video nhẹ cho Windows 11, viết bằng [Rust](https://www.rust-l
 
 **Trạng thái:** ghép, cắt, tách, sắp xếp video, đổi tốc độ, âm lượng và màu, thêm chuyển cảnh, nhạc nền và chữ, xuất MP4 được. Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện chỉ có tiếng Việt.
 
+**Nhẹ tới đâu:** mở cùng một video 1080p60 dài một phút trên máy đó, app dùng khoảng 80 MB RAM; CapCut khoảng 1.940 MB, Concat 372 MB, Cutlass 321 MB. Ba app kia có nhiều tính năng hơn hẳn, và chưa đo trên máy yếu. Xem [bảng so sánh](docs/comparison.md).
+
 ## Dùng
 
 Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt.
@@ -38,6 +40,7 @@ Cần Windows 11 x86-64 và [Rust](https://rustup.rs) kèm bộ công cụ build
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # tải bộ công cụ C++, kiểm tra SHA-256
 powershell -ExecutionPolicy Bypass -File tools\build.ps1         # tạo out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\package.ps1       # đóng gói thành file zip, giải nén là chạy
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # tạo file thử
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # chạy test
 ```

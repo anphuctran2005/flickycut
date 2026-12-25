@@ -6,6 +6,8 @@
 
 **상태:** 동영상을 잇고, 자르고, 나누고, 순서를 바꿀 수 있습니다. 속도, 음량, 색상을 조절하고 장면 전환, 배경 음악, 자막을 넣어 MP4로 내보낼 수 있습니다. 지금까지는 NVIDIA GPU가 있는 PC 한 대에서만 테스트했습니다. 앱 화면은 아직 베트남어만 지원하므로, 아래에 각 버튼의 베트남어 이름을 함께 적었습니다.
 
+**얼마나 가벼운가:** 같은 PC에서 같은 1분짜리 1080p60 동영상을 열었을 때 이 앱은 메모리를 약 80 MB 사용했고, CapCut은 약 1,940 MB, Concat은 372 MB, Cutlass는 321 MB를 사용했습니다. 세 앱은 기능이 훨씬 많으며, 저사양 PC에서는 아직 측정하지 않았습니다. [비교](docs/comparison.md)(베트남어)를 참고하세요.
+
 ## 사용법
 
 동영상을 창으로 끌어다 놓으세요. 타임라인에서 클립을 끌면 위치가 바뀌고, 가장자리를 끌면 길이가 잘립니다.
@@ -38,6 +40,7 @@ Windows 11 x86-64와 [Rust](https://rustup.rs), 그리고 Visual Studio의 C++ �
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # C++ 도구 모음을 내려받고 SHA-256 확인
 powershell -ExecutionPolicy Bypass -File tools\build.ps1         # out\rattleedit.exe 생성
+powershell -ExecutionPolicy Bypass -File tools\package.ps1       # 설치 없이 실행되는 zip으로 묶기
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # 테스트용 미디어 생성
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # 테스트 실행
 ```

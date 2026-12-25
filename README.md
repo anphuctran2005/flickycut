@@ -6,6 +6,8 @@ A light video editor for Windows 11, written in [Rust](https://www.rust-lang.org
 
 **Status:** you can join, cut, split and reorder videos, change their speed, volume and colors, add transitions, background music and titles, and export to MP4. It has only been tested on one PC with an NVIDIA GPU so far. The app itself is in Vietnamese only, so this page gives the Vietnamese label of each button.
 
+**How light:** with the same one-minute 1080p60 video open on that PC, it used about 80 MB of memory; CapCut used about 1,940 MB, Concat 372 MB and Cutlass 321 MB. They have many more features, and nothing has been measured on a slow PC yet. See [the comparison](docs/comparison.md) (in Vietnamese).
+
 ## Using it
 
 Drag videos into the window. On the timeline, drag a clip to move it and drag its edges to trim it.
@@ -38,6 +40,7 @@ You need Windows 11 x86-64 and [Rust](https://rustup.rs) with Visual Studio's C+
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # download the C++ toolchain and check its SHA-256
 powershell -ExecutionPolicy Bypass -File tools\build.ps1         # build out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\package.ps1       # pack it into a zip that runs without installing
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # make the test media
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # run the tests
 ```

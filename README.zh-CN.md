@@ -6,6 +6,8 @@
 
 **状态：** 可以拼接、裁剪、拆分和排列视频，调整速度、音量和颜色，添加转场、背景音乐和文字，并导出 MP4。目前只在一台配备 NVIDIA 显卡的电脑上测试过。应用界面目前只有越南语，因此下文会标出各按钮的越南语名称。
 
+**有多轻量：** 在同一台电脑上打开同一段一分钟的 1080p60 视频，本应用约占用 80 MB 内存，CapCut 约 1,940 MB，Concat 372 MB，Cutlass 321 MB。这三款软件的功能要多得多，而且目前还没有在低配电脑上测量过。详见[对比](docs/comparison.md)（越南语）。
+
 ## 使用方法
 
 把视频拖入窗口。在时间线上，拖动片段可移动位置，拖动边缘可裁剪。
@@ -38,6 +40,7 @@
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 下载 C++ 工具链并校验 SHA-256
 powershell -ExecutionPolicy Bypass -File tools\build.ps1         # 生成 out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\package.ps1       # 打包成免安装的 zip
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # 生成测试素材
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # 运行测试
 ```

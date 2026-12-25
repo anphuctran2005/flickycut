@@ -6,6 +6,8 @@
 
 **現状:** 動画の結合、カット、分割、並べ替え、速度・音量・色の調整、トランジション・BGM・テキストの追加、MP4 への書き出しができます。動作確認は、今のところ NVIDIA GPU を搭載した PC 1 台のみです。アプリの画面はベトナム語のみのため、以下では各ボタンのベトナム語表記を併記しています。
 
+**軽さ:** 同じ PC で同じ 1 分間の 1080p60 動画を開いたとき、メモリ使用量は本アプリが約 80 MB、CapCut が約 1,940 MB、Concat が 372 MB、Cutlass が 321 MB でした。3 つのアプリのほうが機能ははるかに多く、低スペックの PC ではまだ測定していません。詳しくは[比較](docs/comparison.md)（ベトナム語）をご覧ください。
+
 ## 使い方
 
 動画をウィンドウにドラッグします。タイムラインでは、クリップをドラッグすると移動、端をドラッグするとトリミングできます。
@@ -38,6 +40,7 @@ Windows 11 x86-64 と [Rust](https://rustup.rs)、Visual Studio の C++ ビル�
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # C++ ツールチェーンを取得し、SHA-256 を確認
 powershell -ExecutionPolicy Bypass -File tools\build.ps1         # out\rattleedit.exe を作成
+powershell -ExecutionPolicy Bypass -File tools\package.ps1       # インストール不要の zip にまとめる
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # テスト用メディアを作成
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # テストを実行
 ```
