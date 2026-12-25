@@ -1,8 +1,8 @@
 //! The track as the decoder and the mixer need it: files, and times in the platform's units.
 
 use crate::platform::{Frame, Quad};
-use crate::project::Project;
-use crate::timeline::{to_100ns, to_samples, Kind, Look, Pose, Title, WHOLE};
+use crate::project::{Media, Project};
+use crate::timeline::{to_100ns, to_samples, Clip, Kind, Look, Pose, Title, LAYERS, WHOLE};
 use std::sync::Arc;
 
 /// `start..end` on the timeline shows the file from `from` on, in 100 ns. The `s_` ones are the same in samples.
@@ -47,15 +47,18 @@ impl Segment {
 
 /// Two clips that dissolve into each other are on at the same time, so there are two runs of clips. The next clip is in
 /// the other run after a dissolve, and else in the same one. Without any the second is empty. A segment with no path is
-/// a gap, while the other run has the picture.
+/// a gap, while the other run has the picture. Each lane of layers has a run of its own after those two, with gaps too, or
+/// an empty one.
 #[derive(Clone)]
-pub struct Plan { pub runs: [Arc<Vec<Segment>>; 2], pub crosses: Arc<Vec<Cross>> }
+pub struct Plan { pub runs: [Arc<Vec<Segment>>; RUNS], pub crosses: Arc<Vec<Cross>> }
+/// The clips' two, and the layers'.
+pub const RUNS: usize = 2 + LAYERS as usize;
 #[derive(Clone, Copy)]
 pub struct Cross { pub start: i64, pub end: i64, pub kind: Kind }
 impl Plan {
-    pub fn new() -> Plan { Plan { runs: [Arc::new(Vec::new()), Arc::new(Vec::new())], crosses: Arc::new(Vec::new()) } }
+    pub fn new() -> Plan { Plan { runs: std::array::from_fn(|_| Arc::new(Vec::new())), crosses: Arc::new(Vec::new()) } }
     /// The segment that a run shows at a time.
-    fn on(&self, run: usize, t: i64) -> Option<&Segment> {
+    pub fn on(&self, run: usize, t: i64) -> Option<&Segment> {
         let all = &self.runs[run];
         let s = all.get(all.partition_point(|s| s.end <= t))?;
         if s.start <= t && !s.path.is_empty() { Some(s) } else { None }
@@ -64,7 +67,7 @@ impl Plan {
     pub fn place(&self, run: usize, t: i64, pic: &Pic, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
         match self.on(run, t) { Some(s) => Some(Quad { look: s.look, ..pic.put(&s.pose, x, y, w, h)? }), None => pic.fit(x, y, w, h) }
     }
-    /// The runs with a picture at a time, the one that goes under the other first.
+    /// The clips' runs with a picture at a time, the one that goes under the other first.
     pub fn order(&self, t: i64) -> (Option<usize>, Option<usize>) {
         match (self.on(0, t), self.on(1, t)) {
             (Some(a), Some(b)) => if a.start <= b.start { (Some(0), Some(1)) } else { (Some(1), Some(0)) },
@@ -73,8 +76,9 @@ impl Plan {
             _ => (None, None),
         }
     }
-    /// Adds what is seen at a time in a frame, from the picture that each run has then. Returns false if a file is missing.
-    pub fn draw(&self, out: &mut Vec<Quad>, t: i64, pics: &[Option<Pic>; 2], x: f32, y: f32, w: f32, h: f32) -> bool {
+    /// Adds what is seen at a time in a frame, from the picture that each run has then. Returns false if the file of a clip is missing; a layer
+    /// without one isn't seen.
+    pub fn draw(&self, out: &mut Vec<Quad>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32) -> bool {
         let (under, over) = self.order(t);
         let mut whole = true;
         let cross = self.crosses.iter().find(|c| c.start <= t && t < c.end);
@@ -92,7 +96,15 @@ impl Plan {
             let dark = 1.0 - (part * 2.0 - 1.0).abs();
             out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(dark), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0 });
         } }
+        self.over(out, t, pics, x, y, w, h);
         whole
+    }
+    /// The layers alone.
+    pub fn over(&self, out: &mut Vec<Quad>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32) {
+        for r in 2..RUNS {
+            // While one drags the playhead, the picture may still be that of another layer, for which this place isn't meant.
+            if let (Some(s), Some(p)) = (self.on(r, t), pics[r]) { if p.at + 1000 >= s.start && p.at < s.end { if let Some(q) = self.place(r, t, &p, x, y, w, h) { out.push(q); } } }
+        }
     }
 }
 pub fn look(l: &Look) -> [i8; 4] { let mut q = [0i8; 4]; for i in 0..4 { q[i] = (l[i] * 127 / 100) as i8; } q }
@@ -119,13 +131,7 @@ pub fn plan(p: &Project) -> Plan {
             let was = match runs[run].last() { Some(s) => s.end, None => 0 };
             if to_100ns(from) > was { let s = match runs[run].last() { Some(s) => s.s_end, None => 0 }; runs[run].push(gap(was, to_100ns(from), s, to_samples(from))); }
             // Before the file's beginning, and after its end, a picture stands still.
-            let speed = c.speed as i64;
-            runs[run].push(Segment {
-                clip: c.id, path: m.path.clone(), light: None, missing: m.missing, sound: m.audio && !c.muted && !m.missing,
-                start: to_100ns(from), end: to_100ns(to), from: to_100ns(c.from) - (to_100ns(t) - to_100ns(from)) * speed / 100,
-                s_start: to_samples(from), s_end: to_samples(to), s_from: to_samples(c.from) - (to_samples(t) - to_samples(from)) * speed / 100,
-                gain: c.volume as f32 / 100.0, speed, rise: to_samples(rise), fade: to_samples(fade), round: early > 0, round_end: late > 0, look: look(&c.look), pose: c.pose, still: if m.still { FULL } else { 0 },
-            });
+            runs[run].push(Segment { rise: to_samples(rise), fade: to_samples(fade), round: early > 0, round_end: late > 0, ..segment(&c, m, t, from, to) });
         }
         t = end;
     }
@@ -136,7 +142,33 @@ pub fn plan(p: &Project) -> Plan {
             if was < to_100ns(t) { r.push(gap(was, to_100ns(t), s, to_samples(t))); }
         }
     }
-    Plan { runs: [Arc::new(a), Arc::new(b)], crosses: Arc::new(crosses) }
+    let mut all = Plan { crosses: Arc::new(crosses), ..Plan::new() };
+    all.runs[0] = Arc::new(a);
+    all.runs[1] = Arc::new(b);
+    for lane in 0..LAYERS {
+        let mut run: Vec<Segment> = Vec::new();
+        let mut was = 0;
+        for l in p.track.layers.iter() {
+            if l.lane != lane || l.start >= t { continue; } // after the last clip nothing is seen
+            let m = match p.find(l.clip.media) { Some(m) => m, None => continue };
+            if l.start > was { run.push(gap(to_100ns(was), to_100ns(l.start), to_samples(was), to_samples(l.start))); }
+            was = l.end().min(t);
+            run.push(segment(&l.clip, m, l.start, l.start, was));
+        }
+        if was > 0 && was < t { run.push(gap(to_100ns(was), to_100ns(t), to_samples(was), to_samples(t))); }
+        all.runs[2 + lane as usize] = Arc::new(run);
+    }
+    all
+}
+/// A clip that begins at `t` and is on from `from`, which may be earlier, to `to`.
+fn segment(c: &Clip, m: &Media, t: i64, from: i64, to: i64) -> Segment {
+    let speed = c.speed as i64;
+    Segment {
+        clip: c.id, path: m.path.clone(), missing: m.missing, sound: m.audio && !c.muted && !m.missing,
+        from: to_100ns(c.from) - (to_100ns(t) - to_100ns(from)) * speed / 100, s_from: to_samples(c.from) - (to_samples(t) - to_samples(from)) * speed / 100,
+        gain: c.volume as f32 / 100.0, speed, look: look(&c.look), pose: c.pose, still: if m.still { FULL } else { 0 },
+        ..gap(to_100ns(from), to_100ns(to), to_samples(from), to_samples(to))
+    }
 }
 fn gap(start: i64, end: i64, s_start: i64, s_end: i64) -> Segment {
     Segment { clip: 0, path: String::new(), light: None, missing: true, sound: false, start, end, from: 0, s_start, s_end, s_from: 0, gain: 0.0, speed: 100,

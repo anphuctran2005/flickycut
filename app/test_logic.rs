@@ -21,8 +21,9 @@ fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: 
 fn title(id: u32, start: i64, len: i64) -> Title {
     Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000, lane: 0, caption: false }
 }
-/// Sounds and titles at 1..3 and 5..6 s.
-fn three() -> Track { Track { clips: vec![clip(1, 2), clip(2, 3), clip(3, 4)], music: vec![sound(11, 1, 2), sound(12, 5, 1)], titles: vec![title(21, 1, 2), title(22, 5, 1)] } }
+fn layer(id: u32, start: i64, len: i64, lane: u32) -> Layer { Layer { start: start * TICKS, lane, clip: clip(id, len) } }
+/// Sounds, titles and layers at 1..3 and 5..6 s, and one more layer above.
+fn three() -> Track { Track { clips: vec![clip(1, 2), clip(2, 3), clip(3, 4)], music: vec![sound(11, 1, 2), sound(12, 5, 1)], titles: vec![title(21, 1, 2), title(22, 5, 1)], layers: vec![layer(31, 1, 2, 0), layer(32, 5, 1, 0), layer(33, 0, 9, 1)] } }
 fn sounds(t: &Track) -> Vec<u32> { t.music.iter().map(|c| c.id).collect() }
 fn ids(t: &Track) -> Vec<u32> { t.clips.iter().map(|c| c.id).collect() }
 
@@ -141,6 +142,76 @@ fn each_title_edit() {
     assert!(!p.tall() && !Project::read(&p.write("")).unwrap().tall());
 }
 
+fn each_layer_edit() {
+    let edits = [
+        (Edit::AddLayer { layer: layer(9, 3, 2, 0) }, vec![31, 9, 32, 33]),
+        (Edit::AddLayer { layer: layer(9, 9, 2, 1) }, vec![31, 32, 33, 9]),
+        (Edit::DeleteLayer { id: 31 }, vec![32, 33]),
+        (Edit::SetLayer { layer: layer(31, 7, 2, 0) }, vec![32, 31, 33]),
+        (Edit::SetLayer { layer: layer(32, 9, 1, 1) }, vec![31, 33, 32]),
+        (Edit::SetView { id: 32, look: [1, 2, 3, 4], pose: Pose { scale: 50, ..Pose::PLAIN } }, vec![31, 32, 33]),
+        (Edit::SplitLayer { id: 31, offset: TICKS, new: 9 }, vec![31, 9, 32, 33]),
+    ];
+    for (e, want) in edits.iter() {
+        let mut t = three();
+        let back = t.apply(e.clone()).unwrap();
+        assert_eq!(t.layers.iter().map(|l| l.clip.id).collect::<Vec<u32>>(), *want);
+        assert!(t.clips == three().clips && t.music == three().music && t.titles == three().titles && t != three());
+        assert!(e.light() == back.light() && e.light() == matches!(e, Edit::SetView { .. }));
+        assert_eq!(t.apply(back), Some(e.clone()));
+        assert_eq!(t, three());
+    }
+}
+
+/// Where a file goes when it is dropped, and what the player is given.
+fn layers() {
+    let s = 10_000_000i64;
+    let mut p = Project::new();
+    let a = p.add_media("a", 10 * TICKS, 640, 360, true);
+    let b = p.add_media("b", 4 * TICKS, 640, 360, true);
+    let c = p.add_media("c", 4 * TICKS, 0, 0, true);
+    let d = p.add_picture("d", 640, 480);
+    assert!(p.insert_layer(b, 0, 0).is_none()); // nothing to lie over yet
+    assert!(p.insert_media(a, 0) && p.insert_layer(c, 0, 0).is_none() && p.insert_layer(b, 0, LAYERS).is_none());
+    for r in plan(&p).runs[1..].iter() { assert!(r.is_empty()); }
+    let x = p.insert_layer(b, 2 * TICKS, 0).unwrap();
+    let y = p.insert_layer(b, 3 * TICKS, 0).unwrap(); // there is no room, but there is on the other
+    let z = p.insert_layer(d, 4 * TICKS, 0).unwrap(); // on neither, so after it
+    let l = p.track.layers.clone();
+    assert!(l.iter().map(|l| (l.clip.id, l.lane, l.start, l.clip.len)).collect::<Vec<_>>() == vec![(x, 0, 2 * TICKS, 4 * TICKS), (z, 0, 6 * TICKS, STILL_LEN), (y, 1, 3 * TICKS, 4 * TICKS)]);
+    assert!(l.iter().all(|l| l.clip.pose.scale == 50) && l[1].clip.from == (STILL - STILL_LEN) / 2);
+    let spans = |p: &Project, r: usize| plan(p).runs[r].iter().map(|x| (x.start, x.end, x.from, x.path.clone())).collect::<Vec<_>>();
+    let none = String::new;
+    assert_eq!(spans(&p, 3), vec![(0, 3 * s, 0, none()), (3 * s, 7 * s, 0, String::from("b")), (7 * s, 10 * s, 0, none())]);
+    assert!(spans(&p, 2)[..2] == [(0, 2 * s, 0, none()), (2 * s, 6 * s, 0, String::from("b"))] && spans(&p, 2).len() == 4 && plan(&p).runs[2][2].still > 0);
+    // The clips change and the layers stay; after the end they are not seen.
+    assert!(p.run(Edit::Trim { at: 0, from: 0, len: 5 * TICKS }) && p.track.layers == l);
+    assert_eq!(spans(&p, 3), vec![(0, 3 * s, 0, none()), (3 * s, 5 * s, 0, String::from("b"))]);
+    assert_eq!(spans(&p, 2), vec![(0, 2 * s, 0, none()), (2 * s, 5 * s, 0, String::from("b"))]);
+    assert!(p.undo());
+    // Twice as fast is half as long, and slower may find something in the way.
+    assert!(p.set_layer_speed(x, 200) && p.track.layers[0].clip.len == 2 * TICKS && !p.set_layer_speed(x, 80) && !p.set_layer_speed(z, 200) && !p.set_layer_speed(99, 200));
+    let new = p.split_layer(x, 3 * TICKS).unwrap();
+    let (m, n) = (p.track.layers[0], p.track.layers[1]);
+    assert!(n.clip.id == new && m.end() == n.start && n.clip.from == 2 * TICKS && n.clip.pose == m.clip.pose && p.split_layer(y, 3 * TICKS).is_none());
+    while p.undo() {}
+    assert!(p.track.layers.is_empty() && p.track.clips.is_empty());
+    // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
+    let q = sample();
+    let text = q.write("");
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 9"));
+    let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
+    let l = q.track.layers[0];
+    let first = format!("\"id\": {},", l.clip.id);
+    assert!(Project::read(&text.replace(&line(0), &line(0).replace(&first, &format!("\"id\": {},", q.track.clips[0].id)))).is_err());
+    assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 2"))).is_err());
+    assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
+    // As version 8 wrote it, without them.
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 9", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = Project::read(&old).unwrap();
+    assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
+}
+
 fn refused() {
     let edits = [
         Edit::Insert { at: 4, clip: clip(9, 1) }, Edit::Insert { at: 0, clip: clip(9, 0) }, Edit::Delete { at: 3 },
@@ -162,6 +233,13 @@ fn refused() {
         Edit::SetTitle { title: Title { text: String::new(), ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { size: MAX_SIZE + 1, ..title(21, 1, 2) } },
         Edit::SwapTitles { gone: vec![], titles: vec![] }, Edit::SwapTitles { gone: vec![], titles: vec![title(8, 0, 1), title(9, 2, 1)] }, Edit::SwapTitles { gone: vec![], titles: vec![title(9, 7, 1), title(9, 9, 1)] },
         Edit::SwapTitles { gone: vec![], titles: vec![title(21, 9, 1)] }, Edit::SwapTitles { gone: vec![], titles: vec![title(9, 0, 1), title(8, 9, 0)] }, Edit::SwapTitles { gone: vec![21, 9], titles: vec![] }, Edit::SwapTitles { gone: vec![22], titles: vec![title(9, 1, 1)] },
+        Edit::AddLayer { layer: layer(31, 8, 1, 0) }, Edit::AddLayer { layer: layer(9, 2, 1, 0) }, Edit::AddLayer { layer: layer(9, 8, 1, 1) }, Edit::AddLayer { layer: layer(9, 0, 1, LAYERS) },
+        Edit::AddLayer { layer: layer(9, -1, 1, 0) }, Edit::AddLayer { layer: layer(9, 8, 0, 0) }, Edit::AddLayer { layer: Layer { clip: Clip { join: Some(Join { kind: Kind::Dissolve, len: MIN_JOIN }), ..clip(9, 1) }, ..layer(9, 8, 1, 0) } },
+        Edit::AddLayer { layer: Layer { clip: Clip { volume: MAX_VOLUME + 1, ..clip(9, 1) }, ..layer(9, 8, 1, 0) } }, Edit::AddLayer { layer: Layer { clip: Clip { speed: 0, ..clip(9, 1) }, ..layer(9, 8, 1, 0) } },
+        Edit::DeleteLayer { id: 1 }, Edit::SetLayer { layer: layer(31, 1, 2, 0) }, Edit::SetLayer { layer: layer(31, 4, 2, 0) }, Edit::SetLayer { layer: layer(31, 1, 2, 1) }, Edit::SetLayer { layer: layer(9, 8, 1, 0) },
+        Edit::SetLayer { layer: Layer { clip: Clip { media: 2, ..clip(31, 2) }, ..layer(31, 1, 2, 0) } }, Edit::SetView { id: 31, look: PLAIN, pose: Pose::PLAIN }, Edit::SetView { id: 1, look: [5; 4], pose: Pose::PLAIN },
+        Edit::SetView { id: 31, look: [101, 0, 0, 0], pose: Pose::PLAIN }, Edit::SetView { id: 31, look: PLAIN, pose: Pose { scale: 0, ..Pose::PLAIN } },
+        Edit::SplitLayer { id: 31, offset: 1, new: 9 }, Edit::SplitLayer { id: 31, offset: TICKS, new: 32 }, Edit::JoinLayer { id: 31 }, Edit::JoinLayer { id: 32 }, Edit::JoinLayer { id: 33 },
         Edit::SetTitle { title: Title { x: -1, ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { y: WHOLE + 1, ..title(21, 1, 2) } },
     ];
     for e in edits.iter() {
@@ -192,6 +270,8 @@ fn sample() -> Project {
     p.insert_title("Tiêu đề \"1\"\ndòng hai 👋", 0).unwrap();
     let d = p.add_picture("C:/ảnh.png", 640, 480);
     assert!(p.insert_media(d, 1) && p.run(Edit::SetPoses { at: 1, poses: vec![Pose { x: -20, scale: 250, angle: -90, opacity: 40, crop: [1, 2, 3, 4], flip: [true, false], ..Pose::PLAIN }] }));
+    let over = p.insert_layer(b, TICKS, 0).unwrap();
+    assert!(p.insert_layer(d, 2 * TICKS, 1).is_some() && p.run(Edit::SetView { id: over, look: [0, 0, -100, 5], pose: Pose { x: 1000, opacity: 70, ..Pose::PLAIN } }) && p.set_layer_speed(over, 150));
     p
 }
 
@@ -251,10 +331,10 @@ fn random_edits() {
         for i in 0..3 { p.add_media(&format!("m{}", i), (i + 1) * 3 * TICKS + i, 640, 360, true); }
         let first = p.track.clone();
         let mut done = 0;
-        for _ in 0..400 {
+        for _ in 0..480 {
             let n = p.track.clips.len() as i64 + 1; // one too many, so that some edits are refused
             let at = r.below(n) as usize;
-            let ok = match r.below(13) {
+            let ok = match r.below(16) {
                 0 => { let m = 1 + r.below(4) as u32; p.insert_media(m, at) }
                 1 => p.run(Edit::Delete { at }),
                 2 => { let to = r.below(n) as usize; p.run(Edit::Move { from: at, to }) }
@@ -263,6 +343,22 @@ fn random_edits() {
                 5 => p.run(Edit::SetMuted { at, muted: r.below(2) == 0 }),
                 6 => p.run(Edit::SetVolume { at, volume: r.below(220) as u32 }),
                 12 => p.set_speed(at, r.below(450) as u32),
+                13 => { let m = 1 + r.below(4) as u32; let t = r.below(20 * TICKS); p.insert_layer(m, t, r.below(3) as u32).is_some() }
+                14 | 15 => {
+                    let i = r.below(p.track.layers.len() as i64 + 1) as usize;
+                    if i == p.track.layers.len() { p.run(Edit::DeleteLayer { id: 9999 }) }
+                    else {
+                        let l = p.track.layers[i];
+                        let t = r.below(20 * TICKS) - TICKS;
+                        match r.below(6) {
+                            0 => p.run(Edit::DeleteLayer { id: l.clip.id }),
+                            1 => p.split_layer(l.clip.id, t).is_some(),
+                            2 => p.set_layer_speed(l.clip.id, r.below(450) as u32),
+                            3 => p.run(Edit::SetView { id: l.clip.id, look: [r.below(120) as i32, 0, 0, 0], pose: Pose { angle: r.below(200) as i32, ..l.clip.pose } }),
+                            _ => p.run(Edit::SetLayer { layer: Layer { start: t, lane: r.below(3) as u32, clip: Clip { from: r.below(3 * TICKS), len: r.below(6 * TICKS), ..l.clip } } }),
+                        }
+                    }
+                }
                 7 => { let m = 1 + r.below(4) as u32; let t = r.below(20 * TICKS); p.insert_music(m, t).is_some() }
                 8 => { let t = r.below(20 * TICKS); p.insert_title("chữ", t).is_some() }
                 9 => {
@@ -304,6 +400,14 @@ fn random_edits() {
                 free = s.end();
             }
             let mut free = (0, 0);
+            for l in p.track.layers.iter() {
+                let c = l.clip;
+                assert!(l.lane < LAYERS && (l.lane, l.start) >= free && c.from >= 0 && c.len >= MIN_LEN && c.from + c.span() <= p.find(c.media).unwrap().duration);
+                assert!(p.track.layers.iter().filter(|o| o.clip.id == c.id).count() == 1 && p.track.clips.iter().all(|o| o.id != c.id));
+                free = (l.lane, l.end());
+            }
+            for r in plan(&p).runs[2..].iter() { let mut t = 0; for x in r.iter() { assert!(x.start == t && x.end > t); t = x.end; } }
+            let mut free = (0, 0);
             for s in p.track.titles.iter() { assert!(s.lane < LANES && (s.lane, s.start) >= free && s.len >= MIN_LEN); free = (s.lane, s.end()); }
         }
         assert!(done > 100 && done < MAX_UNDO);
@@ -314,7 +418,7 @@ fn random_edits() {
         assert_eq!(p.track, first);
         while p.redo() {}
         assert_eq!(p.track, last);
-        let q = Project::read(&p.write("")).unwrap();
+        let q = match Project::read(&p.write("")) { Ok(q) => q, Err(e) => panic!("{}: {}", e, p.write("")) };
         assert!(q.track == p.track && q.media == p.media);
     }
 }
@@ -325,7 +429,7 @@ fn files() {
     let mut q = Project::read(&text).unwrap();
     assert!(q.track == p.track && q.media == p.media);
     let id = q.id();
-    assert!(q.media.iter().all(|m| m.id < id) && q.track.clips.iter().all(|c| c.id < id) && q.track.music.iter().all(|c| c.id < id) && q.track.titles.iter().all(|c| c.id < id));
+    assert!(q.media.iter().all(|m| m.id < id) && q.track.clips.iter().all(|c| c.id < id) && q.track.music.iter().all(|c| c.id < id) && q.track.titles.iter().all(|c| c.id < id) && q.track.layers.iter().all(|l| l.clip.id < id));
     // As phase 2 wrote it.
     let old = Project::read("{\"version\": 1, \"media\": [{\"id\": 1, \"path\": \"a\", \"duration\": 999999999, \"width\": 2, \"height\": 2, \"audio\": true}], \"clips\": [{\"id\": 2, \"media\": 1, \"from\": 0, \"length\": 999999999, \"muted\": false}]}").unwrap();
     assert!(old.track.clips[0].volume == 100 && old.track.music.is_empty());
@@ -403,7 +507,7 @@ fn joins() {
     // It never reaches further than the middle of a clip, so that two of them can't meet.
     assert!(p.run(Edit::SetJoin { at: 2, join: j(Kind::Dissolve, 2 * TICKS) }) && p.run(Edit::Trim { at: 1, from: 5 * TICKS, len: TICKS / 2 }));
     assert!(p.track.joined(1) == Some((Kind::Dissolve, TICKS / 4)) && p.track.joined(2) == Some((Kind::Dissolve, TICKS / 4)));
-    for r in plan(&p).runs.iter() { let mut t = 0; for x in r.iter() { assert!(x.start == t && x.end > t); t = x.end; } assert!(t == plan(&p).runs[0].last().unwrap().end); }
+    for r in plan(&p).runs[..2].iter() { let mut t = 0; for x in r.iter() { assert!(x.start == t && x.end > t); t = x.end; } assert!(t == plan(&p).runs[0].last().unwrap().end); }
     p.undo();
     // The second part of a split has none, and joining the parts again gives back what was.
     let was = p.track.clone();
@@ -453,7 +557,7 @@ fn poses() {
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 8", "\"version\": 9")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 9", "\"version\": 10")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
@@ -488,7 +592,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 8", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 9", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -552,6 +656,8 @@ fn main() {
     each_edit();
     each_sound_edit();
     each_title_edit();
+    each_layer_edit();
+    layers();
     refused();
     speeds();
     history();

@@ -57,8 +57,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (LOWORD(l) != HTCLIENT) break;
         SetCursor(g_cursor);
         return TRUE;
-    case WM_GETMINMAXINFO: {  // room for the panel on the left over three lanes of titles, if the display has it
-        int dpi = GetDpiForWindow(h), high = MulDiv(640, dpi, 96), wide = MulDiv(760, dpi, 96);
+    case WM_GETMINMAXINFO: {  // room for the panel on the left over three lanes of titles and two of layers, if the display has it
+        int dpi = GetDpiForWindow(h), high = MulDiv(672, dpi, 96), wide = MulDiv(760, dpi, 96);
         ((MINMAXINFO*)l)->ptMinTrackSize = {std::min(wide, GetSystemMetrics(SM_CXFULLSCREEN)), std::min(high, GetSystemMetrics(SM_CYFULLSCREEN))};
         return 0;
     }

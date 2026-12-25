@@ -5,7 +5,7 @@ use crate::lang::tr;
 use crate::platform;
 use crate::platform::Quad;
 use crate::player::{drop_pic, SECOND};
-use crate::sequence::{duration, Caption, Pic, Plan, Segment};
+use crate::sequence::{duration, Caption, Pic, Plan, Segment, RUNS};
 use crate::source::Source;
 use crate::title::Titles;
 use std::sync::{Arc, Mutex};
@@ -62,22 +62,22 @@ fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &st
         Some(hardware) => progress.lock().unwrap().hardware = hardware,
         None => return Outcome::Failed(platform::last_error()),
     }
-    let mut sources = [Source::new(), Source::new()];
-    for i in 0..2 { sources[i].start(all.runs[i].clone(), 0); }
+    let mut sources: [Source; RUNS] = std::array::from_fn(|_| Source::new());
+    for i in 0..RUNS { sources[i].start(all.runs[i].clone(), 0); }
     let mut mixer = Mixer::new();
     mixer.start(&all, music, 0);
     let block = (48_000 / fps) as usize;
     let mut sound = vec![0.0f32; block * 2];
     let mut quads: Vec<Quad> = Vec::new();
     let mut titles = Titles::new();
-    let mut shown: [Option<Pic>; 2] = [None, None];
-    let mut next: [Option<Pic>; 2] = [None, None];
+    let mut shown: [Option<Pic>; RUNS] = [None; RUNS];
+    let mut next: [Option<Pic>; RUNS] = [None; RUNS];
     // When to read each run's next picture. A decoder takes much memory, so no file is opened long before it is needed.
-    let mut due = [0i64; 2];
+    let mut due = [0i64; RUNS];
     let mut outcome = Outcome::Done;
     for i in 0..total {
         let t = i * SECOND / fps;
-        for r in 0..2 {
+        for r in 0..RUNS {
             loop {
                 if next[r].is_none() && t + SECOND >= due[r] {
                     next[r] = sources[r].next();
@@ -107,7 +107,7 @@ fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &st
         drop(p);
         if i % 6 == 0 { platform::wake(); }
     }
-    for p in [shown[0], shown[1], next[0], next[1]] { if let Some(p) = p { drop_pic(p); } }
+    for p in shown.into_iter().chain(next) { if let Some(p) = p { drop_pic(p); } }
     if outcome == Outcome::Done {
         if !platform::export_finish() { outcome = Outcome::Failed(platform::last_error()); }
     } else { platform::export_abort(); }

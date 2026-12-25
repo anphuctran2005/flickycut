@@ -4,7 +4,7 @@
 
 A light video editor for Windows 11, written in [Rust](https://www.rust-lang.org). It aims to use little memory, be fast, and be easy to use.
 
-**Status:** you can join, cut, split and reorder videos, change their speed, volume and colors, add photos, scale, move, turn and crop the picture, add transitions, background music and titles, and export to MP4. It has only been tested on one PC with an NVIDIA GPU so far. The app is in English and Vietnamese: it starts in the one that suits your Windows, and the **VI / EN** button in the top bar switches.
+**Status:** you can join, cut, split and reorder videos, change their speed, volume and colors, add photos, scale, move, turn and crop the picture, lay videos and photos over each other, add transitions, background music and titles, and export to MP4. It has only been tested on one PC with an NVIDIA GPU so far. The app is in English and Vietnamese: it starts in the one that suits your Windows, and the **VI / EN** button in the top bar switches.
 
 **How light:** with the same one-minute 1080p60 video open on that PC, it used about 80 MB of memory; CapCut used about 1,940 MB, Concat 372 MB and Cutlass 321 MB. They have many more features, and nothing has been measured on a slow PC yet. See [the comparison](docs/comparison.md) (in Vietnamese).
 
@@ -15,6 +15,7 @@ Drag videos and photos into the window. On the timeline, drag a clip to move it 
 - **Transitions:** press the round **+** button between two clips to add a dissolve. Press it again to choose **Dissolve** or **Through black**, set a length of 0.2 to 2 seconds, or remove it. The length of the video stays the same.
 - **Photos:** JPEG, PNG, BMP, TIFF and the first frame of a GIF. A photo is added for 3 seconds; pull its edges to make it shorter or longer. Transparent parts of a PNG stay transparent.
 - **Picture:** click the picture in the preview to select its clip. Drag it to move it, a corner to scale it, the round handle to turn it. **Picture** under the video opens sliders, mirroring, **Fill the frame** and **Crop…**, which has ready-made shapes such as 9:16 and 1:1.
+- **Layers:** drag a video or photo from Media to just above the clips to lay it over them. Up to two layers can be on at once. They stay at their time when the clips change; drag one sideways to move it, up or down to change its lane, and pull its edges to trim it.
 - **Colors:** select a clip and press **Colors** under the video. There are sliders for brightness, contrast, saturation and warmth, and four presets: black and white, warm, cool, vivid. **For all clips** applies the colors to every clip.
 - **Titles:** press **+ Title** to put text at the playhead, type in the panel on the left, and drag the text on the video to place it. Up to three titles can be on at once. On the timeline, drag a title up or down to change its lane; higher lanes are drawn on top.
 - **Music:** drag music (MP3, M4A, WAV...) onto the lane below the clips. If you drop a video there, only its sound is used. **Fade out** fades the music out over its last 2 seconds.

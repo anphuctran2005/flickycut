@@ -4,7 +4,7 @@
 use crate::mixer::Mixer;
 use crate::platform;
 use crate::platform::Quad;
-use crate::sequence::{duration, Pic, Plan, Segment};
+use crate::sequence::{duration, Pic, Plan, Segment, RUNS};
 use crate::source::Source;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
@@ -34,7 +34,7 @@ struct State {
     target: i64,
     playing: bool,
     quit: bool,
-    runs: [Run; 2],
+    runs: [Run; RUNS],
     audio_serial: u64,
     /// The timeline's time at which the device's clock was last zero.
     audio_base: i64,
@@ -44,9 +44,11 @@ struct Shared { state: Mutex<State>, changed: Condvar }
 pub struct Player {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
+    /// How many runs are read. The layers' are from when there first is one.
+    reading: usize,
     /// The main thread's own copy.
     plan: Plan,
-    shown: [Option<Pic>; 2],
+    shown: [Option<Pic>; RUNS],
     /// The time that they were chosen for.
     at: i64,
     /// Two clips dissolve at that time, but only this run's picture is there yet. The other's is of another time.
@@ -67,23 +69,29 @@ impl Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 all: Plan::new(), music: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false,
-                runs: [Run { pics: VecDeque::new(), passing: None, serial: 0 }, Run { pics: VecDeque::new(), passing: None, serial: 0 }],
+                runs: std::array::from_fn(|_| Run { pics: VecDeque::new(), passing: None, serial: 0 }),
                 audio_serial: 0, audio_base: 0,
             }),
             changed: Condvar::new(),
         });
         let mut threads = Vec::new();
-        for run in 0..2 {
-            let s = shared.clone();
-            threads.push(thread::spawn(move || decode(&s, run)));
-        }
         let s = shared.clone();
         threads.push(thread::spawn(move || sound(&s)));
-        Player { shared, threads, plan: Plan::new(), shown: [None, None], at: 0, lone: None, shown_serial: 0, duration: 0, drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, late: 0 }
+        let mut p = Player { shared, threads, reading: 0, plan: Plan::new(), shown: [None; RUNS], at: 0, lone: None, shown_serial: 0, duration: 0, drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, late: 0 };
+        p.read(2);
+        p
+    }
+    fn read(&mut self, runs: usize) {
+        while self.reading < runs {
+            let (s, run) = (self.shared.clone(), self.reading);
+            self.threads.push(thread::spawn(move || decode(&s, run)));
+            self.reading += 1;
+        }
     }
     /// Plays another timeline from `time` on, still playing if it was.
     pub fn load(&mut self, all: Plan, music: Vec<Segment>, time: i64) {
         self.duration = duration(&all.runs[0]);
+        if let Some(last) = (2..RUNS).rev().find(|r| !all.runs[*r].is_empty()) { self.read(last + 1); }
         {
             let mut s = self.shared.state.lock().unwrap();
             s.all = all;
@@ -108,8 +116,10 @@ impl Player {
     pub fn draw(&self, out: &mut Vec<Quad>, x: f32, y: f32, w: f32, h: f32) -> bool {
         if let Some(r) = self.lone {
             let q = match self.shown[r] { Some(p) => self.plan.place(r, self.at, &p, x, y, w, h), None => None };
+            let whole = q.is_some();
             if let Some(q) = q { out.push(q); }
-            return q.is_some();
+            self.plan.over(out, self.at, &self.shown, x, y, w, h);
+            return whole;
         }
         self.plan.draw(out, self.at, &self.shown, x, y, w, h)
     }
@@ -136,7 +146,8 @@ impl Player {
         let now = self.now();
         let (a, c) = self.order();
         let mut to: Option<i64> = None;
-        for r in [a, c] {
+        let layers = (2..RUNS).filter(|r| self.plan.on(*r, self.at).is_some_and(|s| !s.missing)).map(Some);
+        for r in [a, c].into_iter().chain(layers) {
             let p = match r { Some(r) => match self.shown[r] { Some(p) => p, None => continue }, None => continue };
             let half = (p.until - p.at) / 2;
             let t = if p.still { if forward { (now + STEP).min(p.until + 1000) } else { (now - STEP).max(p.since - 1000) } }
@@ -160,28 +171,28 @@ impl Player {
         let mut changed = false;
         let mut s = self.shared.state.lock().unwrap();
         let serial = s.serial;
-        let mut came = [None; 2]; // when each run's passing picture is of
-        for r in 0..2 {
+        let mut came = [None; RUNS]; // when each run's passing picture is of
+        for r in 0..RUNS {
             if let Some((p, t)) = s.runs[r].passing.take() {
-                let (a, b) = self.plan.order(t);
-                if self.shown_serial == serial || s.runs[r].serial == serial || (a != Some(r) && b != Some(r)) { drop_pic(p); continue; }
+                if self.shown_serial == serial || s.runs[r].serial == serial || self.plan.on(r, t).is_none() { drop_pic(p); continue; }
                 if let Some(old) = self.shown[r] { drop_pic(old); }
                 self.shown[r] = Some(p);
                 came[r] = Some(t);
             }
         }
-        if let Some((r, t)) = match came { [Some(t), _] => Some((0, t)), [_, Some(t)] => Some((1, t)), _ => None } {
+        if let Some((r, t)) = match (came[0], came[1]) { (Some(t), _) => Some((0, t)), (_, Some(t)) => Some((1, t)), _ => None } {
             let both = came[0] == came[1] || (self.at == t && self.lone == Some(1 - r)); // the other one came just before
             self.at = t;
             self.lone = match self.plan.order(t) { (Some(_), Some(_)) if !both => Some(r), _ => None };
             return true;
         }
-        if s.runs[0].serial != serial || s.runs[1].serial != serial { return false; } // keep the old picture until the new one is there
+        if came[2..].iter().any(|t| t.is_some()) { return true; }
+        if s.runs.iter().take(self.reading).any(|r| r.serial != serial) { return false; } // keep the old picture until the new one is there
         let fresh = self.shown_serial != serial;
         if fresh { self.plan = s.all.clone(); self.lone = None; }
         let now = clock(&s);
         let mut passed = 0u64;
-        for r in 0..2 {
+        for r in 0..RUNS {
             let mut took = false;
             loop {
                 let take = match s.runs[r].pics.front() { Some(p) => (fresh && !took) || p.at <= now, None => false };
@@ -234,7 +245,7 @@ impl Drop for Player {
         self.shared.changed.notify_all();
         while let Some(t) = self.threads.pop() { let _ = t.join(); }
         let mut s = self.shared.state.lock().unwrap();
-        for r in 0..2 {
+        for r in 0..RUNS {
             while let Some(p) = s.runs[r].pics.pop_front() { drop_pic(p); }
             if let Some((p, _)) = s.runs[r].passing.take() { drop_pic(p); }
             if let Some(p) = self.shown[r].take() { drop_pic(p); }

@@ -9,7 +9,7 @@ So với CapCut 9.8.0 cài trên máy phát triển. Danh sách tính năng lấ
 | Nhóm | FlickyCut đã có | Còn thiếu so với CapCut |
 |---|---|---|
 | Timeline | Cắt, tách, xếp lại, hít mép, hoàn tác, tự lưu | Chép/dán, chọn nhiều, nhóm, đánh dấu, clip ghép, nhiều máy quay |
-| Hình | Một đường video và ảnh, 16:9 và 9:16, phóng/dời/xoay/cắt khung/lật, độ mờ | **Lớp đè**, 1:1 và 4:5, trộn lớp, mặt nạ, phông xanh |
+| Hình | Một đường video và ảnh, hai đường lớp đè, 16:9 và 9:16, phóng/dời/xoay/cắt khung/lật, độ mờ | 1:1 và 4:5, trộn lớp, mặt nạ, phông xanh |
 | Chuyển động | Tốc độ 0,25-4x | **Keyframe**, tốc độ theo đường cong, tua ngược, dừng hình, chống rung, bám theo vật |
 | Chuyển cảnh, hiệu ứng | Hòa tan, qua đen | Các kiểu trượt/phóng, hiệu ứng, bộ lọc, clip động |
 | Màu | Sáng, tương phản, đậm, ấm; 4 mẫu | Đường cong, HSL, bánh xe màu, LUT, lớp chỉnh màu |
@@ -24,7 +24,7 @@ Phần nào nhiều phần khác cần tới thì làm trước. Mỗi giai đo�
 
 | Giai đoạn | Làm gì | Vì sao ở đây |
 |---|---|---|
-| 5 | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
+| 5, [xong](phase5-results.md) | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
 | 6 | Chép/dán, chọn nhiều, nhiều đường tiếng, to dần đầu, ghi âm, dừng hình, tua ngược, 1:1 và 4:5 | Việc hằng ngày của mọi người dùng |
 | 7 | Phông, viền, bóng, nền và chữ động; keyframe; thêm chuyển cảnh; SRT | Video trông "có nghề" |
 | 8 | Tốc độ đường cong, phông xanh, mặt nạ, trộn lớp, đường cong màu, LUT, lớp chỉnh màu, 4K, HEVC, bitrate | Cho dân chuyên |
@@ -32,13 +32,13 @@ Phần nào nhiều phần khác cần tới thì làm trước. Mỗi giai đo�
 
 ## Giữ nhẹ bằng cách nào
 
-Mục tiêu, **chưa đo** cho các giai đoạn sau; giai đoạn nào vượt thì sửa rồi mới làm tiếp.
+Mục tiêu cho mọi giai đoạn sau; giai đoạn nào vượt thì sửa rồi mới làm tiếp.
 
 | | Mức cho phép | CapCut 9.8.0, đo cùng máy |
 |---|---|---|
 | App sau khi giải nén, không tính bộ tải riêng | 20 MB | 1.822 MB |
 | RAM khi mở một video 1080p60 | 150 MB | ~1.940 MB |
-| RAM khi phát ba lớp hình 1080p | 400 MB | chưa đo |
+| RAM khi phát ba lớp hình 1080p | 400 MB (đo được 137-142 MB) | chưa đo |
 | Mở app | 1 giây | 4-11 giây |
 
 - Không dùng thì không tốn: tính năng nào không có trong project thì không giữ bộ nhớ và không chạy.

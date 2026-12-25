@@ -36,6 +36,8 @@ enum Drag {
     Volume { now: u32 },
     /// `line` is where the slider begins and how long it is, before the display's scale.
     Speed { now: u32, line: (f32, f32) },
+    /// `now` is where a layer would go. While an edge is pulled it is there already, to be seen. `mark` is where the playhead was.
+    Layer { old: Layer, now: Layer, part: Part, x: f32, y: f32, mark: i64, sideways: bool },
     /// A title on its lane: when it was, and when and on which lane it would be. `sideways` until it has gone up or down.
     Title { id: u32, was: (i64, i64), now: (i64, i64), part: Part, x: f32, y: f32, lane: u32, sideways: bool },
     /// A title on the picture: `now` is its middle, and `dx`, `dy` are from the mouse to it.
@@ -95,17 +97,20 @@ enum Dialog { None, Options, Exporting, Captions }
 /// What to do with a file once it has been looked into.
 #[derive(Clone, Copy)]
 /// A file with only sound goes under the clips at `time`, others before clip `at`.
-enum After { Keep, Insert { at: usize, time: i64 }, Relink { id: u32 } }
+enum After { Keep, Insert { at: usize, time: i64 }, Layer { time: i64, lane: u32 }, Relink { id: u32 } }
 
 struct Pictures { media: u32, all: Vec<u64> }
 struct Wave { media: u32, peaks: Vec<u8> }
 const MAX_PICTURES: usize = 400;
-/// The timeline's parts, from its top while it has one lane of titles: that lane, the clips, and the music. More lanes go
-/// on top of the first and make it higher, so that nothing else moves: see `foot`.
+/// The timeline's parts, from its top while it has one lane of titles: that lane, the clips, and the music. Layers go
+/// between the first two, and more titles on top. They make it higher, so that nothing else moves: see `foot`.
 const FOOT: f32 = 238.0;
-const TITLES: f32 = 72.0;
-const TITLES_H: f32 = 28.0;
 const LANE: f32 = 30.0;
+const LAYER: f32 = 44.0;
+/// Where the lanes above the clips end.
+const ABOVE: f32 = 100.0;
+/// The top bar, and what the panel on the left needs. Where there is less, the lanes are lower.
+const ROOM: f32 = 342.0;
 const CLIPS: f32 = 106.0;
 const MUSIC: f32 = 180.0;
 const MUSIC_H: f32 = 44.0;
@@ -128,6 +133,8 @@ pub struct Editor {
     /// The revision that the player has.
     loaded: u64,
     selected: Option<usize>,
+    /// The id of the layer that is selected. Never at the same time as a clip, but it can do what that can.
+    layer: Option<u32>,
     /// The id of the sound that is selected. Never at the same time as a clip.
     sound: Option<u32>,
     /// The id of the title that is selected, alone too.
@@ -136,7 +143,7 @@ pub struct Editor {
     join: Option<u32>,
     side: Side,
     /// How the clips look, as the player has it.
-    views: Vec<(Look, Pose)>,
+    views: Vec<(u32, Look, Pose)>,
     typing: Option<Typing>,
     titles: Titles,
     /// Where the frame and the text field are in the window.
@@ -179,7 +186,7 @@ impl Editor {
         let recovery = match &dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.flicky", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
-            loaded: 0, selected: None, sound: None, title: None, join: None, side: Side::Files, views: Vec::new(), typing: None, titles: Titles::new(),
+            loaded: 0, selected: None, layer: None, sound: None, title: None, join: None, side: Side::Files, views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, replacing: false, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
@@ -363,10 +370,11 @@ impl Editor {
                     let id = if still { self.project.add_picture(&path, w, h) } else { self.project.add_media(&path, duration, w, h, audio) };
                     if self.project.media.len() > count { self.ask_pictures(count); }
                     if w == 0 {
-                        let into = match after { After::Insert { time, .. } if !self.project.track.clips.is_empty() => Some(time), _ => None };
+                        let into = match after { After::Insert { time, .. } | After::Layer { time, .. } if !self.project.track.clips.is_empty() => Some(time), _ => None };
                         match into { Some(t) => self.add_music(id, t), None => self.say(tr("Đã thêm nhạc vào Media. Bấm + để đặt tại đầu phát", "The music is in Media. Press + to put it at the playhead")) }
                         continue;
                     }
+                    if let After::Layer { time, lane } = after { self.add_layer(id, time, lane); }
                     if let After::Insert { at, .. } = after {
                         let n = self.project.track.clips.len();
                         let first = n == 0;
@@ -383,7 +391,7 @@ impl Editor {
             platform::tell(tr("Chỉ thay được ảnh bằng ảnh, và video hay nhạc bằng video hay nhạc.", "Only a picture can take the place of a picture, and only a video or music that of a video or music."));
             return;
         }
-        for c in self.project.track.clips.iter() {
+        for c in self.project.track.clips.iter().chain(self.project.track.layers.iter().map(|l| &l.clip)) {
             if c.media == id && c.from + c.span() > duration {
                 platform::tell(tr("File này ngắn hơn đoạn đang dùng trên timeline, nên không thay được.", "This file is shorter than the part used on the timeline, so it cannot take its place."));
                 return;
@@ -420,24 +428,44 @@ impl Editor {
         let all = self.plan();
         self.player.load(all, music(&self.project), to_100ns(time));
     }
+    /// The id of the clip or layer that is selected.
+    fn chosen(&self) -> Option<u32> { match self.selected { Some(at) => Some(self.project.track.clips.get(at)?.id), None => self.layer } }
+    /// A clip by its id, also that of a layer.
+    fn clip(&self, id: u32) -> Option<Clip> {
+        let t = &self.project.track;
+        t.layers.iter().map(|l| &l.clip).chain(t.clips.iter()).find(|c| c.id == id).copied()
+    }
+    fn chosen_clip(&self) -> Option<Clip> { self.clip(self.chosen()?) }
+    fn clip_at(&self, id: u32) -> Option<usize> { self.project.track.clips.iter().position(|c| c.id == id) }
+    /// When it is on: its start and its length.
+    fn when(&self, id: u32) -> (i64, i64) {
+        let t = &self.project.track;
+        match (t.layer(id), self.clip_at(id)) { (Some(i), _) => (t.layers[i].start, t.layers[i].clip.len), (_, Some(i)) => (t.start(i), t.clips[i].len), _ => (0, 0) }
+    }
     /// A clip's colors, with what is being done to them.
-    fn look_now(&self, at: usize) -> Look {
-        match self.drag { Drag::Look { now, .. } if self.selected == Some(at) => now, _ => self.project.track.clips[at].look }
-    }
+    fn look_now(&self, c: &Clip) -> Look { match self.drag { Drag::Look { now, .. } if self.chosen() == Some(c.id) => now, _ => c.look } }
     /// How its picture lies, the same way.
-    fn pose_now(&self, at: usize) -> Pose {
-        match self.drag { Drag::Pose { now, .. } if self.selected == Some(at) => now, _ => self.project.track.clips[at].pose }
-    }
-    /// While one is being cropped, all of its picture is seen.
-    fn views_now(&self) -> Vec<(Look, Pose)> {
-        (0..self.project.track.clips.len()).map(|i| (self.look_now(i), if self.side == Side::Crop && self.selected == Some(i) { Pose::PLAIN } else { self.pose_now(i) })).collect()
+    fn pose_now(&self, c: &Clip) -> Pose { match self.drag { Drag::Pose { now, .. } if self.chosen() == Some(c.id) => now, _ => c.pose } }
+    /// While one is being cropped, all of its picture is seen, and no layer but itself.
+    fn views_now(&self) -> Vec<(u32, Look, Pose)> {
+        let t = &self.project.track;
+        let crops = if self.side == Side::Crop { self.chosen() } else { None };
+        t.clips.iter().map(|c| (c, false)).chain(t.layers.iter().map(|l| (&l.clip, true))).map(|(c, over)| (c.id, self.look_now(c), match crops {
+            Some(id) if id == c.id => Pose::PLAIN,
+            Some(_) if over => Pose { opacity: 0, ..c.pose },
+            _ => self.pose_now(c),
+        })).collect()
     }
     fn plan(&self) -> Plan {
         let mut all = plan(&self.project);
-        if let Some(at) = self.selected {
-            let id = self.project.track.clips[at].id;
-            let (l, pose) = self.views_now()[at];
-            for r in all.runs.iter_mut() { for s in Arc::make_mut(r).iter_mut() { if s.clip == id { s.look = look(&l); s.pose = pose; } } }
+        if let Some(id) = self.chosen() {
+            let views = self.views_now();
+            for (i, r) in all.runs.iter_mut().enumerate() {
+                for s in Arc::make_mut(r).iter_mut() {
+                    if s.clip != id && (i < 2 || self.side != Side::Crop) { continue; }
+                    if let Some(v) = views.iter().find(|v| v.0 == s.clip) { s.look = look(&v.1); s.pose = v.2; }
+                }
+            }
         }
         for r in all.runs.iter_mut() {
             for s in Arc::make_mut(r).iter_mut() { s.still = s.still.min(SEEN); if let Some(l) = self.light.iter().find(|l| l.0 == s.path) { s.light = Some(l.1.clone()); } }
@@ -477,6 +505,8 @@ impl Editor {
         let t = to_grid(self.playhead());
         if let Some(id) = self.sound {
             match self.project.split_sound(id, t) { Some(new) => self.sound = Some(new), None => self.say(tr("Đưa đầu phát vào giữa đoạn nhạc để tách", "Move the playhead inside the music to split it")) }
+        } else if let Some(id) = self.layer {
+            match self.project.split_layer(id, t) { Some(new) => self.layer = Some(new), None => self.say(tr("Đưa đầu phát vào giữa lớp đè để tách", "Move the playhead inside the layer to split it")) }
         } else if self.project.split(t) {
             if let Some((i, _)) = self.project.track.find(t) { self.selected = Some(i); }
             self.reload(t);
@@ -493,6 +523,7 @@ impl Editor {
         self.join = None;
         if let Some(id) = self.title.take() { self.project.run(Edit::DeleteTitle { id }); }
         if let Some(id) = self.sound.take() { self.project.run(Edit::DeleteSound { id }); }
+        if let Some(id) = self.layer.take() { self.project.run(Edit::DeleteLayer { id }); self.side = Side::Files; }
         if let Some(at) = self.selected {
             let start = self.project.track.start(at);
             let now = self.playhead();
@@ -511,7 +542,24 @@ impl Editor {
             None => self.say(if self.project.track.clips.is_empty() { tr("Thêm video trước, rồi đặt nhạc bên dưới", "Add a video first, then put music below it") } else { tr("Không còn chỗ cho nhạc ở đây", "There is no room for the music here") }),
         }
     }
-    fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.sound = sound; self.title = title; self.join = None; self.side = match (clip, self.side) { (None, _) => Side::Files, (_, Side::Crop) => Side::Picture, (_, s) => s }; }
+    fn add_layer(&mut self, media: u32, time: i64, lane: u32) {
+        match self.project.insert_layer(media, to_grid(time.max(0)), lane) {
+            Some(id) => {
+                self.pick_layer(id);
+                self.player.set_playing(false);
+                let ((start, len), now) = (self.when(id), self.playhead());
+                self.reload(if now >= start && now < start + len { now } else { start });
+            }
+            None => self.say(tr("Không còn chỗ cho lớp đè ở đây", "There is no room for a layer here")),
+        }
+    }
+    fn pick_layer(&mut self, id: u32) {
+        let side = if self.side == Side::Crop { Side::Picture } else { self.side };
+        self.pick(None, None, None);
+        self.layer = Some(id);
+        self.side = side;
+    }
+    fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.layer = None; self.sound = sound; self.title = title; self.join = None; self.side = match (clip, self.side) { (None, _) => Side::Files, (_, Side::Crop) => Side::Picture, (_, s) => s }; }
     fn chosen_title(&self) -> Option<Title> { Some(self.title_now(self.project.track.title(self.title?)?)) }
     /// A title as it is to be shown, with what is being done to it.
     fn title_now(&self, at: usize) -> Title {
@@ -531,7 +579,43 @@ impl Editor {
         match self.drag { Drag::Title { sideways: false, .. } if used < LANES => used + 1, _ => used }
     }
     /// How high the timeline is, before the display's scale.
-    fn foot(&self) -> f32 { FOOT + (self.lanes() - 1) as f32 * LANE }
+    fn foot(&self) -> f32 { let (t, l) = self.steps(); FOOT - LANE + self.lanes() as f32 * t + self.layer_lanes() as f32 * l }
+    /// From one lane of titles to the next, and of layers.
+    fn steps(&self) -> (f32, f32) {
+        let roomy = ROOM + FOOT + (self.lanes() - 1) as f32 * LANE + self.layer_lanes() as f32 * LAYER;
+        if self.canvas.h / self.canvas.k >= roomy { (LANE, LAYER) } else { (22.0, 28.0) }
+    }
+    /// How many lanes of layers are shown: those in use, and one more while something may go there.
+    fn layer_lanes(&self) -> u32 {
+        let t = &self.project.track;
+        let used = match t.layers.last() { Some(l) => l.lane + 1, None => 0 };
+        let more = match self.drag {
+            Drag::Layer { sideways: false, .. } => true,
+            Drag::Media { id, moved: true, .. } => !t.clips.is_empty() && self.project.find(id).is_some_and(|m| m.w > 0),
+            _ => false,
+        };
+        if more && used < LAYERS { used + 1 } else { used }
+    }
+    fn layer_row(&self, lane: u32) -> Rect {
+        let (k, step) = (self.canvas.k, self.steps().1);
+        Rect::new(0.0, self.canvas.h - (FOOT - ABOVE + step - 6.0 + lane as f32 * step) * k, self.canvas.w, (step - 6.0) * k)
+    }
+    fn title_row(&self, lane: u32) -> Rect {
+        let (k, (step, layer)) = (self.canvas.k, self.steps());
+        Rect::new(0.0, self.canvas.h - (FOOT - ABOVE + step - 2.0 + lane as f32 * step + self.layer_lanes() as f32 * layer) * k, self.canvas.w, (step - 2.0) * k)
+    }
+    /// The lane of layers that the mouse is on, or the highest if it is over that.
+    fn over_lane(&self) -> Option<u32> {
+        let (n, k) = (self.layer_lanes(), self.canvas.k);
+        let up = self.canvas.h - (FOOT - ABOVE - 3.0) * k - self.canvas.my;
+        if n == 0 || up < 0.0 || self.canvas.my < self.canvas.h - self.foot() * k { return None; }
+        Some(((up / (self.steps().1 * k)) as u32).min(n - 1))
+    }
+    /// A layer as it would be, with what is being done to it.
+    fn layer_now(&self, at: usize) -> Layer {
+        let l = self.project.track.layers[at];
+        match self.drag { Drag::Layer { now, .. } if now.clip.id == l.clip.id => now, _ => l }
+    }
     fn add_title(&mut self) {
         let t = to_grid(self.playhead());
         match self.project.insert_title(tr("Nhập chữ", "Your title"), t) {
@@ -611,6 +695,7 @@ impl Editor {
             let muted = !self.project.track.clips[at].muted;
             self.project.run(Edit::SetMuted { at, muted });
         }
+        if let Some(l) = self.chosen_layer() { self.project.run(Edit::SetLayer { layer: Layer { clip: Clip { muted: !l.clip.muted, ..l.clip }, ..l } }); }
     }
     fn history(&mut self, back: bool) {
         self.end_drag(false);
@@ -621,15 +706,16 @@ impl Editor {
         let (now, start) = (self.playhead(), self.project.track.start(at));
         let old = self.project.track.clips[at];
         if old.speed == speed { return; }
-        if self.still(at) { return; }
+        if self.still(&old) { return; }
         if !self.project.set_speed(at, speed) { self.say(tr("Clip này quá ngắn để chạy nhanh như vậy", "This clip is too short to run that fast")); return; }
         let len = self.project.track.clips[at].len;
         // The picture on the screen stays.
         self.reload(if now <= start { now } else if now >= start + old.len { now - old.len + len }
             else { start + lasting(span(now - start, old.speed), speed) });
     }
+    fn chosen_layer(&self) -> Option<Layer> { let at = self.project.track.layer(self.layer?)?; Some(self.project.track.layers[at]) }
     /// Whether a clip is of a picture, which has neither a speed nor a sound.
-    fn still(&self, at: usize) -> bool { self.project.find(self.project.track.clips[at].media).is_some_and(|m| m.still) }
+    fn still(&self, c: &Clip) -> bool { self.project.find(c.media).is_some_and(|m| m.still) }
     fn say(&mut self, s: &str) { self.toast = Some((String::from(s), Instant::now())); }
     fn fit(&mut self) {
         let seconds = self.project.track.duration() as f32 / TICKS as f32;
@@ -664,7 +750,10 @@ impl Editor {
             if self.dialog == Dialog::None {
                 let time = self.time_at(self.canvas.mx);
                 let at = if self.canvas.my > self.canvas.h - self.foot() * self.canvas.k { Some(self.project.track.slot(time)) } else { None };
-                self.add_files(all, at, time);
+                match self.over_lane() {
+                    Some(lane) if !all.iter().any(|p| p.to_lowercase().ends_with(".flicky")) => { for p in all.iter() { self.look(p, After::Layer { time, lane }); } }
+                    _ => self.add_files(all, at, time),
+                }
             }
         }
         if e.kind == platform::DOWN && !self.field.has(self.canvas.mx, self.canvas.my) { self.end_typing(); }
@@ -779,7 +868,7 @@ impl Editor {
         // An answer may insert a clip, and a drag holds the index of one.
         if let Drag::None = self.drag { if self.loader.busy() { self.answers(); dirty = true; } }
         if self.project.played != self.loaded {
-            if let Drag::Trim { .. } = self.drag {} else { let t = self.playhead(); self.reload(t); dirty = true; }
+            if let Drag::Trim { .. } | Drag::Layer { .. } = self.drag {} else { let t = self.playhead(); self.reload(t); dirty = true; }
         }
         if self.lighten() { dirty = true; }
         for s in self.project.track.music.iter() {
@@ -854,7 +943,7 @@ impl Editor {
         self.preview(Rect::new(side, bar, w - side, h - bar - foot));
         self.field = Rect::new(0.0, 0.0, 0.0, 0.0);
         let panel = Rect::new(0.0, bar, side, h - bar - foot);
-        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else { match (self.selected, self.side) { (Some(_), Side::Colors) => self.color_panel(panel), (Some(at), Side::Picture) => self.pose_panel(panel, at), (Some(at), Side::Crop) => self.crop_panel(panel, at), _ => self.media(panel) } }
+        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else { match (self.chosen_clip(), self.side) { (Some(c), Side::Colors) => self.color_panel(panel, c), (Some(c), Side::Picture) => self.pose_panel(panel, c), (Some(c), Side::Crop) => self.crop_panel(panel, c), _ => self.media(panel) } }
         self.timeline(Rect::new(0.0, h - foot, w, foot));
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
@@ -921,7 +1010,7 @@ impl Editor {
                 self.player.recolor(all);
             }
             if !self.player.draw(&mut self.canvas.quads, stage.x, stage.y, stage.w, stage.h) { self.canvas.centered(tr("Thiếu file", "Missing file"), 16.0, stage, WARN); }
-            if self.side == Side::Crop && self.selected.is_some() { self.stage_crop(); } else {
+            if self.side == Side::Crop && self.chosen().is_some() { self.stage_crop(); } else {
                 let grip = self.grip(r);
                 let taken = self.stage_titles(r, grip.is_none());
                 self.stage_clip(r, grip, taken);
@@ -932,10 +1021,10 @@ impl Editor {
             let tall = self.project.tall();
             if self.canvas.button(Rect::new(r.x + 8.0 * k, y, 60.0 * k, 30.0 * k), if tall { "9:16" } else { "16:9" }, tr("Đổi khung ngang hoặc dọc", "Switch between wide and tall"), true, false) { self.project.set_tall(!tall); }
         }
-        if let Some(at) = self.selected {
-            let on = self.side == Side::Colors || self.project.track.clips[at].look != PLAIN;
+        if let Some(c) = self.chosen_clip() {
+            let on = self.side == Side::Colors || c.look != PLAIN;
             if self.canvas.button(Rect::new(r.x + 76.0 * k, y, 56.0 * k, 30.0 * k), tr("Màu", "Colors"), tr("Chỉnh màu của clip đã chọn", "Change the colors of the selected clip"), true, on) { self.side = if self.side == Side::Colors { Side::Files } else { Side::Colors }; }
-            let on = self.side == Side::Picture || self.side == Side::Crop || self.project.track.clips[at].pose != Pose::PLAIN;
+            let on = self.side == Side::Picture || self.side == Side::Crop || c.pose != Pose::PLAIN;
             if self.canvas.button(Rect::new(r.x + 138.0 * k, y, 60.0 * k, 30.0 * k), tr("Hình", "Picture"), tr("Phóng, dời, xoay, cắt khung clip đã chọn", "Scale, move, turn or crop the selected clip"), true, on) {
                 self.side = if self.side == Side::Picture { Side::Files } else { Side::Picture };
             }
@@ -1001,14 +1090,18 @@ impl Editor {
         if free && self.canvas.click(stage) { self.title = None; }
         false
     }
-    /// The clip that is on, unless it plays: only what stands still can be taken hold of.
-    fn clip_on(&self) -> Option<usize> {
-        if self.player.playing() { return None; }
-        let last = self.project.track.duration() - 1;
-        Some(self.project.track.find(self.playhead().min(last))?.0)
+    /// What is on, from the top down, unless it plays: only what stands still can be taken hold of.
+    fn on(&self) -> Vec<Clip> {
+        if self.player.playing() { return Vec::new(); }
+        let t = &self.project.track;
+        // In the player's units: turned into ticks, the start of a layer could seem to be before it.
+        let now = self.player.now().min(self.player.duration() - 1);
+        let mut on: Vec<Clip> = t.layers.iter().rev().filter(|l| to_100ns(l.start) <= now && now < to_100ns(l.end())).map(|l| l.clip).collect();
+        if let Some((i, _)) = t.find(self.playhead().min(t.duration() - 1)) { on.push(t.clips[i]); }
+        on
     }
-    fn outline(&self, at: usize, pose: &Pose) -> Option<Shape> {
-        let m = self.project.find(self.project.track.clips[at].media)?;
+    fn outline(&self, c: &Clip, pose: &Pose) -> Option<Shape> {
+        let m = self.project.find(c.media)?;
         if m.w == 0 || m.h == 0 { return None; }
         let s = self.stage;
         let (x, y, w, h) = placed(pose, (m.w as f32, m.h as f32), s.x, s.y, s.w, s.h);
@@ -1017,21 +1110,21 @@ impl Editor {
     }
     /// The handle of the selected clip that the mouse is on.
     fn grip(&self, view: Rect) -> Option<How> {
-        let at = self.clip_on()?;
-        if self.selected != Some(at) || !self.canvas.over(view) { return None; }
+        if !self.canvas.over(view) { return None; }
+        let id = self.chosen()?;
+        let c = self.on().into_iter().find(|c| c.id == id)?;
         let k = self.canvas.k;
-        let s = self.outline(at, &self.pose_now(at))?;
+        let s = self.outline(&c, &self.pose_now(&c))?;
         let near = |p: (f32, f32)| (p.0 - self.canvas.mx).abs() < 10.0 * k && (p.1 - self.canvas.my).abs() < 10.0 * k;
         if near(s.handle(k)) { return Some(How::Turn); }
         if s.corners().iter().any(|p| near(*p)) { Some(How::Scale) } else { None }
     }
-    /// Selecting the clip that is on by its picture, and moving, scaling and turning it there. `taken`: the mouse is over a title.
+    /// Selecting what is on by its picture, and moving, scaling and turning it there. `taken`: the mouse is over a title.
     fn stage_clip(&mut self, view: Rect, grip: Option<How>, taken: bool) {
-        let at = match self.clip_on() { Some(i) => i, None => return };
+        let on = self.on();
         let k = self.canvas.k;
-        let pose = self.pose_now(at);
-        let s = match self.outline(at, &pose) { Some(s) => s, None => return };
-        if self.selected == Some(at) {
+        let chosen = self.chosen().and_then(|id| on.iter().find(|c| c.id == id).copied());
+        if let Some(s) = chosen.and_then(|c| self.outline(&c, &self.pose_now(&c))) {
             let c = s.corners();
             let thick = if k > 1.5 { 2.0 } else { 1.0 };
             for i in 0..4 { self.canvas.line(c[i], c[(i + 1) % 4], thick, ACCENT); }
@@ -1044,17 +1137,22 @@ impl Editor {
             for p in c { dot(p, 9.0 * k, 2.0 * k); }
             dot(s.handle(k), 12.0 * k, 6.0 * k);
         }
-        let inside = !taken && self.canvas.over(self.stage) && s.has(self.canvas.mx, self.canvas.my);
-        if grip.is_some() || (inside && self.selected == Some(at)) { self.canvas.cursor = 2; }
-        if !self.canvas.pressed || (grip.is_none() && !inside) { return; }
-        if self.selected != Some(at) { self.pick(Some(at), None, None); }
+        let under = if grip.is_some() { chosen } else if taken || !self.canvas.over(self.stage) { None }
+            else { on.into_iter().find(|c| self.outline(c, &self.pose_now(c)).is_some_and(|s| s.has(self.canvas.mx, self.canvas.my))) };
+        let c = match under { Some(c) => c, None => return };
+        let chosen = self.chosen() == Some(c.id);
+        if chosen { self.canvas.cursor = 2; }
+        if !self.canvas.pressed { return; }
+        if !chosen { match self.clip_at(c.id) { Some(at) => self.pick(Some(at), None, None), None => self.pick_layer(c.id) } }
+        let pose = c.pose;
         self.drag = Drag::Pose { how: grip.unwrap_or(How::Move), old: pose, now: pose, x: self.canvas.mx, y: self.canvas.my, moved: false };
     }
     /// All of the picture of the clip that is being cropped, darker where it is cut off, and the edges to pull.
     fn stage_crop(&mut self) {
         let k = self.canvas.k;
-        let (at, on) = match (self.selected, self.clip_on()) { (Some(a), Some(b)) if a == b => (a, self.pose_now(a)), _ => return };
-        let s = match self.outline(at, &Pose::PLAIN) { Some(s) => s, None => return };
+        let c = match self.chosen().and_then(|id| self.on().into_iter().find(|c| c.id == id)) { Some(c) => c, None => return };
+        let on = self.pose_now(&c);
+        let s = match self.outline(&c, &Pose::PLAIN) { Some(s) => s, None => return };
         let whole = Rect::new(s.x - s.w, s.y - s.h, s.w * 2.0, s.h * 2.0);
         let part = |x: i32| x as f32 / WHOLE as f32;
         let c = on.crop;
@@ -1174,10 +1272,9 @@ impl Editor {
         }
     }
     /// In place of the files: the colors of the clip that is selected.
-    fn color_panel(&mut self, r: Rect) {
+    fn color_panel(&mut self, r: Rect, c: Clip) {
         let k = self.canvas.k;
-        let at = match self.selected { Some(i) => i, None => return };
-        let now = self.look_now(at);
+        let now = self.look_now(&c);
         self.canvas.rect(r, PANEL, 0.0);
         self.canvas.label(tr("Màu", "Colors"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
         if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.side = Side::Files; return; }
@@ -1199,20 +1296,20 @@ impl Editor {
         let wide = (r.w - 24.0 * k - 18.0 * k) / 4.0;
         for (i, (vietnamese, english, look)) in FILTERS.iter().enumerate() {
             let b = Rect::new(r.x + 12.0 * k + i as f32 * (wide + 6.0 * k), r.y + 156.0 * k, wide, 30.0 * k);
-            if self.canvas.button(b, tr(vietnamese, english), "", true, now == *look) { self.set_look(at, *look); }
+            if self.canvas.button(b, tr(vietnamese, english), "", true, now == *look) { self.set_look(c.id, *look); }
         }
         let y = r.y + 194.0 * k;
         let half = (r.w - 30.0 * k) / 2.0;
-        if self.canvas.button(Rect::new(r.x + 12.0 * k, y, half, 30.0 * k), tr("Về mặc định", "Reset"), "", now != PLAIN, false) { self.set_look(at, PLAIN); }
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, y, half, 30.0 * k), tr("Về mặc định", "Reset"), "", now != PLAIN, false) { self.set_look(c.id, PLAIN); }
         let n = self.project.track.clips.len();
-        if self.canvas.button(Rect::new(r.x + 18.0 * k + half, y, half, 30.0 * k), tr("Cho mọi clip", "For all clips"), tr("Dùng màu này cho mọi clip", "Use these colors for every clip"), n > 1, false) {
+        if self.canvas.button(Rect::new(r.x + 18.0 * k + half, y, half, 30.0 * k), tr("Cho mọi clip", "For all clips"), tr("Dùng màu này cho mọi clip", "Use these colors for every clip"), n > 1 && self.layer.is_none(), false) {
             if self.project.run(Edit::SetLooks { at: 0, looks: vec![now; n] }) { self.say(tr("Đã dùng cho mọi clip", "Used for every clip")); }
         }
     }
     /// In place of the files: how the picture of the clip that is selected lies in the frame.
-    fn pose_panel(&mut self, r: Rect, at: usize) {
+    fn pose_panel(&mut self, r: Rect, c: Clip) {
         let k = self.canvas.k;
-        let now = self.pose_now(at);
+        let now = self.pose_now(&c);
         self.canvas.rect(r, PANEL, 0.0);
         self.canvas.label(tr("Hình", "Picture"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
         if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.side = Side::Files; return; }
@@ -1235,41 +1332,41 @@ impl Editor {
         }
         let b = |i: usize, of: usize, y: f32| { let w = (r.w - 24.0 * k - 6.0 * k * (of - 1) as f32) / of as f32; Rect::new(r.x + 12.0 * k + i as f32 * (w + 6.0 * k), r.y + y * k, w, 30.0 * k) };
         let [across, down] = now.flip;
-        if self.canvas.button(b(0, 3, 126.0), tr("Lật ngang", "Mirror"), tr("Đổi trái và phải", "Swap left and right"), true, across) { self.set_pose(at, Pose { flip: [!across, down], ..now }); }
-        if self.canvas.button(b(1, 3, 126.0), tr("Lật dọc", "Flip"), tr("Đổi trên và dưới", "Swap top and bottom"), true, down) { self.set_pose(at, Pose { flip: [across, !down], ..now }); }
-        if self.canvas.button(b(2, 3, 126.0), tr("Xoay 90°", "Turn 90°"), "", true, false) { self.set_pose(at, Pose { angle: if now.angle > 90 { now.angle - 270 } else { now.angle + 90 }, ..now }); }
+        if self.canvas.button(b(0, 3, 126.0), tr("Lật ngang", "Mirror"), tr("Đổi trái và phải", "Swap left and right"), true, across) { self.set_pose(c.id, Pose { flip: [!across, down], ..now }); }
+        if self.canvas.button(b(1, 3, 126.0), tr("Lật dọc", "Flip"), tr("Đổi trên và dưới", "Swap top and bottom"), true, down) { self.set_pose(c.id, Pose { flip: [across, !down], ..now }); }
+        if self.canvas.button(b(2, 3, 126.0), tr("Xoay 90°", "Turn 90°"), "", true, false) { self.set_pose(c.id, Pose { angle: if now.angle > 90 { now.angle - 270 } else { now.angle + 90 }, ..now }); }
         if self.canvas.button(b(0, 2, 160.0), tr("Cắt khung…", "Crop…"), tr("Chọn phần hình giữ lại", "Choose the part of the picture to keep"), true, now.crop != [0; 4]) {
             // All of it is shown where it is on.
-            let (start, len, t) = (self.project.track.start(at), self.project.track.clips[at].len, self.playhead());
+            let ((start, len), t) = (self.when(c.id), self.playhead());
             self.player.set_playing(false);
             if t < start || t >= start + len { self.player.seek(to_100ns(start) + 1); }
             self.side = Side::Crop;
         }
-        if self.canvas.button(b(1, 2, 160.0), tr("Lấp khung", "Fill the frame"), tr("Phóng vừa đủ để không còn viền đen", "Just large enough to leave no black edges"), true, false) { let p = self.filling(at, now); self.set_pose(at, p); }
-        if self.canvas.button(b(0, 2, 194.0), tr("Về mặc định", "Reset"), "", now != Pose::PLAIN, false) { self.set_pose(at, Pose::PLAIN); }
+        if self.canvas.button(b(1, 2, 160.0), tr("Lấp khung", "Fill the frame"), tr("Phóng vừa đủ để không còn viền đen", "Just large enough to leave no black edges"), true, false) { let p = self.filling(&c, now); self.set_pose(c.id, p); }
+        if self.canvas.button(b(0, 2, 194.0), tr("Về mặc định", "Reset"), "", now != Pose::PLAIN, false) { self.set_pose(c.id, Pose::PLAIN); }
         let n = self.project.track.clips.len();
-        if self.canvas.button(b(1, 2, 194.0), tr("Cho mọi clip", "For all clips"), tr("Đặt hình của mọi clip như clip này", "Lay every clip's picture like this one's"), n > 1, false) {
+        if self.canvas.button(b(1, 2, 194.0), tr("Cho mọi clip", "For all clips"), tr("Đặt hình của mọi clip như clip này", "Lay every clip's picture like this one's"), n > 1 && self.layer.is_none(), false) {
             if self.project.run(Edit::SetPoses { at: 0, poses: vec![now; n] }) { self.say(tr("Đã dùng cho mọi clip", "Used for every clip")); }
         }
     }
     /// In the middle, and just large enough to cover the frame, for the quarter turn that it is nearest to.
-    fn filling(&self, at: usize, p: Pose) -> Pose {
+    fn filling(&self, c: &Clip, p: Pose) -> Pose {
         let p = Pose { x: WHOLE / 2, y: WHOLE / 2, scale: 100, ..p };
-        let (s, f) = (match self.outline(at, &p) { Some(s) => s, None => return p }, self.stage);
+        let (s, f) = (match self.outline(c, &p) { Some(s) => s, None => return p }, self.stage);
         let (w, h) = if (p.angle + 360 + 45) / 90 % 2 == 1 { (s.h * 2.0, s.w * 2.0) } else { (s.w * 2.0, s.h * 2.0) };
         // The stage is in whole pixels, so a picture of the frame's own shape may seem to be a hair too small.
         let much = (f.w / w).max(f.h / h) * 100.0;
         Pose { scale: ((much - 0.4).ceil() as i32).max(MIN_SCALE).min(MAX_SCALE), ..p }
     }
     /// In place of the files: which part of the picture is left.
-    fn crop_panel(&mut self, r: Rect, at: usize) {
+    fn crop_panel(&mut self, r: Rect, c: Clip) {
         let k = self.canvas.k;
-        let now = self.pose_now(at);
+        let now = self.pose_now(&c);
         self.canvas.rect(r, PANEL, 0.0);
         self.canvas.label(tr("Cắt khung", "Crop"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
         if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại", "Back"), true, true) { self.side = Side::Picture; return; }
         self.canvas.label(tr("Kéo các mép trên video, hoặc chọn tỉ lệ:", "Pull the edges on the video, or choose a shape:"), 12.0, r.x + 12.0 * k, r.y + 60.0 * k, r.w - 24.0 * k, DIM);
-        let size = match self.project.find(self.project.track.clips[at].media) { Some(m) if m.w > 0 && m.h > 0 => (m.w as f32, m.h as f32), _ => return };
+        let size = match self.project.find(c.media) { Some(m) if m.w > 0 && m.h > 0 => (m.w as f32, m.h as f32), _ => return };
         let wide = (r.w - 24.0 * k - 18.0 * k) / 4.0;
         for (i, (name, w, h)) in SHAPES.iter().enumerate() {
             // As much as there is of that shape, from the middle.
@@ -1277,13 +1374,19 @@ impl Editor {
             let cut = |part: f32| if part >= 1.0 { 0 } else { ((1.0 - part) / 2.0 * WHOLE as f32).round().min(((WHOLE - MIN_CROP) / 2) as f32) as i32 };
             let (x, y) = (cut(much), cut(1.0 / much));
             let crop = [x, y, x, y];
-            if self.canvas.button(Rect::new(r.x + 12.0 * k + i as f32 * (wide + 6.0 * k), r.y + 80.0 * k, wide, 30.0 * k), name, "", true, now.crop == crop && crop != [0; 4]) { self.set_pose(at, Pose { crop, ..now }); }
+            if self.canvas.button(Rect::new(r.x + 12.0 * k + i as f32 * (wide + 6.0 * k), r.y + 80.0 * k, wide, 30.0 * k), name, "", true, now.crop == crop && crop != [0; 4]) { self.set_pose(c.id, Pose { crop, ..now }); }
         }
-        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 118.0 * k, r.w - 24.0 * k, 30.0 * k), tr("Giữ cả hình", "Keep all of it"), "", now.crop != [0; 4], false) { self.set_pose(at, Pose { crop: [0; 4], ..now }); }
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 118.0 * k, r.w - 24.0 * k, 30.0 * k), tr("Giữ cả hình", "Keep all of it"), "", now.crop != [0; 4], false) { self.set_pose(c.id, Pose { crop: [0; 4], ..now }); }
         self.canvas.label(tr("Phần giữ lại sẽ vừa khít khung hình", "What is left will fit the frame"), 12.0, r.x + 12.0 * k, r.y + 172.0 * k, r.w - 24.0 * k, DIM);
     }
-    fn set_pose(&mut self, at: usize, pose: Pose) { self.project.run(Edit::SetPoses { at, poses: vec![pose] }); }
-    fn set_look(&mut self, at: usize, look: Look) { self.project.run(Edit::SetLooks { at, looks: vec![look] }); }
+    fn set_pose(&mut self, id: u32, pose: Pose) {
+        if let Some(at) = self.clip_at(id) { self.project.run(Edit::SetPoses { at, poses: vec![pose] }); }
+        else if let Some(c) = self.clip(id) { self.project.run(Edit::SetView { id, look: c.look, pose }); }
+    }
+    fn set_look(&mut self, id: u32, look: Look) {
+        if let Some(at) = self.clip_at(id) { self.project.run(Edit::SetLooks { at, looks: vec![look] }); }
+        else if let Some(c) = self.clip(id) { self.project.run(Edit::SetView { id, look, pose: c.pose }); }
+    }
     /// A click on the button between two clips: puts a transition there, or selects the one that is there.
     fn press_join(&mut self, at: usize) {
         let c = self.project.track.clips[at];
@@ -1370,10 +1473,10 @@ impl Editor {
         self.canvas.rect(Rect::new(r.x, r.y, r.w, 40.0 * k), PANEL, 0.0);
         let b = |x: f32, w: f32| Rect::new(x * k, r.y + 6.0 * k, w * k, 28.0 * k);
         let some = !self.project.track.clips.is_empty();
-        let chosen = self.selected.is_some() || self.sound.is_some();
+        let chosen = self.chosen().is_some() || self.sound.is_some();
         if self.canvas.button(b(12.0, 56.0), tr("Tách", "Split"), tr("Tách tại đầu phát (Ctrl+B)", "Split at the playhead (Ctrl+B)"), some, false) { self.split(); }
         if self.canvas.button(b(74.0, 52.0), tr("Xóa", "Delete"), tr("Xóa phần đã chọn (Delete)", "Delete the selection (Delete)"), chosen || self.title.is_some() || self.chosen_join().is_some(), false) { self.delete(); }
-        let muted = match (self.selected, self.chosen_sound()) { (Some(i), _) => self.project.track.clips[i].muted, (_, Some(s)) => s.muted, _ => false };
+        let muted = match (self.chosen_clip(), self.chosen_sound()) { (Some(c), _) => c.muted, (_, Some(s)) => s.muted, _ => false };
         if self.canvas.button(b(132.0, 84.0), if muted { tr("Bật tiếng", "Unmute") } else { tr("Tắt tiếng", "Mute") }, tr("Bật hoặc tắt tiếng của clip (M)", "Mute or unmute the clip (M)"), chosen, false) { self.mute(); }
         self.volume(r.y);
         self.speed(r.y, r.w / k);
@@ -1397,7 +1500,8 @@ impl Editor {
         self.ruler(Rect::new(body.x, body.y, body.w, 26.0 * k));
         let base = r.y + r.h - FOOT * k;
         let mut hit = self.sounds(Rect::new(r.x, base + MUSIC * k, r.w, MUSIC_H * k));
-        if self.title_lanes(Rect::new(r.x, base + TITLES * k, r.w, TITLES_H * k)) { hit = true; }
+        if self.title_lanes() { hit = true; }
+        if self.layers() { hit = true; }
         self.clips(Rect::new(r.x, base + CLIPS * k, r.w, 68.0 * k), body, hit);
         if some {
             let x = self.x_of(self.playhead()).floor();
@@ -1408,7 +1512,7 @@ impl Editor {
     /// The volume of what is selected, as a slider from 0 to 200%.
     fn volume(&mut self, top: f32) {
         let k = self.canvas.k;
-        let set = match (self.selected, self.chosen_sound()) { (Some(i), _) if self.still(i) => return, (Some(i), _) => self.project.track.clips[i].volume, (_, Some(s)) => s.volume, _ => return };
+        let set = match (self.chosen_clip(), self.chosen_sound()) { (Some(c), _) if self.still(&c) => return, (Some(c), _) => c.volume, (_, Some(s)) => s.volume, _ => return };
         let now = match self.drag { Drag::Volume { now } => now, _ => set };
         let y = top + 20.0 * k;
         self.canvas.label(tr("Âm lượng", "Volume"), 12.0, 230.0 * k, y, 60.0 * k, DIM);
@@ -1433,7 +1537,7 @@ impl Editor {
     /// The speed of the clip that is selected. In a narrow window there is no room for the word.
     fn speed(&mut self, top: f32, wide: f32) {
         let k = self.canvas.k;
-        let set = match self.selected { Some(i) if !self.still(i) => self.project.track.clips[i].speed, _ => return };
+        let set = match self.chosen_clip() { Some(c) if !self.still(&c) => c.speed, _ => return };
         let now = match self.drag { Drag::Speed { now, .. } => now, _ => set };
         let y = top + 20.0 * k;
         let place = if wide >= 860.0 { (520.0, 110.0) } else { (470.0, 60.0) };
@@ -1472,17 +1576,69 @@ impl Editor {
         }
     }
 
-    /// The titles' lanes, the first of them at `first`. Returns whether the mouse went down on a title.
-    fn title_lanes(&mut self, first: Rect) -> bool {
+    /// The layers' lanes. Returns whether the mouse went down on a layer.
+    fn layers(&mut self) -> bool {
+        let k = self.canvas.k;
+        let end = self.project.track.duration();
+        let drops = matches!(self.drag, Drag::Media { .. });
+        for lane in 0..self.layer_lanes() {
+            let r = self.layer_row(lane);
+            let here = drops && self.over_lane() == Some(lane);
+            self.canvas.rect(r, if here { RAISED } else { 0xFF1D_1A18 }, 0.0);
+            if drops && !self.project.track.layers.iter().any(|l| l.lane == lane) {
+                let x = self.x_of(0).max(0.0) + 8.0 * k;
+                self.canvas.label(tr("Thả vào đây để đè lên video", "Drop it here to lay it over the video"), 12.0, x, r.y + r.h / 2.0, r.w, if here { TEXT } else { DIM });
+            }
+        }
+        let mut hit = false;
+        for i in 0..self.project.track.layers.len() {
+            let l = self.layer_now(i);
+            let c = l.clip;
+            let r = self.layer_row(l.lane);
+            let (x0, x1) = (self.x_of(l.start), self.x_of(l.end()));
+            if x1 < 0.0 || x0 > r.w { continue; }
+            let box_ = Rect::new(x0 + 1.0, r.y + k, x1 - x0 - 2.0, r.h - 2.0 * k);
+            let (name, duration, missing) = match self.project.find(c.media) { Some(m) => (String::from(m.name()), m.duration, m.missing), None => continue };
+            let chosen = self.layer == Some(c.id);
+            if chosen { self.canvas.rect(box_.inset(-2.0 * k), ACCENT, 7.0 * k); }
+            self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF2C_4E6A }, 5.0 * k);
+            let h = box_.h - 4.0 * k;
+            let shown = Rect::new(box_.x + 10.0 * k, box_.y + 2.0 * k, (h * 16.0 / 9.0).min(box_.w - 20.0 * k), h);
+            let tex = self.picture(c.media, c.from, duration);
+            if tex != 0 && shown.w >= 1.0 { self.canvas.picture(tex, shown, 0.0, shown.w / (h * 16.0 / 9.0), 0.0, look(&self.look_now(&c))); }
+            let label = if missing { format!("{}: {}", tr("Thiếu file", "Missing file"), name) } else if c.muted { format!("({}) {}", tr("tắt tiếng", "muted"), name) }
+                else if c.volume != 100 { format!("{}%  {}", c.volume, name) } else { name };
+            let label = if c.speed != 100 { format!("{}  {}", times(c.speed), label) } else { label };
+            let left = (shown.x + shown.w.max(0.0) + 8.0 * k).max(8.0 * k);
+            self.canvas.label(&label, 11.0, left, box_.y + box_.h / 2.0, box_.x + box_.w - left - 8.0 * k, TEXT);
+            if l.end() > end { // not seen
+                let from = if l.start > end { x0 } else { self.x_of(end) };
+                self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), 0xB017_1513, 0.0);
+            }
+            if chosen { for x in [box_.x, box_.x + box_.w - 4.0 * k] { self.canvas.rect(Rect::new(x, box_.y + 6.0 * k, 4.0 * k, box_.h - 12.0 * k), TEXT, 2.0 * k); } }
+            if !self.canvas.over(box_) { continue; }
+            let mx = self.canvas.mx;
+            let part = part_at(box_, mx, k);
+            if let Drag::None = self.drag { self.canvas.cursor = if part == Part::Middle { 2 } else { 1 }; }
+            if self.canvas.pressed {
+                hit = true;
+                self.pick_layer(c.id);
+                self.player.set_playing(false);
+                self.drag = Drag::Layer { old: l, now: l, part, x: mx, y: self.canvas.my, mark: self.playhead(), sideways: true };
+            }
+        }
+        hit
+    }
+    /// The titles' lanes. Returns whether the mouse went down on a title.
+    fn title_lanes(&mut self) -> bool {
         let k = self.canvas.k;
         if self.project.track.clips.is_empty() { return false; }
-        let row = |lane: u32| Rect::new(first.x, first.y - lane as f32 * LANE * k, first.w, first.h);
-        for l in 0..self.lanes() { self.canvas.rect(row(l), 0xFF1D_1A18, 0.0); }
+        for l in 0..self.lanes() { let r = self.title_row(l); self.canvas.rect(r, 0xFF1D_1A18, 0.0); }
         let end = self.project.track.duration();
         let mut hit = false;
         for i in 0..self.project.track.titles.len() {
             let t = self.title_now(i);
-            let r = row(t.lane);
+            let r = self.title_row(t.lane);
             let (x0, x1) = (self.x_of(t.start), self.x_of(t.end()));
             if x1 < 0.0 || x0 > r.w { continue; }
             let box_ = Rect::new(x0 + 1.0, r.y + 2.0 * k, x1 - x0 - 2.0, r.h - 4.0 * k);
@@ -1617,6 +1773,16 @@ impl Editor {
             _ => Sound { start, len, from: old.from + start - old.start, ..old },
         }
     }
+    fn dragged_layer(&self, old: Layer, part: Part, by: i64, lane: u32) -> Layer {
+        let all = self.project.track.layer_lane(lane);
+        let c = old.clip;
+        if part == Part::Middle { return Layer { start: room(&all, if by == 0 { old.start } else { self.stretched((old.start, c.len), part, by, 0, 0).0 }, c.len, c.id), lane, ..old }; }
+        let at = match all.iter().position(|l| l.clip.id == c.id) { Some(i) => i, None => return old };
+        let (low, high) = around(&all, at);
+        let whole = match self.project.find(c.media) { Some(m) => lasting(m.duration - c.from, c.speed), None => c.len };
+        let (start, len) = self.stretched((old.start, c.len), part, by, low.max(old.start - lasting(c.from, c.speed)), high.min(old.start + whole));
+        Layer { start, clip: Clip { from: (c.from + span(start - old.start, c.speed)).max(0), len, ..c }, ..old }
+    }
     fn dragged_title(&self, id: u32, was: (i64, i64), part: Part, by: i64, lane: u32) -> (i64, i64) {
         let all = self.project.track.lane(lane);
         if part == Part::Middle { return (room(&all, if by == 0 { was.0 } else { self.stretched(was, part, by, 0, 0).0 }, was.1, id), was.1); }
@@ -1668,7 +1834,7 @@ impl Editor {
                 let w = if room < tile { room } else { tile };
                 let into = ((x - x0) / k / self.zoom) as f64 * TICKS as f64;
                 let tex = self.picture(c.media, c.from + span(into as i64, c.speed), duration);
-                if tex != 0 && w >= 1.0 { self.canvas.picture(tex, Rect::new(x, strip.y, w, strip.h), 0.0, w / tile, 0.0, look(&self.look_now(i))); }
+                if tex != 0 && w >= 1.0 { self.canvas.picture(tex, Rect::new(x, strip.y, w, strip.h), 0.0, w / tile, 0.0, look(&self.look_now(&c))); }
                 x += tile;
             }
             let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
@@ -1794,12 +1960,32 @@ impl Editor {
                     self.canvas.centered(&s, 12.0, b, TEXT);
                 }
             }
+            Drag::Layer { old, now: before, part, x, y, mark, sideways } => {
+                self.canvas.cursor = if part == Part::Middle { 2 } else { 1 };
+                let sideways = sideways && (part != Part::Middle || (my - y).abs() < 10.0 * k);
+                let lane = if sideways { old.lane } else { self.over_lane().unwrap_or(0) };
+                let by = if (mx - x).abs() > far { (((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64 } else { 0 };
+                let now = if by != 0 || lane != old.lane { self.dragged_layer(old, part, by, lane) } else { old };
+                self.drag = Drag::Layer { old, now, part, x, y, mark, sideways };
+                if part != Part::Middle && now != before && !self.canvas.released {
+                    // The frame where it would begin or end.
+                    if let Some(at) = self.project.track.layer(now.clip.id) { self.project.track.layers[at] = now; }
+                    self.play(if part == Part::Left { now.start } else { now.end() - GRID });
+                }
+                if now != old {
+                    let s = if part == Part::Middle { format!("{} {}", tr("Bắt đầu", "Start"), time(now.start)) } else { format!("{} {}", tr("Dài", "Length"), time(now.clip.len)) };
+                    let w = self.canvas.width(&s, 12.0) + 16.0 * k;
+                    let b = Rect::new(mx - w / 2.0, self.layer_row(now.lane).y - 28.0 * k, w, 24.0 * k);
+                    self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
+                    self.canvas.centered(&s, 12.0, b, TEXT);
+                }
+            }
             Drag::Title { id, was, part, x, y, sideways, .. } => {
                 self.canvas.cursor = if part == Part::Middle { 2 } else { 1 };
                 let by = (((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64;
                 let old = match self.project.track.title(id) { Some(i) => self.project.track.titles[i].lane, None => 0 };
                 let sideways = sideways && (part != Part::Middle || (my - y).abs() < 10.0 * k);
-                let up = if sideways { 0 } else { ((y - my) / (LANE * k)).round() as i32 };
+                let up = if sideways { 0 } else { ((y - my) / (self.steps().0 * k)).round() as i32 };
                 let lane = (old as i32 + up).max(0).min(self.lanes() as i32 - 1) as u32;
                 let by = if (mx - x).abs() > far { by } else { 0 };
                 let now = if by != 0 || lane != old { self.dragged_title(id, was, part, by, lane) } else { was };
@@ -1807,7 +1993,7 @@ impl Editor {
                 if now != was {
                     let s = if part == Part::Middle { format!("{} {}", tr("Bắt đầu", "Start"), time(now.0)) } else { format!("{} {}", tr("Dài", "Length"), time(now.1)) };
                     let w = self.canvas.width(&s, 12.0) + 16.0 * k;
-                    let b = Rect::new(mx - w / 2.0, self.canvas.h - (FOOT - TITLES + 28.0 + lane as f32 * LANE) * k, w, 24.0 * k);
+                    let b = Rect::new(mx - w / 2.0, self.title_row(lane).y - 28.0 * k, w, 24.0 * k);
                     self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
                     self.canvas.centered(&s, 12.0, b, TEXT);
                 }
@@ -1868,7 +2054,13 @@ impl Editor {
                     let tex = self.picture(id, 0, 1);
                     self.canvas.rect(r.inset(-2.0 * k), ACCENT, 7.0 * k);
                     if tex != 0 { self.canvas.picture(tex, r, 0.0, 1.0, 5.0 * k, [0; 4]); }
-                    if on_timeline { if as_music { self.mark_music(mx); } else { self.mark(mx); } }
+                    if on_timeline {
+                        if as_music { self.mark_music(mx); }
+                        else if let Some(lane) = self.over_lane() {
+                            let (r, x) = (self.layer_row(lane), self.x_of(to_grid(self.time_at(mx).max(0))));
+                            self.canvas.rect(Rect::new(x - 1.5 * k, r.y - 3.0 * k, 3.0 * k, r.h + 6.0 * k), ACCENT, 1.5 * k);
+                        } else { self.mark(mx); }
+                    }
                 }
             }
         }
@@ -1877,7 +2069,7 @@ impl Editor {
     /// How a picture lies after the mouse has gone from `x`, `y` to where it is.
     fn posed(&self, how: How, old: Pose, x: f32, y: f32) -> Pose {
         let (mx, my, k) = (self.canvas.mx, self.canvas.my, self.canvas.k);
-        let at = match self.selected { Some(i) => i, None => return old };
+        let c = match self.chosen_clip() { Some(c) => c, None => return old };
         let units = |d: f32, size: f32| (d / size * WHOLE as f32).round() as i32;
         let clamp = |x: i32, low: i32, high: i32| x.max(low).min(high);
         // What is nearly straight is made so.
@@ -1891,7 +2083,7 @@ impl Editor {
                 Pose { x: place(old.x, mx - x, self.stage.w), y: place(old.y, my - y, self.stage.h), ..old }
             }
             How::Scale | How::Turn => {
-                let s = match self.outline(at, &old) { Some(s) => s, None => return old };
+                let s = match self.outline(&c, &old) { Some(s) => s, None => return old };
                 let (a, b) = ((x - s.x, y - s.y), (mx - s.x, my - s.y));
                 if how == How::Turn { return Pose { angle: straight((old.angle + (b.1.atan2(b.0) - a.1.atan2(a.0)).to_degrees().round() as i32 + 540).rem_euclid(360) - 180), ..old }; }
                 let by = (b.0 * b.0 + b.1 * b.1).sqrt() / (a.0 * a.0 + a.1 * a.1).sqrt().max(1.0);
@@ -1907,15 +2099,15 @@ impl Editor {
                 }
             }
             How::Crop(edges) => {
-                let s = match self.outline(at, &Pose::PLAIN) { Some(s) => s, None => return old };
+                let s = match self.outline(&c, &Pose::PLAIN) { Some(s) => s, None => return old };
                 let (dx, dy) = (units(mx - x, s.w * 2.0), units(my - y, s.h * 2.0));
-                let mut c = old.crop;
+                let mut cut = old.crop;
                 for (d, a, b) in [(dx, 0, 2), (dy, 1, 3)] {
-                    if edges == 15 { let d = clamp(d, -c[a], c[b]); c[a] += d; c[b] -= d; }
-                    else if edges & 1 << a != 0 { c[a] = clamp(c[a] + d, 0, WHOLE - MIN_CROP - c[b]); }
-                    else if edges & 1 << b != 0 { c[b] = clamp(c[b] - d, 0, WHOLE - MIN_CROP - c[a]); }
+                    if edges == 15 { let d = clamp(d, -cut[a], cut[b]); cut[a] += d; cut[b] -= d; }
+                    else if edges & 1 << a != 0 { cut[a] = clamp(cut[a] + d, 0, WHOLE - MIN_CROP - cut[b]); }
+                    else if edges & 1 << b != 0 { cut[b] = clamp(cut[b] - d, 0, WHOLE - MIN_CROP - cut[a]); }
                 }
-                Pose { crop: c, ..old }
+                Pose { crop: cut, ..old }
             }
         }
     }
@@ -1939,6 +2131,8 @@ impl Editor {
     fn end_drag(&mut self, keep: bool) {
         let mx = self.canvas.mx;
         let drag = self.drag;
+        // The lanes are higher while something is held over them.
+        let (lane, on_timeline) = (self.over_lane(), self.canvas.my > self.canvas.h - self.foot() * self.canvas.k);
         self.drag = Drag::None;
         match drag {
             Drag::Trim { at, old, left, mark, .. } => {
@@ -1955,9 +2149,22 @@ impl Editor {
             Drag::Volume { now } => {
                 if !keep { return; }
                 if let Some(at) = self.selected { self.project.run(Edit::SetVolume { at, volume: now }); }
+                if let Some(l) = self.chosen_layer() { self.project.run(Edit::SetLayer { layer: Layer { clip: Clip { volume: now, ..l.clip }, ..l } }); }
                 if let Some(s) = self.chosen_sound() { self.project.run(Edit::SetSound { sound: Sound { volume: now, ..s } }); }
             }
-            Drag::Speed { now, .. } => { if keep { if let Some(at) = self.selected { self.set_speed(at, now); } } }
+            Drag::Speed { now, .. } => {
+                if !keep { return; }
+                if let Some(at) = self.selected { self.set_speed(at, now); }
+                if let Some(l) = self.chosen_layer() {
+                    if l.clip.speed != now && !self.project.set_layer_speed(l.clip.id, now) { self.say(tr("Không đủ chỗ trên đường này cho tốc độ đó", "There is no room on this lane for that speed")); }
+                }
+            }
+            Drag::Layer { old, now, part, x, mark, .. } => {
+                if let Some(at) = self.project.track.layer(old.clip.id) { self.project.track.layers[at] = old; }
+                let done = keep && now != old && self.project.run(Edit::SetLayer { layer: now });
+                if done || part != Part::Middle { self.reload(mark); }
+                else if keep && (mx - x).abs() <= 4.0 * self.canvas.k { self.player.seek(to_100ns(self.time_at(mx).max(old.start).min(old.end() - GRID))); }
+            }
             Drag::Title { id, was, now, x, lane, sideways, .. } => {
                 if !keep { return; }
                 let t = self.project.track.titles[self.project.track.title(id).unwrap()].clone();
@@ -1975,8 +2182,8 @@ impl Editor {
                     self.project.run(Edit::SetTitle { title: Title { x: now.0, y: now.1, ..t } });
                 } else if again { self.type_into(id); }
             }
-            Drag::Look { now, .. } => { if keep { if let Some(at) = self.selected { self.set_look(at, now); } } }
-            Drag::Pose { now, .. } => { if keep { if let Some(at) = self.selected { self.set_pose(at, now); } } }
+            Drag::Look { now, .. } => { if keep { if let Some(id) = self.chosen() { self.set_look(id, now); } } }
+            Drag::Pose { now, .. } => { if keep { if let Some(id) = self.chosen() { self.set_pose(id, now); } } }
             Drag::Length { now } => {
                 if !keep { return; }
                 if let Some((at, j)) = self.chosen_join() { self.project.run(Edit::SetJoin { at, join: Some(Join { len: now, ..j }) }); }
@@ -2005,8 +2212,9 @@ impl Editor {
                 }
             }
             Drag::Media { id, moved: true, .. } => {
-                if keep && self.canvas.my > self.canvas.h - self.foot() * self.canvas.k {
+                if keep && on_timeline {
                     if self.as_music(id) { let t = self.time_at(mx); self.add_music(id, if t < 0 { 0 } else { t }); return; }
+                    if let Some(lane) = lane { let t = self.time_at(mx); self.add_layer(id, t, lane); return; }
                     let slot = self.project.track.slot(self.time_at(mx));
                     if self.project.insert_media(id, slot) { self.pick(Some(slot), None, None); }
                 }

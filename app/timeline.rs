@@ -25,6 +25,8 @@ pub const MAX_SIZE: u32 = 300;
 pub const MAX_TITLE: usize = 1000;
 /// Titles on different lanes may be on at once.
 pub const LANES: u32 = 3;
+/// How many clips may lie over the main ones at once, each on a lane of its own.
+pub const LAYERS: u32 = 2;
 /// Titles and pictures are placed in units of a 10,000th of the frame, and pictures cropped in as many of themselves.
 pub const WHOLE: i32 = 10_000;
 /// A picture is a file that stands still for a day. A clip of it begins in the middle, so that both its ends can be pulled.
@@ -148,12 +150,30 @@ impl Title {
     }
 }
 
+/// A clip that lies over the main ones. Like music and titles it stays at its time when they change. It has no transition.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Layer {
+    pub start: i64,
+    /// From 0. The higher one lies over the other.
+    pub lane: u32,
+    pub clip: Clip,
+}
+impl Layer {
+    pub fn end(&self) -> i64 { self.start + self.clip.len }
+    fn valid(&self) -> bool {
+        let c = &self.clip;
+        self.start >= 0 && self.lane < LAYERS && c.len >= MIN_LEN && c.from >= 0 && c.speed >= MIN_SPEED && c.speed <= MAX_SPEED && c.volume <= MAX_VOLUME
+            && c.join.is_none() && c.pose.valid() && c.look.iter().all(|x| *x >= -100 && *x <= 100)
+    }
+}
+
 /// What lies on a lane at a time of its own, none over another.
 pub trait Span {
     fn id(&self) -> u32;
     fn from_to(&self) -> (i64, i64);
 }
 impl Span for Sound { fn id(&self) -> u32 { self.id } fn from_to(&self) -> (i64, i64) { (self.start, self.end()) } }
+impl Span for Layer { fn id(&self) -> u32 { self.clip.id } fn from_to(&self) -> (i64, i64) { (self.start, self.end()) } }
 impl Span for Title { fn id(&self) -> u32 { self.id } fn from_to(&self) -> (i64, i64) { (self.start, self.end()) } }
 /// The free time around one: where the one before it ends, and where the next one starts.
 pub fn around<S: Span>(all: &Vec<S>, at: usize) -> (i64, i64) {
@@ -230,11 +250,21 @@ pub enum Edit {
     SetTitle { title: Title },
     /// Takes away those with the ids in `gone` and adds `titles`: many at once, as captions are.
     SwapTitles { gone: Vec<u32>, titles: Vec<Title> },
+    AddLayer { layer: Layer },
+    DeleteLayer { id: u32 },
+    /// Replaces the one with the same id.
+    SetLayer { layer: Layer },
+    /// Only how it looks.
+    SetView { id: u32, look: Look, pose: Pose },
+    /// The second part gets the id `new`.
+    SplitLayer { id: u32, offset: i64, new: u32 },
+    /// Undoes a split.
+    JoinLayer { id: u32 },
 }
 impl Edit {
     /// Whether the player can go on as it is: no picture or sound comes from elsewhere in a file.
     pub fn light(&self) -> bool {
-        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetLooks { .. } | Edit::SetPoses { .. } => true, _ => false }
+        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetLooks { .. } | Edit::SetPoses { .. } | Edit::SetView { .. } => true, _ => false }
     }
 }
 
@@ -246,10 +276,12 @@ pub struct Track {
     /// The same.
     /// By lane, then by time, which is also the order to draw them in.
     pub titles: Vec<Title>,
+    /// By lane, then by time, too.
+    pub layers: Vec<Layer>,
 }
 
 impl Track {
-    pub fn new() -> Track { Track { clips: Vec::new(), music: Vec::new(), titles: Vec::new() } }
+    pub fn new() -> Track { Track { clips: Vec::new(), music: Vec::new(), titles: Vec::new(), layers: Vec::new() } }
     pub fn duration(&self) -> i64 {
         let mut t = 0;
         for c in self.clips.iter() { t += c.len; }
@@ -289,6 +321,13 @@ impl Track {
     pub fn sound(&self, id: u32) -> Option<usize> { self.music.iter().position(|s| s.id == id) }
     pub fn title(&self, id: u32) -> Option<usize> { self.titles.iter().position(|s| s.id == id) }
     pub fn lane(&self, lane: u32) -> Vec<Title> { self.titles.iter().filter(|t| t.lane == lane).cloned().collect() }
+    pub fn layer(&self, id: u32) -> Option<usize> { self.layers.iter().position(|l| l.clip.id == id) }
+    pub fn layer_lane(&self, lane: u32) -> Vec<Layer> { self.layers.iter().filter(|l| l.lane == lane).cloned().collect() }
+    fn put_layer(&mut self, layer: Layer) -> bool {
+        if !layer.valid() { return false; }
+        let below = self.layers.iter().take_while(|l| l.lane < layer.lane).count();
+        match place(&self.layer_lane(layer.lane), &layer) { Some(at) => { self.layers.insert(below + at, layer); true } None => false }
+    }
     fn place_title(&self, title: &Title) -> Option<usize> {
         let below = self.titles.iter().take_while(|t| t.lane < title.lane).count();
         Some(below + place(&self.lane(title.lane), title)?)
@@ -448,6 +487,47 @@ impl Track {
                 if seen.windows(2).any(|w| w[0] == w[1]) { return None; }
                 self.titles = all;
                 Some(Edit::SwapTitles { gone: ids, titles: old })
+            }
+            Edit::AddLayer { layer } => {
+                if self.layer(layer.clip.id).is_some() || !self.put_layer(layer) { return None; }
+                Some(Edit::DeleteLayer { id: layer.clip.id })
+            }
+            Edit::DeleteLayer { id } => {
+                let at = self.layer(id)?;
+                Some(Edit::AddLayer { layer: self.layers.remove(at) })
+            }
+            Edit::SetLayer { layer } => {
+                let at = self.layer(layer.clip.id)?;
+                let old = self.layers[at];
+                if old == layer || old.clip.media != layer.clip.media { return None; }
+                self.layers.remove(at);
+                if !self.put_layer(layer) { self.layers.insert(at, old); return None; }
+                Some(Edit::SetLayer { layer: old })
+            }
+            Edit::SetView { id, look, pose } => {
+                let at = self.layer(id)?;
+                let old = self.layers[at];
+                let new = Layer { clip: Clip { look, pose, ..old.clip }, ..old };
+                if new == old || !new.valid() { return None; }
+                self.layers[at] = new;
+                Some(Edit::SetView { id, look: old.clip.look, pose: old.clip.pose })
+            }
+            Edit::SplitLayer { id, offset, new } => {
+                let at = self.layer(id)?;
+                let old = self.layers[at];
+                if offset < MIN_LEN || old.clip.len - offset < MIN_LEN || self.layer(new).is_some() { return None; }
+                self.layers[at].clip.len = offset;
+                self.layers.insert(at + 1, Layer { start: old.start + offset, clip: Clip { id: new, from: old.clip.from + span(offset, old.clip.speed), len: old.clip.len - offset, ..old.clip }, ..old });
+                Some(Edit::JoinLayer { id })
+            }
+            Edit::JoinLayer { id } => {
+                let at = self.layer(id)?;
+                if at + 1 >= self.layers.len() { return None; }
+                let (a, b) = (self.layers[at], self.layers[at + 1]);
+                if a.lane != b.lane || a.clip.media != b.clip.media || a.clip.speed != b.clip.speed || a.end() != b.start || a.clip.from + a.clip.span() != b.clip.from { return None; }
+                self.layers.remove(at + 1);
+                self.layers[at].clip.len = a.clip.len + b.clip.len;
+                Some(Edit::SplitLayer { id, offset: a.clip.len, new: b.clip.id })
             }
         }
     }

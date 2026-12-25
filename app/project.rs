@@ -3,7 +3,7 @@
 use crate::json;
 use crate::json::Json;
 use crate::lang::tr;
-use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Look, Pose, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, PLAIN, STILL, STILL_LEN, TICKS, WHOLE};
+use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, LAYERS, PLAIN, STILL, STILL_LEN, TICKS, WHOLE};
 use crate::words::Word;
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
@@ -84,6 +84,7 @@ impl Project {
     fn fits(&self, edit: &Edit) -> bool {
         match edit {
             Edit::Insert { clip, .. } => self.shown(clip),
+            Edit::AddLayer { layer } | Edit::SetLayer { layer } => layer.start <= LONGEST && self.shown(&layer.clip),
             Edit::AddSound { sound } | Edit::SetSound { sound } => self.heard(sound.media) && self.inside(sound.media, sound.from, sound.len),
             Edit::Trim { at, from, len } => *at < self.track.clips.len() && self.shown(&Clip { from: *from, len: *len, ..self.track.clips[*at] }),
             Edit::SetSpeed { at, speed, len } => *at < self.track.clips.len() && self.shown(&Clip { speed: *speed, len: *len, ..self.track.clips[*at] }),
@@ -101,9 +102,31 @@ impl Project {
     }
     /// The whole of a file, or some seconds of a picture, put in at `at`.
     pub fn insert_media(&mut self, id: u32, at: usize) -> bool {
-        let (from, len) = match self.find(id) { Some(m) => if m.still { ((STILL - STILL_LEN) / 2, STILL_LEN) } else { (0, m.duration) }, None => return false };
-        let clip = Clip { id: self.id(), media: id, from, len, muted: false, volume: 100, speed: 100, join: None, look: PLAIN, pose: Pose::PLAIN };
-        self.run(Edit::Insert { at, clip })
+        match self.whole(id) { Some(clip) => self.run(Edit::Insert { at, clip }), None => false }
+    }
+    fn whole(&mut self, media: u32) -> Option<Clip> {
+        let m = self.find(media)?;
+        let (from, len) = if m.still { ((STILL - STILL_LEN) / 2, STILL_LEN) } else { (0, m.duration) };
+        Some(Clip { id: self.id(), media, from, len, muted: false, volume: 100, speed: 100, join: None, look: PLAIN, pose: Pose::PLAIN })
+    }
+    /// As much of a file as there is room for over the clips, half as large as the frame. It goes on `lane` if that is free at
+    /// `time` for a second or to the end, or else on another one that is; if none is, after what is on then.
+    pub fn insert_layer(&mut self, media: u32, time: i64, lane: u32) -> Option<u32> {
+        let last = self.track.duration();
+        let clip = self.whole(media)?;
+        let mut to = (lane, gap(&self.track.layer_lane(lane), time, last));
+        for l in (0..LAYERS).filter(|l| *l != lane).chain([lane]) {
+            let (start, end) = gap(&self.track.layer_lane(l), time, last);
+            if start == time && end - start >= TICKS.min(last - time) { to = (l, (start, end)); }
+        }
+        let (lane, (start, end)) = to;
+        let clip = Clip { len: clip.len.min(end - start), pose: Pose { scale: 50, ..clip.pose }, ..clip };
+        if self.run(Edit::AddLayer { layer: Layer { start, lane, clip } }) { Some(clip.id) } else { None }
+    }
+    pub fn split_layer(&mut self, id: u32, time: i64) -> Option<u32> {
+        let offset = time - self.track.layers[self.track.layer(id)?].start;
+        let new = self.id();
+        if self.run(Edit::SplitLayer { id, offset, new }) { Some(new) } else { None }
     }
     /// As much of a file's sound as there is room for, from `time` or the end of the sound that is on then, to the end
     /// of the clips or the next sound.
@@ -165,6 +188,12 @@ impl Project {
         let len = lasting(self.track.clips[at].span(), speed);
         self.run(Edit::SetSpeed { at, speed, len })
     }
+    /// The same for a layer, unless it would then reach into the next one.
+    pub fn set_layer_speed(&mut self, id: u32, speed: u32) -> bool {
+        let l = match self.track.layer(id) { Some(at) => self.track.layers[at], None => return false };
+        if speed < MIN_SPEED || speed > MAX_SPEED { return false; }
+        self.run(Edit::SetLayer { layer: Layer { clip: Clip { speed, len: lasting(l.clip.span(), speed), ..l.clip }, ..l } })
+    }
     pub fn undo(&mut self) -> bool {
         let titles = match self.history.next(true) { Some(e) => e.light(), None => false };
         let done = self.history.undo(&mut self.track);
@@ -178,7 +207,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 8,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 9,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -188,16 +217,14 @@ impl Project {
         }
         s.push_str("\n  ],\n  \"clips\": [");
         for (i, c) in self.track.clips.iter().enumerate() {
-            s.push_str(if i == 0 { "\n    " } else { ",\n    " });
-            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"speed\": {}", c.id, c.media, c.from, c.len, c.muted, c.volume, c.speed));
-            if let Some(j) = c.join { s.push_str(&format!(", \"join\": \"{}\", \"join_length\": {}", match j.kind { Kind::Dissolve => "dissolve", Kind::Black => "black" }, j.len)); }
-            if c.look != PLAIN { s.push_str(&format!(", \"look\": [{}, {}, {}, {}]", c.look[0], c.look[1], c.look[2], c.look[3])); }
-            let p = c.pose;
-            if p != Pose::PLAIN {
-                s.push_str(&format!(", \"pose\": {{\"x\": {}, \"y\": {}, \"scale\": {}, \"angle\": {}, \"opacity\": {}, \"crop\": [{}, {}, {}, {}], \"flip\": [{}, {}]}}",
-                    p.x, p.y, p.scale, p.angle, p.opacity, p.crop[0], p.crop[1], p.crop[2], p.crop[3], p.flip[0], p.flip[1]));
-            }
-            s.push('}');
+            s.push_str(if i == 0 { "\n    {" } else { ",\n    {" });
+            write_clip(c, &mut s);
+        }
+        s.push_str("\n  ],\n  \"layers\": [");
+        for (i, l) in self.track.layers.iter().enumerate() {
+            s.push_str(if i == 0 { "\n    {" } else { ",\n    {" });
+            s.push_str(&format!("\"start\": {}, \"lane\": {}, ", l.start, l.lane));
+            write_clip(&l.clip, &mut s);
         }
         s.push_str("\n  ],\n  \"music\": [");
         for (i, c) in self.track.music.iter().enumerate() {
@@ -220,7 +247,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) => {}
+            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -244,11 +271,7 @@ impl Project {
         let clips = root.get("clips").list()?;
         if clips.len() > 10_000 { return None; }
         for c in clips.iter() {
-            let clip = Clip {
-                id: small(c.get("id"))?, media: small(c.get("media"))?,
-                from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
-                volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?, look: look(c.get("look"))?, pose: pose(c.get("pose"))?,
-            };
+            let clip = read_clip(c, version)?;
             if !p.shown(&clip) { return None; }
             if clip.id > top { top = clip.id; }
             p.track.clips.push(clip);
@@ -256,6 +279,16 @@ impl Project {
         // i64 holds 400 years of ticks, so only a file made to do so can overflow the total.
         let mut total = 0i64;
         for c in p.track.clips.iter() { total = total.checked_add(c.len)?; }
+        if version >= 9 {
+            let layers = root.get("layers").list()?;
+            if layers.len() > 10_000 { return None; }
+            for c in layers.iter() {
+                let layer = Layer { start: c.get("start").int()?, lane: small(c.get("lane"))?, clip: read_clip(c, version)? };
+                if !p.fits(&Edit::AddLayer { layer }) || p.track.clips.iter().any(|c| c.id == layer.clip.id) { return None; }
+                p.track.apply(Edit::AddLayer { layer })?;
+                if layer.clip.id > top { top = layer.clip.id; }
+            }
+        }
         if version >= 2 {
             let music = root.get("music").list()?;
             if music.len() > 10_000 { return None; }
@@ -289,6 +322,25 @@ impl Project {
         p.next_id = top + 1;
         Some(p)
     }
+}
+/// All but the brace before it.
+fn write_clip(c: &Clip, s: &mut String) {
+    s.push_str(&format!("\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"speed\": {}", c.id, c.media, c.from, c.len, c.muted, c.volume, c.speed));
+    if let Some(j) = c.join { s.push_str(&format!(", \"join\": \"{}\", \"join_length\": {}", match j.kind { Kind::Dissolve => "dissolve", Kind::Black => "black" }, j.len)); }
+    if c.look != PLAIN { s.push_str(&format!(", \"look\": [{}, {}, {}, {}]", c.look[0], c.look[1], c.look[2], c.look[3])); }
+    let p = c.pose;
+    if p != Pose::PLAIN {
+        s.push_str(&format!(", \"pose\": {{\"x\": {}, \"y\": {}, \"scale\": {}, \"angle\": {}, \"opacity\": {}, \"crop\": [{}, {}, {}, {}], \"flip\": [{}, {}]}}",
+            p.x, p.y, p.scale, p.angle, p.opacity, p.crop[0], p.crop[1], p.crop[2], p.crop[3], p.flip[0], p.flip[1]));
+    }
+    s.push('}');
+}
+fn read_clip(c: &Json, version: i64) -> Option<Clip> {
+    Some(Clip {
+        id: small(c.get("id"))?, media: small(c.get("media"))?,
+        from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
+        volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?, look: look(c.get("look"))?, pose: pose(c.get("pose"))?,
+    })
 }
 /// The way from a folder to a file, or `None` if they have no drive or share in common.
 pub fn relative(folder: &str, path: &str) -> Option<String> {

@@ -25,7 +25,7 @@ use project::Project;
 use sequence::{captions, duration, music, plan};
 use std::sync::Arc;
 use std::time::Instant;
-use timeline::{from_100ns, Edit, Join, Kind, Pose, Sound, Title, FADE, TICKS};
+use timeline::{from_100ns, Clip, Edit, Join, Kind, Layer, Pose, Sound, Title, FADE, TICKS};
 
 fn add(p: &mut Project, path: &str) -> u32 {
     let m = platform::Media::open(path, 1).ok().unwrap();
@@ -629,9 +629,9 @@ fn joins() {
         for i in 0..5i64 {
             let t = c.start + (c.end - c.start) * (i * 2 + 1) / 10;
             let mut s = [source::Source::new(), source::Source::new()];
-            let mut pics = [None, None];
+            let mut pics = [None; sequence::RUNS];
             for r in 0..2 { s[r].start(q.runs[r].clone(), t); pics[r] = s[r].next(); }
-            for x in pics.iter() { let x: sequence::Pic = x.unwrap(); assert!(x.at <= t + 1000 && t < x.until + 1000); }
+            for x in pics[..2].iter() { let x: sequence::Pic = x.unwrap(); assert!(x.at <= t + 1000 && t < x.until + 1000); }
             let mut quads = Vec::new();
             assert!(q.draw(&mut quads, t, &pics, 0.0, 0.0, 160.0, 90.0));
             let got = read(&quads);
@@ -647,7 +647,7 @@ fn joins() {
                 if off > worst { worst = off; }
             }
             checked += 1;
-            for x in pics.iter() { drop_pic(x.unwrap()); }
+            for x in pics.into_iter().flatten() { drop_pic(x); }
         }
     }
     println!("{} moments in {} transitions: colors at most {} of 255 off", checked, q.crosses.len(), worst);
@@ -958,6 +958,106 @@ fn joins_played() {
     assert!(blank == 0 && seen > 40);
     settle(&mut v);
 }
+/// Pictures over the clips: what covers what, what is heard, and when they come and go in an export.
+fn layers() {
+    let mut p = Project::new();
+    let base = p.add_picture("media/photo.jpg", 4000, 3000);
+    let (a, b) = (p.add_picture("media/grad.png", 64, 36), p.add_picture("media/clear.png", 64, 36));
+    assert!(p.insert_media(base, 0));
+    let one = p.insert_layer(a, 0, 0).unwrap();
+    let two = p.insert_layer(b, 0, 1).unwrap();
+    // The first in the left half and a bit further, half to be seen through; the second over its right part.
+    assert!(p.run(Edit::SetView { id: one, look: [0; 4], pose: Pose { x: 3000, opacity: 50, ..Pose { scale: 50, ..Pose::PLAIN } } }));
+    assert!(p.run(Edit::SetView { id: two, look: [0; 4], pose: Pose { x: 6000, y: 6000, scale: 50, ..Pose::PLAIN } }));
+    let (w, h) = (320u32, 180u32);
+    let shot = |p: &Project, t: i64| {
+        let mut v = Player::new();
+        v.load(plan(p), music(p), t);
+        settle(&mut v);
+        let mut quads = Vec::new();
+        assert!(v.draw(&mut quads, 0.0, 0.0, w as f32, h as f32));
+        seen(&quads, w, h)
+    };
+    // Each alone over black, and how much of what is under it is let through: what a white one leaves of itself.
+    let alone = |id: u32| { let mut q = Project::read(&p.write("")).unwrap(); for l in p.track.layers.iter() { if l.clip.id != id { q.run(Edit::DeleteLayer { id: l.clip.id }); } } let c = q.track.clips[0]; q.run(Edit::SetPoses { at: 0, poses: vec![Pose { opacity: 0, ..c.pose }] }); shot(&q, SECOND) };
+    let under = shot(&{ let mut q = Project::read(&p.write("")).unwrap(); for l in p.track.layers.iter() { q.run(Edit::DeleteLayer { id: l.clip.id }); } q }, SECOND);
+    let (first, second, all) = (alone(one), alone(two), shot(&p, SECOND));
+    let mut worst = 0.0f64;
+    for i in 0..all.len() {
+        let (x, y) = ((i as u32 % w) as f64 + 0.5, (i as u32 / w) as f64 + 0.5);
+        let inside = |mx: f64, my: f64| (x - mx).abs() < 80.0 && (y - my).abs() < 45.0;
+        let through1 = if inside(96.0, 90.0) { 0.5 } else { 1.0 };
+        let through2 = if inside(192.0, 108.0) { 1.0 - second[i][0] / 200.0 } else { 1.0 }; // it is 200 times its opacity
+        for j in 0..3 { worst = worst.max((all[i][j] - ((under[i][j] * through1 + first[i][j]) * through2 + second[i][j])).abs()); }
+    }
+    println!("two layers over a picture: at most {:.1} of 255 off", worst);
+    assert!(worst <= 3.0);
+    // The sound of a layer is that of the same file laid under the clips.
+    let mut p = Project::new();
+    let (v, m) = (add(&mut p, "media/bench60.mp4"), add(&mut p, "media/voice.mp4"));
+    assert!(p.insert_media(v, 0) && p.run(Edit::Trim { at: 0, from: 0, len: 6 * TICKS }));
+    let mixed = |p: &Project| { let mut x = mixer::Mixer::new(); let mut out = vec![0.0f32; 48_000 * 12]; x.start(&plan(p), Arc::new(music(p)), 0); x.fill(&mut out, 48_000 * 6); out };
+    let plain = mixed(&p);
+    let mut q = Project::read(&p.write("")).unwrap();
+    let s = q.insert_music(m, TICKS).unwrap();
+    let over = p.insert_layer(m, TICKS, 0).unwrap();
+    assert!(q.track.music[q.track.sound(s).unwrap()].len == p.track.layers[0].clip.len);
+    let (a, b) = (mixed(&p), mixed(&q));
+    let far = |a: &Vec<f32>, b: &Vec<f32>| a.iter().zip(b.iter()).fold(0.0f32, |w, (x, y)| w.max((x - y).abs()));
+    println!("its sound: {:.4} louder at most, {:.6} from the same as music", far(&a, &plain), far(&a, &b));
+    assert!(far(&a, &plain) > 0.05 && far(&a, &b) < 0.001);
+    let l = p.track.layers[p.track.layer(over).unwrap()];
+    assert!(p.run(Edit::SetLayer { layer: Layer { clip: Clip { muted: true, ..l.clip }, ..l } }) && far(&mixed(&p), &plain) == 0.0);
+    // White squares over a silent video: in the left half from 0.5 to 2 s, and in the right one from 1 to 1.5 s.
+    let mut p = Project::new();
+    let (v, t) = (add(&mut p, "media/vfr_silent.mp4"), add(&mut p, "media/hd60.mp4"));
+    assert!(p.insert_media(v, 0) && p.run(Edit::SetPoses { at: 0, poses: vec![Pose { opacity: 0, ..Pose::PLAIN }] }));
+    for (lane, x, start, len) in [(0u32, 2500, 1i64, 3i64), (1, 7500, 2, 1)] {
+        let id = p.insert_layer(t, 0, lane).unwrap();
+        let l = p.track.layers[p.track.layer(id).unwrap()];
+        assert!(p.run(Edit::SetLayer { layer: Layer { start: start * TICKS / 2, clip: Clip { len: len * TICKS / 2, pose: Pose { x, scale: 40, ..Pose::PLAIN }, ..l.clip }, ..l } }));
+    }
+    let e = Export::start(plan(&p), music(&p), captions(&p), "layers.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
+}
+fn settle(v: &mut Player) -> u128 {
+    let s = Instant::now();
+    while !v.settled() { v.advance(false); assert!(s.elapsed().as_secs() < 5); std::thread::sleep(std::time::Duration::from_micros(300)); }
+    s.elapsed().as_millis()
+}
+/// Three 1080p60 videos at once, played and jumped in.
+fn stacked() {
+    let mut p = Project::new();
+    let all = [add(&mut p, "media/bench60.mp4"), add(&mut p, "media/hd60.mp4"), add(&mut p, "media/fs.mp4")];
+    assert!(p.insert_media(all[0], 0) && p.run(Edit::Trim { at: 0, from: 0, len: 10 * TICKS }));
+    let mut v = Player::new();
+    v.load(plan(&p), music(&p), 0);
+    settle(&mut v);
+    let one = platform::memory();
+    for i in 1..3usize { assert!(p.insert_layer(all[i], 0, i as u32 - 1).is_some()); }
+    v.load(plan(&p), music(&p), 0);
+    settle(&mut v);
+    v.set_playing(true);
+    let start = Instant::now();
+    let mut quads = Vec::new();
+    let (mut most, mut vram, mut n) = (0, 0, 0u32);
+    while v.playing() {
+        assert!(start.elapsed().as_secs() < 14);
+        v.advance(false);
+        quads.clear();
+        assert!(v.draw(&mut quads, 0.0, 0.0, 160.0, 90.0) && quads.len() == 3);
+        n += 1;
+        if n % 64 == 0 { let m = platform::memory(); most = most.max(m.private_ws); vram = vram.max(m.vram); }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    v.report();
+    println!("three videos: {} MB and {} MB of video memory at most; one standing still: {} and {}", most / 1_000_000, vram / 1_000_000, one.private_ws / 1_000_000, one.vram / 1_000_000);
+    assert!(v.skipped() <= 9 && most < 400_000_000); // 0.5 % of 1800
+    let mut took: Vec<u128> = (0..40i64).map(|i| { v.seek(v.duration() / 41 * (i * 17 % 41)); settle(&mut v) }).collect();
+    took.sort();
+    println!("seeks: {} ms in the middle, {} at most", took[20], took[39]);
+}
 /// The sound device goes away while it plays, then all of them do, then one is back: the playhead goes on at its speed.
 fn losing() {
     let mut p = Project::new();
@@ -989,7 +1089,7 @@ fn losing() {
     assert!(v.playing() && behind < 1_000);
 }
 
-/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing`, `joined`, `scrubbing`, `losing` and `light`, which measure.
+/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing`, `joined`, `stacked`, `scrubbing`, `losing` and `light`, which measure.
 fn main() {
     let part = std::env::args().nth(1);
     let on = |name: &str| match &part { Some(p) => p.as_str() == name, None => true };
@@ -1002,6 +1102,8 @@ fn main() {
     if on("voice") { with_speeds("voice"); }
     if on("joins") { joins(); joined_sound(); looks(); }
     if on("poses") { poses(); stills(); }
+    if on("layers") { layers(); }
+    if on("stacked") { stacked(); }
     if on("joined") { joins_played(); }
     if on("losing") { losing(); }
     if on("light") { light_copies(); }
