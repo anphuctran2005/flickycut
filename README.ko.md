@@ -1,0 +1,58 @@
+# rattle-edit
+
+[English](README.md) | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | **한국어** | [日本語](README.ja.md)
+
+[Rattle](https://github.com/anthropics/rattle)로 작성한 Windows 11용 경량 동영상 편집기입니다. 메모리를 적게 쓰고, 빠르고, 쓰기 쉬운 편집기를 목표로 합니다.
+
+**상태:** 동영상을 잇고, 자르고, 나누고, 순서를 바꿀 수 있습니다. 속도, 음량, 색상을 조절하고 장면 전환, 배경 음악, 자막을 넣어 MP4로 내보낼 수 있습니다. 지금까지는 NVIDIA GPU가 있는 PC 한 대에서만 테스트했습니다. 앱 화면은 아직 베트남어만 지원하므로, 아래에 각 버튼의 베트남어 이름을 함께 적었습니다.
+
+## 사용법
+
+동영상을 창으로 끌어다 놓으세요. 타임라인에서 클립을 끌면 위치가 바뀌고, 가장자리를 끌면 길이가 잘립니다.
+
+- **장면 전환:** 두 클립 사이의 둥근 **+** 버튼을 누르면 디졸브가 추가됩니다. 다시 누르면 디졸브(**Hòa tan**)나 검은 화면을 거치는 전환(**Qua đen**)을 고르고, 길이를 0.2~2초로 정하거나 삭제할 수 있습니다. 동영상 전체 길이는 변하지 않습니다.
+- **색상:** 클립을 선택하고 동영상 아래의 **Màu**를 누르세요. 밝기, 대비, 채도, 색온도 슬라이더와 흑백, 따뜻하게, 차갑게, 선명하게의 네 가지 프리셋이 있습니다. **Cho mọi clip**은 모든 클립에 같은 색상을 적용합니다.
+- **자막:** **+ Chữ**를 누르면 재생 헤드 위치에 글자가 추가됩니다. 왼쪽 패널에서 내용을 입력하고, 화면 위의 글자를 끌어 위치를 정하세요. 최대 세 개를 동시에 표시할 수 있습니다. 타임라인에서 위아래로 끌면 트랙이 바뀌며, 위쪽 트랙이 아래쪽 트랙을 덮습니다.
+- **음악:** 음악 파일(MP3, M4A, WAV 등)을 클립 아래 트랙으로 끌어다 놓으세요. 동영상을 놓으면 소리만 사용합니다. **Nhỏ dần**은 마지막 2초 동안 음악을 서서히 줄입니다.
+- **속도:** 클립을 선택하고 **Tốc độ** 슬라이더를 끌어 0.25배에서 4배까지 조절하세요. 소리의 높낮이는 그대로 유지됩니다.
+- **화면 비율:** 동영상 아래의 **16:9 / 9:16** 버튼으로 가로와 세로를 바꿉니다.
+
+탐색이 느린 동영상은 앱이 미리보기용 경량 사본을 자동으로 만들며, 진행률은 위쪽 막대에 표시됩니다. 내보낼 때는 항상 원본을 사용합니다. 경량 사본과 썸네일은 `%LOCALAPPDATA%\RattleEdit\cache`에 최대 2 GB까지 저장되며, 언제든지 지워도 됩니다.
+
+| 키 | 기능 |
+|---|---|
+| Space | 재생, 일시 정지 |
+| Ctrl+B | 재생 헤드에서 나누기 |
+| Delete, M | 선택 항목 삭제, 음소거 |
+| Esc | 자막 입력 마치기 |
+| Ctrl+Z, Ctrl+Y | 실행 취소, 다시 실행 |
+| ←, → | 한 프레임 뒤로, 앞으로 |
+| Ctrl+I, Ctrl+E | 동영상 추가, MP4로 내보내기 |
+| Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N | 저장, 다른 이름으로 저장, 열기, 새 프로젝트 |
+| Ctrl+마우스 휠 | 타임라인 확대, 축소 |
+
+## 빌드
+
+Windows 11 x86-64가 필요합니다. 테스트를 실행하려면 `PATH`에 `ffmpeg`가 있어야 하고, `numpy`가 설치된 Python도 필요합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 도구 모음 두 개를 내려받고 SHA-256 확인
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # out\rattleedit.exe 생성
+powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # 테스트용 미디어 생성
+powershell -ExecutionPolicy Bypass -File tests\run.ps1           # 테스트 실행
+```
+
+이 프로젝트는 [rattle-foundation](https://github.com/rattle-foundation/rattle) 커뮤니티가 만든 Windows용 Rattle을 사용합니다. Anthropic이 만든 것이 아니며 감사를 받지 않았습니다. Windows에서는 프로그램에 대해 아무것도 증명하지 않습니다.
+
+## 구조
+
+| 폴더 | 내용 |
+|---|---|
+| `app/` | Rattle로 작성한 앱 |
+| `platform/` | `re_platform.dll`: 창, Direct3D 11, Media Foundation, WASAPI |
+| `tests/`, `tools/` | 테스트, 테스트용 미디어, 빌드 스크립트 |
+| `docs/` | [설계](docs/superpowers/specs/2026-12-24-rattleedit-design.md), 계획, 단계별 측정 결과 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (베트남어) |
+
+## 라이선스
+
+이 프로젝트의 소스 코드는 [MIT 라이선스](LICENSE)를 따릅니다. Rattle과 llvm-mingw는 따로 내려받으며 각자의 라이선스가 적용됩니다.

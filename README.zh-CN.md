@@ -1,0 +1,58 @@
+# rattle-edit
+
+[English](README.md) | [Tiếng Việt](README.vi.md) | **简体中文** | [한국어](README.ko.md) | [日本語](README.ja.md)
+
+一款适用于 Windows 11 的轻量视频编辑器，使用 [Rattle](https://github.com/anthropics/rattle) 编写。目标是占用内存少、速度快、简单易用。
+
+**状态：** 可以拼接、裁剪、拆分和排列视频，调整速度、音量和颜色，添加转场、背景音乐和文字，并导出 MP4。目前只在一台配备 NVIDIA 显卡的电脑上测试过。应用界面目前只有越南语，因此下文会标出各按钮的越南语名称。
+
+## 使用方法
+
+把视频拖入窗口。在时间线上，拖动片段可移动位置，拖动边缘可裁剪。
+
+- **转场：** 点击两个片段之间的圆形 **+** 按钮，添加叠化效果。再次点击可选择叠化（**Hòa tan**）或经黑场过渡（**Qua đen**），设置 0.2 到 2 秒的时长，或将其删除。视频总时长不变。
+- **颜色：** 选中片段，点击视频下方的 **Màu**。可调节亮度、对比度、饱和度和冷暖，并有黑白、暖色、冷色、鲜艳四种预设。**Cho mọi clip** 会把颜色应用到所有片段。
+- **文字：** 点击 **+ Chữ** 在播放头处添加文字，在左侧面板中输入内容，在画面上拖动文字可调整位置。最多可同时显示三段文字。在时间线上向上或向下拖动文字可更换轨道，上方轨道会盖住下方轨道。
+- **音乐：** 把音乐（MP3、M4A、WAV 等）拖到片段下方的轨道。如果拖入的是视频，则只使用其声音。**Nhỏ dần** 让音乐在最后 2 秒淡出。
+- **速度：** 选中片段，拖动 **Tốc độ** 滑块，范围为 0.25x 到 4x。声音的音高保持不变。
+- **画面比例：** 视频下方的 **16:9 / 9:16** 按钮可切换横屏或竖屏。
+
+如果某个视频定位较慢，应用会自动生成一份轻量副本用于预览，进度显示在顶栏。导出时始终使用原始视频。轻量副本和缩略图保存在 `%LOCALAPPDATA%\RattleEdit\cache`，最多占用 2 GB，可随时删除。
+
+| 按键 | 功能 |
+|---|---|
+| Space | 播放、暂停 |
+| Ctrl+B | 在播放头处拆分 |
+| Delete, M | 删除所选内容、静音 |
+| Esc | 结束文字输入 |
+| Ctrl+Z, Ctrl+Y | 撤销、重做 |
+| ←, → | 后退、前进一帧 |
+| Ctrl+I, Ctrl+E | 添加视频、导出 MP4 |
+| Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N | 保存、另存为、打开、新建项目 |
+| Ctrl+鼠标滚轮 | 缩放时间线 |
+
+## 构建
+
+需要 Windows 11 x86-64。运行测试还需要 `PATH` 中有 `ffmpeg`，以及装有 `numpy` 的 Python。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 下载两套工具链并校验 SHA-256
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # 生成 out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # 生成测试素材
+powershell -ExecutionPolicy Bypass -File tests\run.ps1           # 运行测试
+```
+
+本项目使用 [rattle-foundation](https://github.com/rattle-foundation/rattle) 社区提供的 Windows 版 Rattle。它并非由 Anthropic 制作，也未经审计。在 Windows 上，它不对程序做任何证明。
+
+## 目录结构
+
+| 目录 | 内容 |
+|---|---|
+| `app/` | 应用本身，使用 Rattle 编写 |
+| `platform/` | `re_platform.dll`：窗口、Direct3D 11、Media Foundation、WASAPI |
+| `tests/`, `tools/` | 测试、测试素材、构建脚本 |
+| `docs/` | [设计文档](docs/superpowers/specs/2026-12-24-rattleedit-design.md)、计划，以及各阶段的测量结果 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md)（越南语） |
+
+## 许可证
+
+本项目源代码采用 [MIT 许可证](LICENSE)。Rattle 和 llvm-mingw 需另行下载，各有其许可证。

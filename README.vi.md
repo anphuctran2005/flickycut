@@ -1,0 +1,58 @@
+# rattle-edit
+
+[English](README.md) | **Tiếng Việt** | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
+
+Trình sửa video nhẹ cho Windows 11, viết bằng [Rattle](https://github.com/anthropics/rattle). Mục tiêu: ít RAM, nhanh, dễ dùng.
+
+**Trạng thái:** ghép, cắt, tách, sắp xếp video, đổi tốc độ, âm lượng và màu, thêm chuyển cảnh, nhạc nền và chữ, xuất MP4 được. Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện chỉ có tiếng Việt.
+
+## Dùng
+
+Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt.
+
+- **Chuyển cảnh:** bấm nút tròn **+** giữa hai clip để thêm hòa tan. Bấm lần nữa để chọn **Hòa tan** hoặc **Qua đen**, đổi thời lượng từ 0,2 đến 2 giây, hoặc xóa. Độ dài video không đổi.
+- **Màu:** chọn clip rồi bấm **Màu** dưới video. Có thanh chỉnh sáng, tương phản, đậm màu, ấm lạnh và bốn bộ lọc: đen trắng, ấm, lạnh, rực. **Cho mọi clip** dùng màu đó cho tất cả.
+- **Chữ:** bấm **+ Chữ** để đặt chữ tại đầu phát, gõ nội dung ở bảng bên trái, kéo chữ trên video để đổi chỗ. Tối đa ba chữ hiện cùng lúc. Trên timeline, kéo chữ lên hoặc xuống để đổi dải; dải trên đè lên dải dưới.
+- **Nhạc:** kéo nhạc (MP3, M4A, WAV...) vào dải bên dưới các clip; thả một video vào đó thì chỉ lấy tiếng. **Nhỏ dần** làm nhạc tắt dần trong 2 giây cuối.
+- **Tốc độ:** chọn clip rồi kéo thanh **Tốc độ**, từ 0,25x đến 4x. Tiếng giữ nguyên cao độ.
+- **Khung hình:** nút **16:9 / 9:16** dưới video đổi khung ngang hoặc dọc.
+
+Video nào tua chậm thì app tự tạo một bản nhẹ để xem trước, tiến độ hiện ở thanh trên cùng. File xuất luôn lấy từ video gốc. Bản nhẹ và ảnh thu nhỏ nằm trong `%LOCALAPPDATA%\RattleEdit\cache`, tối đa 2 GB, xóa lúc nào cũng được.
+
+| Phím | Việc |
+|---|---|
+| Space | Phát, dừng |
+| Ctrl+B | Tách tại đầu phát |
+| Delete, M | Xóa phần đã chọn, tắt tiếng |
+| Esc | Gõ xong chữ |
+| Ctrl+Z, Ctrl+Y | Hoàn tác, làm lại |
+| ←, → | Lùi, tiến một khung |
+| Ctrl+I, Ctrl+E | Thêm video, xuất MP4 |
+| Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N | Lưu, lưu tên khác, mở, project mới |
+| Ctrl+lăn chuột | Thu phóng timeline |
+
+## Build
+
+Cần Windows 11 x86-64. Để chạy test cần thêm `ffmpeg` trên `PATH` và Python có `numpy`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # tải hai bộ công cụ, kiểm tra SHA-256
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # tạo out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # tạo file thử
+powershell -ExecutionPolicy Bypass -File tests\run.ps1           # chạy test
+```
+
+Dự án dùng bản Rattle cho Windows của cộng đồng [rattle-foundation](https://github.com/rattle-foundation/rattle), không phải của Anthropic và chưa được audit. Trên Windows bản này không chứng minh gì về chương trình.
+
+## Cấu trúc
+
+| Thư mục | Nội dung |
+|---|---|
+| `app/` | Ứng dụng, viết bằng Rattle |
+| `platform/` | `re_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
+| `tests/`, `tools/` | Test, file thử, script build |
+| `docs/` | [Thiết kế](docs/superpowers/specs/2026-12-24-rattleedit-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) |
+
+## Giấy phép
+
+Mã nguồn của dự án theo [giấy phép MIT](LICENSE). Rattle và llvm-mingw được tải riêng và có giấy phép của chúng.

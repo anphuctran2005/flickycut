@@ -1,0 +1,58 @@
+# rattle-edit
+
+[English](README.md) | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | **日本語**
+
+[Rattle](https://github.com/anthropics/rattle) で書かれた、Windows 11 向けの軽量な動画編集ソフトです。メモリ使用量が少なく、速く、使いやすいことを目指しています。
+
+**現状:** 動画の結合、カット、分割、並べ替え、速度・音量・色の調整、トランジション・BGM・テキストの追加、MP4 への書き出しができます。動作確認は、今のところ NVIDIA GPU を搭載した PC 1 台のみです。アプリの画面はベトナム語のみのため、以下では各ボタンのベトナム語表記を併記しています。
+
+## 使い方
+
+動画をウィンドウにドラッグします。タイムラインでは、クリップをドラッグすると移動、端をドラッグするとトリミングできます。
+
+- **トランジション:** 2 つのクリップの間にある丸い **+** ボタンを押すと、ディゾルブが追加されます。もう一度押すと、ディゾルブ（**Hòa tan**）か黒を挟む切り替え（**Qua đen**）を選び、長さを 0.2～2 秒で設定したり、削除したりできます。動画全体の長さは変わりません。
+- **色:** クリップを選び、動画の下の **Màu** を押します。明るさ、コントラスト、彩度、色温度のスライダーと、白黒、暖色、寒色、鮮やかの 4 つのプリセットがあります。**Cho mọi clip** を押すと、すべてのクリップに同じ色を適用します。
+- **テキスト:** **+ Chữ** を押すと再生ヘッドの位置に文字が追加されます。左のパネルで入力し、画面上の文字をドラッグして配置します。同時に 3 つまで表示できます。タイムラインで上下にドラッグするとトラックが変わり、上のトラックが手前に表示されます。
+- **音楽:** 音楽ファイル（MP3、M4A、WAV など）をクリップの下のトラックにドラッグします。動画をドロップした場合は音声だけを使います。**Nhỏ dần** を押すと、最後の 2 秒でフェードアウトします。
+- **速度:** クリップを選び、**Tốc độ** スライダーを 0.25 倍から 4 倍の間で動かします。音の高さは変わりません。
+- **画面比率:** 動画の下の **16:9 / 9:16** ボタンで横長と縦長を切り替えます。
+
+シークが遅い動画については、プレビュー用の軽量コピーを自動で作成し、進み具合を上部のバーに表示します。書き出しには常に元の動画を使います。軽量コピーとサムネイルは `%LOCALAPPDATA%\RattleEdit\cache` に最大 2 GB まで保存され、いつでも削除できます。
+
+| キー | 操作 |
+|---|---|
+| Space | 再生、一時停止 |
+| Ctrl+B | 再生ヘッドの位置で分割 |
+| Delete, M | 選択部分を削除、ミュート |
+| Esc | テキストの入力を終える |
+| Ctrl+Z, Ctrl+Y | 元に戻す、やり直す |
+| ←, → | 1 フレーム戻る、進む |
+| Ctrl+I, Ctrl+E | 動画を追加、MP4 に書き出す |
+| Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N | 保存、名前を付けて保存、開く、新規プロジェクト |
+| Ctrl+マウスホイール | タイムラインの拡大、縮小 |
+
+## ビルド
+
+Windows 11 x86-64 が必要です。テストの実行には、`PATH` の通った `ffmpeg` と、`numpy` を入れた Python も必要です。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 2 つのツールチェーンを取得し、SHA-256 を確認
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # out\rattleedit.exe を作成
+powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # テスト用メディアを作成
+powershell -ExecutionPolicy Bypass -File tests\run.ps1           # テストを実行
+```
+
+このプロジェクトは、[rattle-foundation](https://github.com/rattle-foundation/rattle) コミュニティによる Windows 版 Rattle を使っています。Anthropic が作成したものではなく、監査も受けていません。Windows では、プログラムについて何も証明しません。
+
+## 構成
+
+| フォルダー | 内容 |
+|---|---|
+| `app/` | アプリ本体（Rattle で記述） |
+| `platform/` | `re_platform.dll`: ウィンドウ、Direct3D 11、Media Foundation、WASAPI |
+| `tests/`, `tools/` | テスト、テスト用メディア、ビルドスクリプト |
+| `docs/` | [設計](docs/superpowers/specs/2026-12-24-rattleedit-design.md)、計画、各段階の測定結果 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md)（ベトナム語） |
+
+## ライセンス
+
+このプロジェクトのソースコードは [MIT ライセンス](LICENSE) です。Rattle と llvm-mingw は別途ダウンロードされ、それぞれのライセンスが適用されます。

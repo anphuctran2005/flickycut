@@ -1,53 +1,58 @@
 # rattle-edit
 
-Trình sửa video nhẹ cho Windows 11, viết bằng [Rattle](https://github.com/anthropics/rattle). Mục tiêu: ít RAM, nhanh, dễ dùng.
+**English** | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
 
-**Trạng thái:** ghép, cắt, tách, sắp xếp video, thêm nhạc nền và chữ, chỉnh âm lượng, đổi tốc độ clip và xuất MP4 được. Đang làm giai đoạn 3; chưa có hiệu ứng, chuyển cảnh.
+A light video editor for Windows 11, written in [Rattle](https://github.com/anthropics/rattle). It aims to use little memory, be fast, and be easy to use.
 
-## Dùng
+**Status:** you can join, cut, split and reorder videos, change their speed, volume and colors, add transitions, background music and titles, and export to MP4. It has only been tested on one PC with an NVIDIA GPU so far. The app itself is in Vietnamese only, so this page gives the Vietnamese label of each button.
 
-Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt. Kéo nhạc (MP3, M4A, WAV...) vào dải bên dưới các clip; thả một video vào đó thì chỉ lấy tiếng. Chọn nhạc rồi bấm **Nhỏ dần** để tiếng tắt dần trong 2 giây cuối.
+## Using it
 
-Chọn một clip rồi kéo thanh **Tốc độ** để chạy chậm hoặc nhanh, từ 0,25x đến 4x. Tiếng giữ nguyên cao độ.
+Drag videos into the window. On the timeline, drag a clip to move it and drag its edges to trim it.
 
-Video nào tua chậm thì app tự tạo một bản nhẹ để xem trước, tiến độ hiện ở thanh trên cùng. File xuất luôn lấy từ video gốc. Bản nhẹ và ảnh thu nhỏ nằm trong `%LOCALAPPDATA%\RattleEdit\cache`, tối đa 2 GB, xóa lúc nào cũng được.
+- **Transitions:** press the round **+** button between two clips to add a dissolve. Press it again to choose a dissolve (**Hòa tan**) or a fade through black (**Qua đen**), set a length of 0.2 to 2 seconds, or remove it. The length of the video stays the same.
+- **Colors:** select a clip and press **Màu** under the video. There are sliders for brightness, contrast, saturation and warmth, and four presets: black and white, warm, cool, vivid. **Cho mọi clip** applies the colors to every clip.
+- **Titles:** press **+ Chữ** to put text at the playhead, type in the panel on the left, and drag the text on the video to place it. Up to three titles can be on at once. On the timeline, drag a title up or down to change its lane; higher lanes are drawn on top.
+- **Music:** drag music (MP3, M4A, WAV...) onto the lane below the clips. If you drop a video there, only its sound is used. **Nhỏ dần** fades the music out over its last 2 seconds.
+- **Speed:** select a clip and drag the **Tốc độ** slider, from 0.25x to 4x. The pitch of the sound stays the same.
+- **Frame:** the **16:9 / 9:16** button under the video switches between landscape and portrait.
 
-Bấm **+ Chữ** để đặt chữ tại đầu phát, gõ nội dung ở bảng bên trái, kéo chữ trên video để đổi chỗ, kéo mép trên timeline để đổi thời lượng. Nút **16:9 / 9:16** dưới video đổi khung ngang hoặc dọc.
+When a video is slow to seek in, the app makes a light copy of it for the preview and shows the progress in the top bar. Exports always use the original. Light copies and thumbnails are kept in `%LOCALAPPDATA%\RattleEdit\cache`, up to 2 GB, and can be deleted at any time.
 
-| Phím | Việc |
+| Key | Action |
 |---|---|
-| Space | Phát, dừng |
-| Ctrl+B | Tách tại đầu phát |
-| Delete, M | Xóa phần đã chọn, tắt tiếng |
-| Esc | Gõ xong chữ |
-| Ctrl+Z, Ctrl+Y | Hoàn tác, làm lại |
-| ←, → | Lùi, tiến một khung |
-| Ctrl+I, Ctrl+E | Thêm video, xuất MP4 |
-| Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N | Lưu, lưu tên khác, mở, project mới |
-| Ctrl+lăn chuột | Thu phóng timeline |
+| Space | Play, pause |
+| Ctrl+B | Split at the playhead |
+| Delete, M | Delete the selection, mute |
+| Esc | Finish typing a title |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| ←, → | Back, forward one frame |
+| Ctrl+I, Ctrl+E | Add videos, export to MP4 |
+| Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N | Save, save as, open, new project |
+| Ctrl+mouse wheel | Zoom the timeline |
 
-Dự án dùng bản Rattle cho Windows của cộng đồng [rattle-foundation](https://github.com/rattle-foundation/rattle), không phải của Anthropic và chưa được audit. Trên Windows bản này không chứng minh gì về chương trình.
+## Building
 
-## Giấy phép
-
-Mã nguồn của dự án theo [giấy phép MIT](LICENSE). Rattle và llvm-mingw được tải riêng và có giấy phép của chúng.
-
-## Build
-
-Cần Windows 11 x86-64 và `ffmpeg` trên `PATH` và Python có `numpy` (chỉ để tạo file thử và chạy test).
+You need Windows 11 x86-64. The tests also need `ffmpeg` on the `PATH` and Python with `numpy`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup.ps1        # tải hai bộ công cụ, kiểm tra SHA-256
-powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3    # tạo out\rattleedit.exe
-powershell -ExecutionPolicy Bypass -File tests\make-media.ps1   # tạo file thử
-powershell -ExecutionPolicy Bypass -File tests\run.ps1          # chạy test
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # download the two toolchains and check their SHA-256
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -O3     # build out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # make the test media
+powershell -ExecutionPolicy Bypass -File tests\run.ps1           # run the tests
 ```
 
-## Cấu trúc
+The project uses the Windows build of Rattle by the [rattle-foundation](https://github.com/rattle-foundation/rattle) community. It is not made by Anthropic and has not been audited. On Windows it proves nothing about the program.
 
-| Thư mục | Nội dung |
+## Layout
+
+| Folder | Contents |
 |---|---|
-| `app/` | Ứng dụng, viết bằng Rattle |
-| `platform/` | `re_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
-| `tests/`, `tools/` | Test, file thử, script build |
-| `docs/` | [Thiết kế](docs/superpowers/specs/2026-12-24-rattleedit-design.md), kế hoạch, số đo [giai đoạn 1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md) |
+| `app/` | The app, written in Rattle |
+| `platform/` | `re_platform.dll`: window, Direct3D 11, Media Foundation, WASAPI |
+| `tests/`, `tools/` | Tests, test media, build scripts |
+| `docs/` | [Design](docs/superpowers/specs/2026-12-24-rattleedit-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (in Vietnamese) |
+
+## License
+
+The source code is under the [MIT license](LICENSE). Rattle and llvm-mingw are downloaded separately and have their own licenses.
