@@ -8,7 +8,7 @@
 #include <dxgi1_4.h>
 #include <string>
 #include <utility>
-#include "re_platform.h"
+#include "fc_platform.h"
 
 template <class T> struct Com {
     T* p = nullptr;
@@ -34,7 +34,7 @@ struct Lock {
 // Holds D3D's own device lock, so that a sequence of immediate-context calls is not interleaved.
 struct GpuLock { GpuLock(); ~GpuLock(); GpuLock(const GpuLock&) = delete; };
 
-int32_t fail(const char* what, HRESULT hr, int32_t code = RE_FAIL);
+int32_t fail(const char* what, HRESULT hr, int32_t code = FC_FAIL);
 std::wstring widen(const char* s, size_t n);
 size_t narrow(const std::wstring& s, char* out, size_t cap);
 void com_thread();
@@ -53,7 +53,7 @@ void render_destroy();
 uint64_t tex_add(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID3D11ShaderResourceView> b);
 bool tex_remove(uint64_t h);
 // The caller holds a GpuLock.
-HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const ReQuad* q, size_t n, uint32_t clear);
+HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const FcQuad* q, size_t n, uint32_t clear);
 
 struct IMFDXGIDeviceManager;
 IMFDXGIDeviceManager* media_manager();

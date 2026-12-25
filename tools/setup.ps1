@@ -1,9 +1,9 @@
-# Gets the pinned C++ toolchain into %LOCALAPPDATA%\RattleEdit-dev, and refuses a file with another SHA-256. Rust comes
+# Gets the pinned C++ toolchain into %LOCALAPPDATA%\FlickyCut-dev, and refuses a file with another SHA-256. Rust comes
 # from rustup.
 $ErrorActionPreference = 'Stop'
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'Rust is missing: get it from https://rustup.rs' }
 $ProgressPreference = 'SilentlyContinue'
-$dev = Join-Path $env:LOCALAPPDATA 'RattleEdit-dev'
+$dev = Join-Path $env:LOCALAPPDATA 'FlickyCut-dev'
 New-Item -ItemType Directory -Force "$dev\dl" | Out-Null
 $tools = @(
     @{ Dir = 'llvm-mingw-20261215-ucrt-x86_64'; Hash = '3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797'

@@ -45,9 +45,9 @@ static HRESULT start(IMMDevice* d) {
     return hr;
 }
 
-RE_API int32_t re_audio_open() {
+FC_API int32_t fc_audio_open() {
     com_thread();
-    re_audio_close();
+    fc_audio_close();
     Com<IMMDevice> d;
     std::wstring id = default_device(d);
     Lock l(g_lock);
@@ -58,7 +58,7 @@ RE_API int32_t re_audio_open() {
     g_last = g_played = g_fed = 0;
     g_test_gone = false;
     g_open = true;
-    return RE_OK;
+    return FC_OK;
 }
 
 // The caller holds the lock.
@@ -80,9 +80,9 @@ static uint32_t silent_write(uint32_t frames) {
     return n;
 }
 
-RE_API int32_t re_audio_wait_write(const float* data, uint32_t frames, uint32_t* written) {
+FC_API int32_t fc_audio_wait_write(const float* data, uint32_t frames, uint32_t* written) {
     *written = 0;
-    if (!g_open) return RE_BAD_HANDLE;
+    if (!g_open) return FC_BAD_HANDLE;
     if (g_test_gone) return fail("audio device lost", E_FAIL);
     if (GetTickCount64() - g_looked >= 1000) {
         g_looked = GetTickCount64();
@@ -90,7 +90,7 @@ RE_API int32_t re_audio_wait_write(const float* data, uint32_t frames, uint32_t*
         std::wstring id = default_device(d);
         if (id != g_id) return fail("another audio device", S_FALSE);
     }
-    if (!g_client) { *written = silent_write(frames); return RE_OK; }
+    if (!g_client) { *written = silent_write(frames); return FC_OK; }
     UINT32 pad = 0;
     HRESULT hr = g_client->GetCurrentPadding(&pad);
     if (SUCCEEDED(hr) && pad >= g_size) {
@@ -99,50 +99,50 @@ RE_API int32_t re_audio_wait_write(const float* data, uint32_t frames, uint32_t*
     }
     if (FAILED(hr)) return fail("audio device lost", hr);
     UINT32 n = g_size - pad < frames ? g_size - pad : frames;
-    if (!n) return RE_OK;
+    if (!n) return FC_OK;
     BYTE* p = nullptr;
     if (FAILED(hr = g_render->GetBuffer(n, &p))) return fail("audio buffer", hr);
     memcpy(p, data, n * 8);
     if (FAILED(hr = g_render->ReleaseBuffer(n, 0))) return fail("audio buffer", hr);
     *written = n;
-    return RE_OK;
+    return FC_OK;
 }
-RE_API int32_t re_audio_pause(uint32_t paused) {
-    if (!g_open) return RE_BAD_HANDLE;
-    if (paused == (g_running ? 0u : 1u)) return RE_OK;
+FC_API int32_t fc_audio_pause(uint32_t paused) {
+    if (!g_open) return FC_BAD_HANDLE;
+    if (paused == (g_running ? 0u : 1u)) return FC_OK;
     if (g_client) {
         HRESULT hr = paused ? g_client->Stop() : g_client->Start();
         if (FAILED(hr)) return fail("audio start", hr);
         g_running = !paused;
-        return RE_OK;
+        return FC_OK;
     }
     Lock l(g_lock);
     g_played = silent_position();
     QueryPerformanceCounter(&g_since);
     g_running = !paused;
-    return RE_OK;
+    return FC_OK;
 }
-RE_API int32_t re_audio_reset() {
-    int32_t r = re_audio_pause(1);
+FC_API int32_t fc_audio_reset() {
+    int32_t r = fc_audio_pause(1);
     if (r) return r;
     HRESULT hr = g_client ? g_client->Reset() : S_OK;
     if (FAILED(hr)) return fail("audio reset", hr);
     Lock l(g_lock);
     g_last = g_played = g_fed = 0;
-    return RE_OK;
+    return FC_OK;
 }
-RE_API int32_t re_audio_position(int64_t* time) {
+FC_API int32_t fc_audio_position(int64_t* time) {
     Lock l(g_lock);
     *time = 0;
-    if (!g_open) return RE_BAD_HANDLE;
-    if (!g_client) { *time = silent_position(); return RE_OK; }
+    if (!g_open) return FC_BAD_HANDLE;
+    if (!g_client) { *time = silent_position(); return FC_OK; }
     UINT64 f = 0, p = 0, at = 0;
     if (!g_test_gone && SUCCEEDED(g_clock->GetFrequency(&f)) && f && SUCCEEDED(g_clock->GetPosition(&p, &at)))
         g_last = (int64_t)(p / f * 10000000 + p % f * 10000000 / f);
     *time = g_last;  // a device that is gone doesn't know any more, and 0 would be a jump back
-    return RE_OK;
+    return FC_OK;
 }
-RE_API void re_audio_close() {
+FC_API void fc_audio_close() {
     Lock l(g_lock);
     if (g_client && g_running) g_client->Stop();
     g_open = g_running = false;
@@ -155,4 +155,4 @@ void audio_test(uint32_t what) {
     if (what == 3) g_test_none = true;
     if (what == 4) g_test_none = false;
 }
-void audio_stop_all() { re_audio_close(); g_all.reset(); }
+void audio_stop_all() { fc_audio_close(); g_all.reset(); }

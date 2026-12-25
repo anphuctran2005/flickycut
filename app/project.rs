@@ -1,4 +1,4 @@
-//! A project: the files that were added, the track and its history. Reads and writes the text of a `.rtedit` file.
+//! A project: the files that were added, the track and its history. Reads and writes the text of a `.flicky` file.
 
 use crate::json;
 use crate::json::Json;
@@ -209,8 +209,8 @@ impl Project {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
             Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) => {}
-            Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của RattleEdit", "The project file is from a newer version of RattleEdit")),
-            None => return Err(tr("Đây không phải file project của RattleEdit", "This is not a RattleEdit project file")),
+            Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
+            None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
         match Project::build(&root) { Some(p) => Ok(p), None => Err(tr("File project có dữ liệu không hợp lệ", "The project file has data that is not valid")) }
     }

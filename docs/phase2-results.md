@@ -28,11 +28,11 @@ RAM là private working set. Bài 10 phút chạy trước khi sửa lỗi RAM b
 
 Màu của file xuất lệch tối đa 2/255 so với màu gốc.
 
-`rattleedit.exe` và `re_platform.dll` cộng lại 1,1 MB.
+`flickycut.exe` và `fc_platform.dll` cộng lại 1,1 MB.
 
 ## Lỗi đã tìm ra và sửa
 
-- Media Foundation bỏ qua edit list của MP4: hình trễ 33-67 ms ở file có B-frame, tiếng trễ 21 ms. Giai đoạn 1 chỉ đo độ lệch so với đồng hồ nên không thấy. Giờ app tự đọc edit list và bù (`app/mp4.rt`). File thử có tiếng "bíp" ở giây 1: bíp nghe ở 1002,7 ms, cả khi phát lẫn trong file xuất.
+- Media Foundation bỏ qua edit list của MP4: hình trễ 33-67 ms ở file có B-frame, tiếng trễ 21 ms. Giai đoạn 1 chỉ đo độ lệch so với đồng hồ nên không thấy. Giờ app tự đọc edit list và bù (`app/mp4.rs`). File thử có tiếng "bíp" ở giây 1: bíp nghe ở 1002,7 ms, cả khi phát lẫn trong file xuất.
 - Gói AAC đầu tiên sau khi tua bị méo, nên bộ trộn đọc sớm 50 ms rồi bỏ phần đó.
 - File đọc xong đúng lúc đang kéo clip có thể làm lệch chỉ số clip đang kéo. Giờ kết quả chờ đến khi thả chuột.
 - App mở file của clip kế tiếp ngay từ đầu clip hiện tại và giữ nó, tốn khoảng 100 MB trên Intel (311-334 MB khi phát). Giờ chỉ mở khi còn 2 giây.

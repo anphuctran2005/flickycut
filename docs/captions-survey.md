@@ -53,8 +53,8 @@ Thêm luồng còn làm chậm đi, nên chỉ cần một.
 
 ## Đã làm (2026-12-25)
 
-- **Cách chạy:** nút **Phụ đề** trộn tiếng của các clip (không lấy nhạc nền; nếu clip im lặng thì nghe đường nhạc) rồi đưa cho `rattleedit.exe --listen`, một tiến trình riêng để trả lại RAM khi xong. Phụ đề là những đoạn chữ bình thường, thêm vào bằng một thao tác hoàn tác được.
-- **Tải về:** 68 MB, chỉ khi người dùng đồng ý, bằng `curl.exe`, `certutil.exe` và `tar.exe` của Windows. File không khớp SHA-256 thì bỏ. Nằm trong `%LOCALAPPDATA%\RattleEdit\captions`, chiếm 97 MB.
+- **Cách chạy:** nút **Phụ đề** trộn tiếng của các clip (không lấy nhạc nền; nếu clip im lặng thì nghe đường nhạc) rồi đưa cho `flickycut.exe --listen`, một tiến trình riêng để trả lại RAM khi xong. Phụ đề là những đoạn chữ bình thường, thêm vào bằng một thao tác hoàn tác được.
+- **Tải về:** 68 MB, chỉ khi người dùng đồng ý, bằng `curl.exe`, `certutil.exe` và `tar.exe` của Windows. File không khớp SHA-256 thì bỏ. Nằm trong `%LOCALAPPDATA%\FlickyCut\captions`, chiếm 97 MB.
 - **Không dùng Silero VAD:** app tự cắt ở chỗ yên tĩnh nhất, trong khoảng 8 đến 18 giây một lần, nên không mất chữ ở bước này.
 
 Đo với tiến trình thật, cùng các câu ở trên nối thành một đoạn dài:

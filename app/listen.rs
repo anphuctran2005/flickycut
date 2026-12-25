@@ -1,4 +1,4 @@
-//! Speech to words. This runs in a process of its own, `rattleedit.exe --listen`, so that the half gigabyte it takes is
+//! Speech to words. This runs in a process of its own, `flickycut.exe --listen`, so that the half gigabyte it takes is
 //! given back at the end. It is started in the folder with sherpa-onnx and its model, reads sound from its input
 //! (mono, 48 kHz, f32), and writes a line for each word: `W start end word`, in ms, and `P ms` for how far it is.
 

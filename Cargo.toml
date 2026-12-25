@@ -1,15 +1,15 @@
 [package]
-name = "rattleedit"
+name = "flickycut"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
 autobins = false
-default-run = "rattleedit"
+default-run = "flickycut"
 
 # tools\build.ps1 makes the DLLs that these need, and puts all of it in out\.
 [[bin]]
-name = "rattleedit"
+name = "flickycut"
 path = "app/main.rs"
 [[bin]]
 name = "test_logic"

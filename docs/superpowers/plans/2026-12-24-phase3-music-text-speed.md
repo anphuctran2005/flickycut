@@ -10,9 +10,9 @@
 
 Một lane nhạc dưới track chính. Đoạn nhạc đặt tự do theo thời gian, không chồng nhau, và bị cắt ở cuối video. Video có tiếng cũng thả vào lane này được.
 
-- `timeline.rt`: `Clip.volume`, `Sound { id, media, start, from, len, volume, muted }`, `Track.music`; lệnh `SetVolume`, `AddSound`, `DeleteSound`, `SetSound`, `SplitSound`, `JoinSound`; `Track::room` tìm chỗ trống gần nhất.
-- `project.rt`: version 2, đọc được version 1.
-- `sequence.rt`: `music()` đổi lane thành chuỗi đoạn, chỗ trống là đoạn im lặng. `mixer.rt`: hai giọng cộng lại.
+- `timeline.rs`: `Clip.volume`, `Sound { id, media, start, from, len, volume, muted }`, `Track.music`; lệnh `SetVolume`, `AddSound`, `DeleteSound`, `SetSound`, `SplitSound`, `JoinSound`; `Track::room` tìm chỗ trống gần nhất.
+- `project.rs`: version 2, đọc được version 1.
+- `sequence.rs`: `music()` đổi lane thành chuỗi đoạn, chỗ trống là đoạn im lặng. `mixer.rs`: hai giọng cộng lại.
 
 - [x] Test từng lệnh, lệnh bị từ chối, và chuỗi lệnh ngẫu nhiên: không chồng nhau, undo hết về đầu, redo hết về cuối.
 - [x] File version 1 mở được; version 2 lưu rồi đọc lại giống hệt.

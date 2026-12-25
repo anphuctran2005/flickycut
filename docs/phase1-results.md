@@ -6,7 +6,7 @@ Ngày 2026-12-24. Máy: i5-12450HX, 20 GB RAM, RTX 3050 Laptop + Intel UHD, Wind
 
 | Tiêu chí (spec mục 10) | Kết quả | Đạt? |
 |---|---|---|
-| 1. Compiler build và chạy `hello` | baseline 0,7 s; `-O3` 22 s | Đạt |
+| 1. Build và chạy `hello` | baseline 0,7 s; `-O3` 22 s | Đạt |
 | 2. Gọi DLL 10 triệu lần từ 5 luồng | Tổng đúng, 33 ms | Đạt |
 | 3. Cửa sổ, chữ tiếng Việt, đóng sạch | Chữ kiểm tra bằng ảnh chụp; mã thoát 0; đổi kích thước 120 lần, thu nhỏ, mở lại trong lúc phát đều không lỗi | Đạt |
 | 4. Phát 10 phút: bỏ < 0,5%, lệch < 40 ms, RAM ổn định | Cửa sổ hiện suốt (NVIDIA): bỏ 8/35.975 (0,02%), trễ nhất 16 ms, RAM 54-85 MB, không tăng dần | Đạt |
@@ -27,7 +27,7 @@ Ngày 2026-12-24. Máy: i5-12450HX, 20 GB RAM, RTX 3050 Laptop + Intel UHD, Wind
 
 - `Present(1)` giữ khóa thiết bị D3D11 trong lúc chờ màn hình nên chặn luồng giải mã: trung bình 137 ms mỗi khung, app bỏ 44% khung. Giờ app chờ trên frame-latency waitable object trước khi lấy khóa: 1,7 ms mỗi khung.
 - Khi cửa sổ thu nhỏ, app đếm cả những khung không ai thấy là khung bị bỏ. Giờ chúng được đếm riêng, và vòng lặp chạy chậm lại.
-- App không giữ màn hình sáng khi phát video. Đã thêm `re_keep_awake`.
+- App không giữ màn hình sáng khi phát video. Đã thêm `fc_keep_awake`.
 
 ## Ba lần đo 10 phút (NVIDIA)
 

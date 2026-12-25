@@ -34,7 +34,7 @@ type Shared = Arc<Mutex<State>>;
 
 pub struct Captions { shared: Shared, thread: Option<JoinHandle<()>> }
 impl Captions {
-    /// `folder` is RattleEdit's own; `length` is that of the timeline, in ticks.
+    /// `folder` is FlickyCut's own; `length` is that of the timeline, in ticks.
     pub fn start(folder: &str, all: Plan, music: Vec<Segment>, length: i64) -> Captions {
         let shared = Arc::new(Mutex::new(State { fetching: !there(folder), part: 0.0, cancel: false, child: None, outcome: Outcome::Running }));
         let (s, folder) = (shared.clone(), String::from(folder));

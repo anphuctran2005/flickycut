@@ -85,23 +85,23 @@ static HRESULT begin(const wchar_t* path, uint32_t w, uint32_t h, uint32_t fps, 
     return g_writer->BeginWriting();
 }
 
-RE_API int32_t re_light_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t keys) {
+FC_API int32_t fc_light_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t keys) {
     com_thread();
-    re_export_abort();
+    fc_export_abort();
     const char* step = "";
     g_w = w; g_h = h;
     HRESULT hr = begin(widen(path, len).c_str(), w, h, fps, bitrate, keys ? keys : 1, &step);
-    if (FAILED(hr)) { re_export_abort(); return fail(step, hr); }
-    return RE_OK;
+    if (FAILED(hr)) { fc_export_abort(); return fail(step, hr); }
+    return FC_OK;
 }
-RE_API int32_t re_export_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t* hardware) {
+FC_API int32_t fc_export_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t* hardware) {
     com_thread();
-    re_export_abort();
+    fc_export_abort();
     *hardware = 0;
     const char* step = "";
     g_w = w; g_h = h;
     HRESULT hr = begin(widen(path, len).c_str(), w, h, fps, bitrate, 0, &step);
-    if (FAILED(hr)) { re_export_abort(); return fail(step, hr); }
+    if (FAILED(hr)) { fc_export_abort(); return fail(step, hr); }
     Com<IMFSinkWriterEx> ex;
     if (SUCCEEDED(g_writer.as(ex))) for (DWORD i = 0; i < 4; i++) {
         GUID kind;
@@ -112,11 +112,11 @@ RE_API int32_t re_export_begin(const char* path, size_t len, uint32_t w, uint32_
         if (kind == MFT_CATEGORY_VIDEO_ENCODER && SUCCEEDED(t->GetAttributes(a.put())))
             *hardware = SUCCEEDED(a->GetStringLength(MFT_ENUM_HARDWARE_URL_Attribute, &n)) ? 1 : 0;
     }
-    return RE_OK;
+    return FC_OK;
 }
 
-RE_API int32_t re_export_video(const ReQuad* q, size_t n, int64_t time, int64_t duration) {
-    if (!g_writer) return RE_BAD_HANDLE;
+FC_API int32_t fc_export_video(const FcQuad* q, size_t n, int64_t time, int64_t duration) {
+    if (!g_writer) return FC_BAD_HANDLE;
     Com<IMFSample> s;
     HRESULT hr;
     for (int i = 0; (hr = g_pool->AllocateSample(s.put())) == MF_E_SAMPLEALLOCATOR_EMPTY && i < 10000; i++) Sleep(1);
@@ -145,11 +145,11 @@ RE_API int32_t re_export_video(const ReQuad* q, size_t n, int64_t time, int64_t 
     s->SetSampleTime(time);
     s->SetSampleDuration(duration);
     hr = g_writer->WriteSample(g_video, s.p);
-    return FAILED(hr) ? fail("video write", hr) : RE_OK;
+    return FAILED(hr) ? fail("video write", hr) : FC_OK;
 }
 
-RE_API int32_t re_export_audio(const float* data, uint32_t frames, int64_t time) {
-    if (!g_writer) return RE_BAD_HANDLE;
+FC_API int32_t fc_export_audio(const float* data, uint32_t frames, int64_t time) {
+    if (!g_writer) return FC_BAD_HANDLE;
     Com<IMFMediaBuffer> b;
     Com<IMFSample> s;
     BYTE* p = nullptr;
@@ -166,16 +166,16 @@ RE_API int32_t re_export_audio(const float* data, uint32_t frames, int64_t time)
     s->SetSampleTime(time);
     s->SetSampleDuration((int64_t)frames * 10000000 / 48000);
     hr = g_writer->WriteSample(g_audio, s.p);
-    return FAILED(hr) ? fail("audio write", hr) : RE_OK;
+    return FAILED(hr) ? fail("audio write", hr) : FC_OK;
 }
 
-RE_API int32_t re_export_finish() {
-    if (!g_writer) return RE_BAD_HANDLE;
+FC_API int32_t fc_export_finish() {
+    if (!g_writer) return FC_BAD_HANDLE;
     HRESULT hr = g_writer->Finalize();
-    re_export_abort();
-    return FAILED(hr) ? fail("finish", hr) : RE_OK;
+    fc_export_abort();
+    return FAILED(hr) ? fail("finish", hr) : FC_OK;
 }
-RE_API void re_export_abort() {
+FC_API void fc_export_abort() {
     g_writer.reset();
     if (g_pool) g_pool->UninitializeSampleAllocator();
     g_pool.reset();

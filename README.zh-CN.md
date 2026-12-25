@@ -1,4 +1,4 @@
-# rattle-edit
+# FlickyCut
 
 [English](README.md) | [Tiếng Việt](README.vi.md) | **简体中文** | [한국어](README.ko.md) | [日本語](README.ja.md)
 
@@ -20,7 +20,7 @@
 - **速度：** 选中片段，拖动 **Speed** 滑块，范围为 0.25x 到 4x。声音的音高保持不变。
 - **画面比例：** 视频下方的 **16:9 / 9:16** 按钮可切换横屏或竖屏。
 
-如果某个视频定位较慢，应用会自动生成一份轻量副本用于预览，进度显示在顶栏。导出时始终使用原始视频。轻量副本和缩略图保存在 `%LOCALAPPDATA%\RattleEdit\cache`，最多占用 2 GB，可随时删除。
+如果某个视频定位较慢，应用会自动生成一份轻量副本用于预览，进度显示在顶栏。导出时始终使用原始视频。轻量副本和缩略图保存在 `%LOCALAPPDATA%\FlickyCut\cache`，最多占用 2 GB，可随时删除。
 
 | 按键 | 功能 |
 |---|---|
@@ -40,22 +40,20 @@
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # 下载 C++ 工具链并校验 SHA-256
-powershell -ExecutionPolicy Bypass -File tools\build.ps1         # 生成 out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # 生成 out\flickycut.exe
 powershell -ExecutionPolicy Bypass -File tools\package.ps1       # 打包成免安装的 zip
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # 生成测试素材
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # 运行测试
 ```
-
-本项目最初使用 Anthropic 创建的语言 [Rattle](https://github.com/anthropics/rattle) 编写，并采用 [rattle-foundation](https://github.com/rattle-foundation/rattle) 社区的 Windows 版编译器。自 2026-12-25 起已改用 Rust，不再使用这两者。本项目与 Anthropic 没有关联。
 
 ## 目录结构
 
 | 目录 | 内容 |
 |---|---|
 | `app/` | 应用本身，使用 Rust 编写 |
-| `platform/` | `re_platform.dll`：窗口、Direct3D 11、Media Foundation、WASAPI |
+| `platform/` | `fc_platform.dll`：窗口、Direct3D 11、Media Foundation、WASAPI |
 | `tests/`, `tools/` | 测试、测试素材、构建脚本 |
-| `docs/` | [设计文档](docs/superpowers/specs/2026-12-24-rattleedit-design.md)、计划，以及各阶段的测量结果 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md)（越南语） |
+| `docs/` | [设计文档](docs/superpowers/specs/2026-12-24-flickycut-design.md)、计划，以及各阶段的测量结果 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md)（越南语） |
 
 ## 许可证
 

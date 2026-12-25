@@ -130,7 +130,7 @@ pub struct Editor {
     size: Size,
     export: Option<Export>,
     captions: Option<Captions>,
-    /// RattleEdit's own.
+    /// FlickyCut's own.
     folder: Option<String>,
     toast: Option<(String, Instant)>,
     recovery: Option<String>,
@@ -144,12 +144,12 @@ pub struct Editor {
 
 impl Editor {
     pub fn new() -> Editor {
-        let dir = match std::env::var("LOCALAPPDATA") { Ok(d) => Some(format!("{}\\RattleEdit", d)), Err(_) => None };
+        let dir = match std::env::var("LOCALAPPDATA") { Ok(d) => Some(format!("{}\\FlickyCut", d)), Err(_) => None };
         let cache = match &dir { Some(d) => Cache::open(&format!("{}\\cache", d)), None => None };
         let language = match &dir { Some(d) => Some(format!("{}\\language", d)), None => None };
         let chosen = match &language { Some(p) => std::fs::read_to_string(p).unwrap_or_default(), None => String::new() };
         lang::choose(match chosen.trim() { "en" => true, "vi" => false, _ => !platform::speaks_vietnamese() });
-        let recovery = match &dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.rtedit", d)), _ => None };
+        let recovery = match &dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.flicky", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
             loaded: 0, selected: None, sound: None, title: None, join: None, coloring: false, looks: Vec::new(), typing: None, titles: Titles::new(),
@@ -163,7 +163,7 @@ impl Editor {
     pub fn offer_recovery(&mut self) {
         let path = match &self.recovery { Some(p) => p.clone(), None => return };
         if let Ok(text) = std::fs::read_to_string(&path) {
-            if platform::ask(tr("Lần trước RattleEdit đóng đột ngột. Khôi phục phần chưa lưu?", "RattleEdit closed unexpectedly last time. Recover the unsaved work?")) {
+            if platform::ask(tr("Lần trước FlickyCut đóng đột ngột. Khôi phục phần chưa lưu?", "FlickyCut closed unexpectedly last time. Recover the unsaved work?")) {
                 match Project::read(&text) { Ok(p) => { self.take(p, None); self.saved = u64::MAX; } Err(e) => platform::tell(e) }
             } else { let _ = std::fs::remove_file(&path); }
         }
@@ -240,7 +240,7 @@ impl Editor {
         }
         if !there {
             if self.unsaved() { if let Some(p) = &self.recovery { let _ = write_whole(p, &self.project.write("")); } }
-            platform::tell(tr("Mất kết nối với card đồ họa và không khôi phục được. RattleEdit sẽ đóng.", "The graphics card was lost and could not be used again. RattleEdit will close."));
+            platform::tell(tr("Mất kết nối với card đồ họa và không khôi phục được. FlickyCut sẽ đóng.", "The graphics card was lost and could not be used again. FlickyCut will close."));
             if self.may_leave() { self.clear_recovery(); }
             return false;
         }
@@ -261,7 +261,7 @@ impl Editor {
     fn save(&mut self, other: bool) -> bool {
         let path = match (&self.path, other) {
             (Some(p), false) => p.clone(),
-            _ => match platform::save_dialog(platform::PROJECT, &format!("{}.rtedit", self.name())) { Some(p) => p, None => return false },
+            _ => match platform::save_dialog(platform::PROJECT, &format!("{}.flicky", self.name())) { Some(p) => p, None => return false },
         };
         if let Err(e) = write_whole(&path, &self.project.write(&folder(&path))) {
             platform::tell(&format!("{}: {}", tr("Không lưu được", "Could not save"), e));
@@ -296,7 +296,7 @@ impl Editor {
     pub fn add_files(&mut self, paths: Vec<String>, at: Option<usize>, time: i64) {
         let at = if at.is_none() && self.project.track.clips.is_empty() { Some(0) } else { at };
         for (i, p) in paths.iter().enumerate() {
-            if p.to_lowercase().ends_with(".rtedit") { if self.may_leave() { self.open(p); } return; }
+            if p.to_lowercase().ends_with(".flicky") { if self.may_leave() { self.open(p); } return; }
             self.import(p, match at { Some(n) => Some(n + i), None => None }, time);
         }
     }
@@ -782,7 +782,7 @@ impl Editor {
                 _ => self.say(tr("Đã hủy phụ đề", "The captions were cancelled")),
             }
         }
-        let title = format!("{}{} - RattleEdit", self.name(), if self.unsaved() { "*" } else { "" });
+        let title = format!("{}{} - FlickyCut", self.name(), if self.unsaved() { "*" } else { "" });
         if title != self.heading { platform::set_title(&title); self.heading = title; }
         dirty
     }

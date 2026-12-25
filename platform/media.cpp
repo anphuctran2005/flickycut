@@ -21,7 +21,7 @@ struct PoolFrame { Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> y, uv; 
 struct Media {
     uint32_t want = 0;
     Com<IMFSourceReader> reader;
-    ReMediaInfo info{};
+    FcMediaInfo info{};
     uint32_t tex_w = 0, tex_h = 0;
     Com<IMFSeekInfo> keys;
     int64_t next = -1;  // where the video read last ends, or -1 if reading can't go on from there
@@ -47,7 +47,7 @@ int32_t media_start() {
     if (FAILED(hr)) return fail("MFStartup", hr);
     UINT token;
     if (FAILED(hr = MFCreateDXGIDeviceManager(&token, g_mgr.put()))) return fail("device manager", hr);
-    return FAILED(hr = g_mgr->ResetDevice(gpu(), token)) ? fail("ResetDevice", hr) : RE_OK;
+    return FAILED(hr = g_mgr->ResetDevice(gpu(), token)) ? fail("ResetDevice", hr) : FC_OK;
 }
 
 IMFDXGIDeviceManager* media_manager() { return g_mgr.p; }
@@ -85,13 +85,13 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
     m->want = want;
     auto bad = [&](const char* s, int32_t code) { delete m; return fail(s, hr, code); };
     hr = bytes ? MFCreateSourceReaderFromByteStream(bytes, at.p, m->reader.put()) : MFCreateSourceReaderFromURL(file, at.p, m->reader.put());
-    if (FAILED(hr)) return bad("cannot open the file", RE_UNSUPPORTED);
+    if (FAILED(hr)) return bad("cannot open the file", FC_UNSUPPORTED);
     DWORD stream = want == 1 ? MF_SOURCE_READER_FIRST_VIDEO_STREAM : MF_SOURCE_READER_FIRST_AUDIO_STREAM;
     m->reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
-    if (FAILED(hr = m->reader->SetStreamSelection(stream, TRUE))) return bad("no such stream", RE_NO_STREAM);
+    if (FAILED(hr = m->reader->SetStreamSelection(stream, TRUE))) return bad("no such stream", FC_NO_STREAM);
     Com<IMFMediaType> native, t;
-    if (FAILED(hr = m->reader->GetNativeMediaType(stream, 0, native.put()))) return bad("no such stream", RE_NO_STREAM);
-    if (FAILED(hr = MFCreateMediaType(t.put()))) return bad("media type", RE_FAIL);
+    if (FAILED(hr = m->reader->GetNativeMediaType(stream, 0, native.put()))) return bad("no such stream", FC_NO_STREAM);
+    if (FAILED(hr = MFCreateMediaType(t.put()))) return bad("media type", FC_FAIL);
     if (want == 1) {
         UINT32 turn = 0;
         native->GetUINT32(MF_MT_VIDEO_ROTATION, &turn);
@@ -107,7 +107,7 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
         t->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 8);
         t->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 384000);
     }
-    if (FAILED(hr = m->reader->SetCurrentMediaType(stream, nullptr, t.p))) return bad("no decoder for this codec", RE_UNSUPPORTED);
+    if (FAILED(hr = m->reader->SetCurrentMediaType(stream, nullptr, t.p))) return bad("no decoder for this codec", FC_UNSUPPORTED);
     PROPVARIANT v;
     PropVariantInit(&v);
     if (SUCCEEDED(m->reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &v))) m->info.duration = (int64_t)v.uhVal.QuadPart;
@@ -120,18 +120,18 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
     for (uint32_t i = 0; i < 64; i++) if (!g_media[i].m) {
         g_media[i].m = m;
         *out = ((uint64_t)g_media[i].gen << 32) | (i + 1);
-        return RE_OK;
+        return FC_OK;
     }
     delete m;
-    return RE_BUSY;
+    return FC_BUSY;
 }
 
-RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64_t* out) {
+FC_API int32_t fc_media_open(const char* path, size_t len, uint32_t want, uint64_t* out) {
     com_thread();
     *out = 0;
     return open(widen(path, len).c_str(), nullptr, want, out);
 }
-RE_API int32_t re_media_open_mp3(const uint8_t* data, size_t len, uint64_t* out) {
+FC_API int32_t fc_media_open_mp3(const uint8_t* data, size_t len, uint64_t* out) {
     com_thread();
     *out = 0;
     Com<IStream> s;
@@ -145,17 +145,17 @@ RE_API int32_t re_media_open_mp3(const uint8_t* data, size_t len, uint64_t* out)
     return open(nullptr, b.p, 2, out);
 }
 
-RE_API int32_t re_media_info(uint64_t h, ReMediaInfo* out) {
+FC_API int32_t fc_media_info(uint64_t h, FcMediaInfo* out) {
     Media* m = find(h);
-    if (!m) return RE_BAD_HANDLE;
+    if (!m) return FC_BAD_HANDLE;
     *out = m->info;
-    return RE_OK;
+    return FC_OK;
 }
-RE_API int32_t re_media_key_gap(uint64_t h, int64_t time, int64_t* gap) {
+FC_API int32_t fc_media_key_gap(uint64_t h, int64_t time, int64_t* gap) {
     *gap = 0;
     Media* m = find(h);
-    if (!m) return RE_BAD_HANDLE;
-    if (!m->keys) return RE_OK;
+    if (!m) return FC_BAD_HANDLE;
+    if (!m->keys) return FC_OK;
     PROPVARIANT v, before, after;
     PropVariantInit(&v);
     PropVariantInit(&before);
@@ -170,11 +170,11 @@ RE_API int32_t re_media_key_gap(uint64_t h, int64_t time, int64_t* gap) {
     }
     PropVariantClear(&before);
     PropVariantClear(&after);
-    return RE_OK;
+    return FC_OK;
 }
-RE_API int32_t re_media_seek(uint64_t h, int64_t time) {
+FC_API int32_t fc_media_seek(uint64_t h, int64_t time) {
     Media* m = find(h);
-    if (!m) return RE_BAD_HANDLE;
+    if (!m) return FC_BAD_HANDLE;
     m->rest.clear();
     m->rest_at = 0;
     PROPVARIANT v;
@@ -189,11 +189,11 @@ RE_API int32_t re_media_seek(uint64_t h, int64_t time) {
         bool on = SUCCEEDED(m->keys->GetNearestKeyFrames(&GUID_NULL, &v, &before, &after)) && before.vt == VT_I8 && before.hVal.QuadPart <= m->next;
         PropVariantClear(&before);
         PropVariantClear(&after);
-        if (on) return RE_OK;
+        if (on) return FC_OK;
     }
     m->next = -1;
     HRESULT hr = m->reader->SetCurrentPosition(GUID_NULL, v);
-    return FAILED(hr) ? fail("seek", hr) : RE_OK;
+    return FAILED(hr) ? fail("seek", hr) : FC_OK;
 }
 
 static HRESULT make_frame(Media* m, PoolFrame& f) {
@@ -241,16 +241,16 @@ static HRESULT copy_frame(Media* m, IMFSample* s, PoolFrame& f) {
     return S_OK;
 }
 
-RE_API int32_t re_media_read_video(uint64_t h, int64_t min_time, ReFrame* out) {
+FC_API int32_t fc_media_read_video(uint64_t h, int64_t min_time, FcFrame* out) {
     com_thread();
     Media* m = find(h);
-    if (!m || m->want != 1) return RE_BAD_HANDLE;
+    if (!m || m->want != 1) return FC_BAD_HANDLE;
     PoolFrame* f = nullptr;
     {
         Lock l(g_lock);
         for (PoolFrame& p : m->pool) if (!p.handle) { f = &p; break; }
     }
-    if (!f) return RE_BUSY;
+    if (!f) return FC_BUSY;
     for (;;) {
         DWORD flags = 0;
         LONGLONG pts = 0, dur = 0;
@@ -271,29 +271,29 @@ RE_API int32_t re_media_read_video(uint64_t h, int64_t min_time, ReFrame* out) {
                 if (!f->t && FAILED(hr = make_frame(m, *f))) return fail("frame texture", hr);
                 if (FAILED(hr = copy_frame(m, s.p, *f))) return fail("frame copy", hr);
                 uint64_t t = tex_add(f->t, f->y, f->uv);
-                if (!t) return RE_BUSY;
+                if (!t) return FC_BUSY;
                 Lock l(g_lock);
                 f->handle = t;
                 *out = {t, pts, dur, m->info.w, m->info.h, m->tex_w, m->tex_h};
-                return RE_OK;
+                return FC_OK;
             }
         }
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { m->next = -1; return RE_EOS; }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { m->next = -1; return FC_EOS; }
     }
 }
 
-RE_API int32_t re_frame_release(uint64_t tex) {
-    if (!tex_remove(tex)) return RE_BAD_HANDLE;
+FC_API int32_t fc_frame_release(uint64_t tex) {
+    if (!tex_remove(tex)) return FC_BAD_HANDLE;
     Lock l(g_lock);
-    for (MediaSlot& s : g_media) if (s.m) for (PoolFrame& f : s.m->pool) if (f.handle == tex) { f.handle = 0; return RE_OK; }
-    return RE_OK;
+    for (MediaSlot& s : g_media) if (s.m) for (PoolFrame& f : s.m->pool) if (f.handle == tex) { f.handle = 0; return FC_OK; }
+    return FC_OK;
 }
 
-RE_API int32_t re_media_read_audio(uint64_t h, float* out, uint32_t cap, uint32_t* got, int64_t* pts) {
+FC_API int32_t fc_media_read_audio(uint64_t h, float* out, uint32_t cap, uint32_t* got, int64_t* pts) {
     com_thread();
     *got = 0;
     Media* m = find(h);
-    if (!m || m->want != 2) return RE_BAD_HANDLE;
+    if (!m || m->want != 2) return FC_BAD_HANDLE;
     while (m->rest_at == m->rest.size()) {
         m->rest.clear();
         m->rest_at = 0;
@@ -312,7 +312,7 @@ RE_API int32_t re_media_read_audio(uint64_t h, float* out, uint32_t cap, uint32_
             memcpy(m->rest.data(), p, m->rest.size() * 4);
             b->Unlock();
             m->rest_pts = t;
-        } else if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return RE_EOS;
+        } else if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return FC_EOS;
     }
     size_t n = (m->rest.size() - m->rest_at) / 2;
     if (n > cap) n = cap;
@@ -320,17 +320,17 @@ RE_API int32_t re_media_read_audio(uint64_t h, float* out, uint32_t cap, uint32_
     *pts = m->rest_pts + (int64_t)(m->rest_at / 2) * 10000000 / 48000;
     m->rest_at += n * 2;
     *got = (uint32_t)n;
-    return RE_OK;
+    return FC_OK;
 }
 
-RE_API int32_t re_media_close(uint64_t h) {
+FC_API int32_t fc_media_close(uint64_t h) {
     Media* m = nullptr;
     {
         Lock l(g_lock);
         uint32_t i = (uint32_t)h - 1;
         if (i < 64 && g_media[i].gen == (uint32_t)(h >> 32)) { m = g_media[i].m; g_media[i].m = nullptr; g_media[i].gen++; }
     }
-    if (!m) return RE_BAD_HANDLE;
+    if (!m) return FC_BAD_HANDLE;
     delete m;  // its frames live on in the texture table until they are released
-    return RE_OK;
+    return FC_OK;
 }

@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"] // no console window
-//! RattleEdit. This thread handles events and draws; `player`, `loader` and `export` have threads of their own.
+//! FlickyCut. This thread handles events and draws; `player`, `loader` and `export` have threads of their own.
 
 mod cache;
 mod canvas;
@@ -54,7 +54,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--listen") { std::process::exit(listen::run()); }
     let o = options();
     if !platform::version_ok() {
-        println!("error: re_platform.dll is of another version");
+        println!("error: fc_platform.dll is of another version");
         std::process::exit(1);
     }
     if !platform::init(1280, 800, o.adapter, true) {

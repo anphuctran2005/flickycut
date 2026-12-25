@@ -1,4 +1,4 @@
-# rattle-edit
+# FlickyCut
 
 **English** | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
 
@@ -20,7 +20,7 @@ Drag videos into the window. On the timeline, drag a clip to move it and drag it
 - **Speed:** select a clip and drag the **Speed** slider, from 0.25x to 4x. The pitch of the sound stays the same.
 - **Frame:** the **16:9 / 9:16** button under the video switches between landscape and portrait.
 
-When a video is slow to seek in, the app makes a light copy of it for the preview and shows the progress in the top bar. Exports always use the original. Light copies and thumbnails are kept in `%LOCALAPPDATA%\RattleEdit\cache`, up to 2 GB, and can be deleted at any time.
+When a video is slow to seek in, the app makes a light copy of it for the preview and shows the progress in the top bar. Exports always use the original. Light copies and thumbnails are kept in `%LOCALAPPDATA%\FlickyCut\cache`, up to 2 GB, and can be deleted at any time.
 
 | Key | Action |
 |---|---|
@@ -40,22 +40,20 @@ You need Windows 11 x86-64 and [Rust](https://rustup.rs) with Visual Studio's C+
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # download the C++ toolchain and check its SHA-256
-powershell -ExecutionPolicy Bypass -File tools\build.ps1         # build out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # build out\flickycut.exe
 powershell -ExecutionPolicy Bypass -File tools\package.ps1       # pack it into a zip that runs without installing
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # make the test media
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # run the tests
 ```
-
-The project began in [Rattle](https://github.com/anthropics/rattle), a language made by Anthropic, using the [rattle-foundation](https://github.com/rattle-foundation/rattle) community's compiler for Windows. It moved to Rust on 2026-12-25 and no longer uses either. It is not affiliated with Anthropic.
 
 ## Layout
 
 | Folder | Contents |
 |---|---|
 | `app/` | The app, written in Rust |
-| `platform/` | `re_platform.dll`: window, Direct3D 11, Media Foundation, WASAPI |
+| `platform/` | `fc_platform.dll`: window, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Tests, test media, build scripts |
-| `docs/` | [Design](docs/superpowers/specs/2026-12-24-rattleedit-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (in Vietnamese) |
+| `docs/` | [Design](docs/superpowers/specs/2026-12-24-flickycut-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (in Vietnamese) |
 
 ## License
 

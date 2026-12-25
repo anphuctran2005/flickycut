@@ -9,7 +9,7 @@ pub const H: u32 = 90;
 pub const BYTES: usize = 57_600;
 /// Of them all. The oldest go first.
 const MOST: u64 = 200_000_000;
-const HEAD: &[u8; 8] = b"RETHUMB1";
+const HEAD: &[u8; 8] = b"FCTHUMB1";
 const KIND: &str = ".thumbs";
 /// The light copies (see `light`), which are videos.
 const LIGHTS: u64 = 1_800_000_000;

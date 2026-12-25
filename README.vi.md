@@ -1,4 +1,4 @@
-# rattle-edit
+# FlickyCut
 
 [English](README.md) | **Tiếng Việt** | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md)
 
@@ -20,7 +20,7 @@ Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo m
 - **Tốc độ:** chọn clip rồi kéo thanh **Tốc độ**, từ 0,25x đến 4x. Tiếng giữ nguyên cao độ.
 - **Khung hình:** nút **16:9 / 9:16** dưới video đổi khung ngang hoặc dọc.
 
-Video nào tua chậm thì app tự tạo một bản nhẹ để xem trước, tiến độ hiện ở thanh trên cùng. File xuất luôn lấy từ video gốc. Bản nhẹ và ảnh thu nhỏ nằm trong `%LOCALAPPDATA%\RattleEdit\cache`, tối đa 2 GB, xóa lúc nào cũng được.
+Video nào tua chậm thì app tự tạo một bản nhẹ để xem trước, tiến độ hiện ở thanh trên cùng. File xuất luôn lấy từ video gốc. Bản nhẹ và ảnh thu nhỏ nằm trong `%LOCALAPPDATA%\FlickyCut\cache`, tối đa 2 GB, xóa lúc nào cũng được.
 
 | Phím | Việc |
 |---|---|
@@ -40,22 +40,20 @@ Cần Windows 11 x86-64 và [Rust](https://rustup.rs) kèm bộ công cụ build
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # tải bộ công cụ C++, kiểm tra SHA-256
-powershell -ExecutionPolicy Bypass -File tools\build.ps1         # tạo out\rattleedit.exe
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # tạo out\flickycut.exe
 powershell -ExecutionPolicy Bypass -File tools\package.ps1       # đóng gói thành file zip, giải nén là chạy
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # tạo file thử
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # chạy test
 ```
-
-Ban đầu dự án viết bằng [Rattle](https://github.com/anthropics/rattle), ngôn ngữ do Anthropic tạo ra, với trình biên dịch cho Windows của cộng đồng [rattle-foundation](https://github.com/rattle-foundation/rattle). Từ 2026-12-25 dự án chuyển sang Rust và không còn dùng hai thứ đó. Dự án không liên kết với Anthropic.
 
 ## Cấu trúc
 
 | Thư mục | Nội dung |
 |---|---|
 | `app/` | Ứng dụng, viết bằng Rust |
-| `platform/` | `re_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
+| `platform/` | `fc_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Test, file thử, script build |
-| `docs/` | [Thiết kế](docs/superpowers/specs/2026-12-24-rattleedit-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) |
+| `docs/` | [Thiết kế](docs/superpowers/specs/2026-12-24-flickycut-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) |
 
 ## Giấy phép
 

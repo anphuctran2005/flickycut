@@ -2,7 +2,7 @@
 #   click X Y | drag X1 Y1 X2 Y2 | down X Y | move X Y | up X Y | key CODE | wait MS | shot NAME | close | kill
 #   answer ID (a message box: 6 yes, 7 no, 2 cancel) | file PATH (a file dialog) | drop PATH X Y
 #   type TEXT (as an input method sends it; \uXXXX, \b and \r are understood)
-#   size W H (of the window) | helper kill | helper memory (the process that makes captions)
+#   size W H (of the window) | helper kill | helper memory | helper done (the process that makes captions; waits for it)
 #   ctrl CODE: a key with Ctrl, set in the key state of the app's own thread only
 # Shots go to out\shots.
 param([string]$AppArgs = '', [string]$Steps, [string]$Log = 'log')
@@ -58,7 +58,7 @@ public static class W {
 $null = [W]::SetProcessDPIAware()
 $out = Join-Path (Split-Path $PSScriptRoot) 'out'
 New-Item -ItemType Directory -Force "$out\shots" | Out-Null
-$start = @{ FilePath = "$out\rattleedit.exe"; WorkingDirectory = $out; PassThru = $true; RedirectStandardOutput = "$out\shots\$Log.txt" }
+$start = @{ FilePath = "$out\flickycut.exe"; WorkingDirectory = $out; PassThru = $true; RedirectStandardOutput = "$out\shots\$Log.txt" }
 if ($AppArgs) { $start.ArgumentList = $AppArgs }
 $p = Start-Process @start
 $null = $p.Handle
@@ -92,9 +92,9 @@ foreach ($s in $Steps.Split(';')) {
             $g = [Drawing.Graphics]::FromImage($b); $dc = $g.GetHdc()
             $null = [W]::PrintWindow($h, $dc, 3); $g.ReleaseHdc($dc); $b.Save("$out\shots\$($a[1]).png"); $g.Dispose()
         }
-        'helper' {   # helper kill, or helper memory: the process that the app started
-            $c = Get-Process rattleedit -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p.Id }
-            if (-not $c) { "no helper at: $s" } elseif ($a[1] -eq 'kill') { $c.Kill() } else { "the helper has $([int]($c.PeakWorkingSet64 / 1MB)) MB, the app $([int]($p.PrivateMemorySize64 / 1MB)) MB private" }
+        'helper' {   # the process that the app started
+            $c = Get-Process flickycut -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p.Id }
+            if (-not $c) { "no helper at: $s" } elseif ($a[1] -eq 'kill') { $c.Kill() } elseif ($a[1] -eq 'done') { if (-not $c.WaitForExit(90000)) { "helper error: still there after 90 s" } } else { "the helper has $([int]($c.PeakWorkingSet64 / 1MB)) MB, the app $([int]($p.PrivateMemorySize64 / 1MB)) MB private" }
         }
         'kill' { $p.Kill(); $p.WaitForExit() }
         'answer' {

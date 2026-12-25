@@ -1,4 +1,4 @@
-# rattle-edit
+# FlickyCut
 
 [English](README.md) | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | **日本語**
 
@@ -20,7 +20,7 @@
 - **速度:** クリップを選び、**Speed** スライダーを 0.25 倍から 4 倍の間で動かします。音の高さは変わりません。
 - **画面比率:** 動画の下の **16:9 / 9:16** ボタンで横長と縦長を切り替えます。
 
-シークが遅い動画については、プレビュー用の軽量コピーを自動で作成し、進み具合を上部のバーに表示します。書き出しには常に元の動画を使います。軽量コピーとサムネイルは `%LOCALAPPDATA%\RattleEdit\cache` に最大 2 GB まで保存され、いつでも削除できます。
+シークが遅い動画については、プレビュー用の軽量コピーを自動で作成し、進み具合を上部のバーに表示します。書き出しには常に元の動画を使います。軽量コピーとサムネイルは `%LOCALAPPDATA%\FlickyCut\cache` に最大 2 GB まで保存され、いつでも削除できます。
 
 | キー | 操作 |
 |---|---|
@@ -40,22 +40,20 @@ Windows 11 x86-64 と [Rust](https://rustup.rs)、Visual Studio の C++ ビル�
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # C++ ツールチェーンを取得し、SHA-256 を確認
-powershell -ExecutionPolicy Bypass -File tools\build.ps1         # out\rattleedit.exe を作成
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # out\flickycut.exe を作成
 powershell -ExecutionPolicy Bypass -File tools\package.ps1       # インストール不要の zip にまとめる
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # テスト用メディアを作成
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # テストを実行
 ```
-
-このプロジェクトは当初、Anthropic が作成した言語 [Rattle](https://github.com/anthropics/rattle) と、[rattle-foundation](https://github.com/rattle-foundation/rattle) コミュニティによる Windows 版コンパイラーで書かれていました。2026-12-25 に Rust へ移行し、現在はどちらも使っていません。Anthropic とは関係ありません。
 
 ## 構成
 
 | フォルダー | 内容 |
 |---|---|
 | `app/` | アプリ本体（Rust で記述） |
-| `platform/` | `re_platform.dll`: ウィンドウ、Direct3D 11、Media Foundation、WASAPI |
+| `platform/` | `fc_platform.dll`: ウィンドウ、Direct3D 11、Media Foundation、WASAPI |
 | `tests/`, `tools/` | テスト、テスト用メディア、ビルドスクリプト |
-| `docs/` | [設計](docs/superpowers/specs/2026-12-24-rattleedit-design.md)、計画、各段階の測定結果 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md)（ベトナム語） |
+| `docs/` | [設計](docs/superpowers/specs/2026-12-24-flickycut-design.md)、計画、各段階の測定結果 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md)（ベトナム語） |
 
 ## ライセンス
 

@@ -66,7 +66,7 @@ bool tex_remove(uint64_t h) {
     t = std::move(s->t); a = std::move(s->a); b = std::move(s->b);
     return true;
 }
-RE_API int32_t re_texture_free(uint64_t h) { return tex_remove(h) ? RE_OK : RE_BAD_HANDLE; }
+FC_API int32_t fc_texture_free(uint64_t h) { return tex_remove(h) ? FC_OK : FC_BAD_HANDLE; }
 
 static const char SHADER[] = R"(
 cbuffer C : register(b0) { float2 screen; float2 pad; };
@@ -125,16 +125,16 @@ static int32_t make_shaders() {
         const auto F4 = DXGI_FORMAT_R32G32B32A32_FLOAT;
         const auto PI = D3D11_INPUT_PER_INSTANCE_DATA;
         D3D11_INPUT_ELEMENT_DESC el[] = {
-            {"R", 0, F4, 0, offsetof(ReQuad, x), PI, 1}, {"U", 0, F4, 0, offsetof(ReQuad, u), PI, 1},
-            {"C", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(ReQuad, color), PI, 1},
-            {"D", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(ReQuad, radius), PI, 1},
-            {"K", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(ReQuad, kind), PI, 1},
-            {"T", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(ReQuad, turns), PI, 1},
-            {"L", 0, DXGI_FORMAT_R8G8B8A8_SNORM, 0, offsetof(ReQuad, look), PI, 1}};
+            {"R", 0, F4, 0, offsetof(FcQuad, x), PI, 1}, {"U", 0, F4, 0, offsetof(FcQuad, u), PI, 1},
+            {"C", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(FcQuad, color), PI, 1},
+            {"D", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(FcQuad, radius), PI, 1},
+            {"K", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(FcQuad, kind), PI, 1},
+            {"T", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(FcQuad, turns), PI, 1},
+            {"L", 0, DXGI_FORMAT_R8G8B8A8_SNORM, 0, offsetof(FcQuad, look), PI, 1}};
         if (SUCCEEDED(hr)) hr = g_dev->CreateInputLayout(el, 7, v->GetBufferPointer(), v->GetBufferSize(), g_layout.put());
     }
     FreeLibrary(lib);  // the compiler is large and is not needed again
-    return SUCCEEDED(hr) ? RE_OK : fail("shader", hr);
+    return SUCCEEDED(hr) ? FC_OK : fail("shader", hr);
 }
 
 int32_t render_create(HWND hwnd, uint32_t adapter) {
@@ -162,7 +162,7 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
     s2->SetMaximumFrameLatency(1);
     g_ready = s2->GetFrameLatencyWaitableObject();
     if (int32_t r = make_shaders()) return r;
-    D3D11_BUFFER_DESC b{MAX_QUADS * sizeof(ReQuad), D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+    D3D11_BUFFER_DESC b{MAX_QUADS * sizeof(FcQuad), D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
     if (FAILED(hr = g_dev->CreateBuffer(&b, nullptr, g_inst.put()))) return fail("buffer", hr);
     b.ByteWidth = 16;
     b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -183,7 +183,7 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
     hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, __uuidof(ID2D1Factory), nullptr, (void**)g_d2d.put());
     if (FAILED(hr)) return fail("Direct2D", hr);
     hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)g_dw.put());
-    return FAILED(hr) ? fail("DirectWrite", hr) : RE_OK;
+    return FAILED(hr) ? fail("DirectWrite", hr) : FC_OK;
 }
 
 void render_destroy() {
@@ -198,7 +198,7 @@ void render_destroy() {
     g_w = g_h = 0;
 }
 
-HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const ReQuad* q, size_t n, uint32_t clear) {
+HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const FcQuad* q, size_t n, uint32_t clear) {
     if (n > MAX_QUADS) n = MAX_QUADS;
     HRESULT hr;
     float c[4] = {(clear & 255) / 255.f, (clear >> 8 & 255) / 255.f, (clear >> 16 & 255) / 255.f, 1};
@@ -211,11 +211,11 @@ HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const ReQ
     g_ctx->Unmap(g_cb.p, 0);
     if (n) {
         if (FAILED(hr = g_ctx->Map(g_inst.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return hr;
-        memcpy(m.pData, q, n * sizeof(ReQuad));
+        memcpy(m.pData, q, n * sizeof(FcQuad));
         g_ctx->Unmap(g_inst.p, 0);
     }
     D3D11_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1};
-    UINT stride = sizeof(ReQuad), zero = 0;
+    UINT stride = sizeof(FcQuad), zero = 0;
     g_ctx->RSSetViewports(1, &vp);
     g_ctx->RSSetState(g_rast.p);
     g_ctx->OMSetBlendState(g_blend.p, nullptr, ~0u);
@@ -244,10 +244,10 @@ HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const ReQ
     return S_OK;
 }
 
-static int32_t frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
+static int32_t frame_draw(const FcQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
     RECT r{};
     GetClientRect(window_handle(), &r);
-    if (r.right <= 0 || r.bottom <= 0) return RE_BUSY;  // minimized
+    if (r.right <= 0 || r.bottom <= 0) return FC_BUSY;  // minimized
     // Present holds D3D's lock while it waits for the display, which would stop the decoder. So wait here, with no
     // lock, and Present returns at once. Every Present needs its own wait, or the count would run ahead.
     WaitForSingleObject(g_ready, 100);
@@ -265,16 +265,16 @@ static int32_t frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t vs
         if (FAILED(hr = draw_quads(g_rtv.p, g_w, g_h, q, n, clear))) return fail("draw", hr);
     }
     hr = g_swap->Present(vsync ? 1 : 0, 0);
-    return FAILED(hr) ? fail("Present", hr) : RE_OK;
+    return FAILED(hr) ? fail("Present", hr) : FC_OK;
 }
 
-RE_API int32_t re_frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
-    if (!g_dev) return RE_LOST;
-    int32_t r = g_test_lost ? RE_FAIL : frame_draw(q, n, clear, vsync);
-    return r == RE_FAIL && (g_test_lost || FAILED(g_dev->GetDeviceRemovedReason())) ? RE_LOST : r;
+FC_API int32_t fc_frame_draw(const FcQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
+    if (!g_dev) return FC_LOST;
+    int32_t r = g_test_lost ? FC_FAIL : frame_draw(q, n, clear, vsync);
+    return r == FC_FAIL && (g_test_lost || FAILED(g_dev->GetDeviceRemovedReason())) ? FC_LOST : r;
 }
 
-RE_API int32_t re_texture_render(const ReQuad* q, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex) {
+FC_API int32_t fc_texture_render(const FcQuad* q, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex) {
     *tex = 0;
     D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
         D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
@@ -287,12 +287,12 @@ RE_API int32_t re_texture_render(const ReQuad* q, size_t n, uint32_t w, uint32_t
     if (SUCCEEDED(hr)) { GpuLock g; hr = draw_quads(r.p, w, h, q, n, clear); }
     if (FAILED(hr)) return fail("texture", hr);
     *tex = tex_add(t, v, {});
-    return *tex ? RE_OK : RE_BUSY;
+    return *tex ? FC_OK : FC_BUSY;
 }
 
-RE_API int32_t re_texture_create(const uint8_t* data, size_t len, uint32_t w, uint32_t h, uint64_t* tex) {
+FC_API int32_t fc_texture_create(const uint8_t* data, size_t len, uint32_t w, uint32_t h, uint64_t* tex) {
     *tex = 0;
-    if (!w || !h || w > 4096 || h > 4096 || len != (size_t)w * h * 4) return RE_FAIL;
+    if (!w || !h || w > 4096 || h > 4096 || len != (size_t)w * h * 4) return FC_FAIL;
     D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
     D3D11_SUBRESOURCE_DATA s{data, w * 4, 0};
     Com<ID3D11Texture2D> t;
@@ -301,15 +301,15 @@ RE_API int32_t re_texture_create(const uint8_t* data, size_t len, uint32_t w, ui
     if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.p, nullptr, v.put());
     if (FAILED(hr)) return fail("texture", hr);
     *tex = tex_add(t, v, {});
-    return *tex ? RE_OK : RE_BUSY;
+    return *tex ? FC_OK : FC_BUSY;
 }
-RE_API int32_t re_texture_read(uint64_t tex, uint8_t* out, size_t len) {
+FC_API int32_t fc_texture_read(uint64_t tex, uint8_t* out, size_t len) {
     Com<ID3D11Texture2D> t, copy;
     { Lock l(g_slot_lock); if (Slot* s = find(tex)) t = s->t; }
-    if (!t) return RE_BAD_HANDLE;
+    if (!t) return FC_BAD_HANDLE;
     D3D11_TEXTURE2D_DESC d;
     t->GetDesc(&d);
-    if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || len != (size_t)d.Width * d.Height * 4) return RE_FAIL;
+    if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || len != (size_t)d.Width * d.Height * 4) return FC_FAIL;
     d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, copy.put());
     if (FAILED(hr)) return fail("texture", hr);
@@ -319,7 +319,7 @@ RE_API int32_t re_texture_read(uint64_t tex, uint8_t* out, size_t len) {
     if (FAILED(hr = g_ctx->Map(copy.p, 0, D3D11_MAP_READ, 0, &m))) return fail("texture read", hr);
     for (uint32_t y = 0; y < d.Height; y++) memcpy(out + (size_t)y * d.Width * 4, (uint8_t*)m.pData + (size_t)y * m.RowPitch, d.Width * 4);
     g_ctx->Unmap(copy.p, 0);
-    return RE_OK;
+    return FC_OK;
 }
 
 // Draws a layout in white on a texture of its own, `left` pixels in from its side.
@@ -350,7 +350,7 @@ static int32_t raster(IDWriteTextLayout* lay, float left, float scale, uint32_t 
     rt->DrawTextLayout(D2D1_POINT_2F{left, 0}, lay, br.p, D2D1_DRAW_TEXT_OPTIONS_NONE);
     if (FAILED(hr = rt->EndDraw())) return fail("text draw", hr);
     *tex = tex_add(t, v, {});
-    return *tex ? RE_OK : RE_BUSY;
+    return *tex ? FC_OK : FC_BUSY;
 }
 static HRESULT layout(const std::wstring& s, float px, float max_w, bool bold, Com<IDWriteTextLayout>& lay) {
     Com<IDWriteTextFormat> f;
@@ -360,7 +360,7 @@ static HRESULT layout(const std::wstring& s, float px, float max_w, bool bold, C
 }
 static uint32_t texels(float x) { return x < 1 ? 1 : x > 4096 ? 4096 : (uint32_t)ceilf(x); }
 
-RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h) {
+FC_API int32_t fc_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h) {
     Com<IDWriteTextLayout> lay;
     HRESULT hr = layout(widen(text, len), px, 4096, false, lay);
     if (FAILED(hr)) return fail("text layout", hr);
@@ -381,7 +381,7 @@ static HRESULT lines(const std::wstring& s, float px, float max_w, uint32_t kind
     left = ceilf(px * 0.1f) - m.left;
     return hr;
 }
-RE_API int32_t re_lines_raster(const char* text, size_t len, float px, float max_w, float scale, uint32_t kind, uint64_t* tex, uint32_t* w, uint32_t* h) {
+FC_API int32_t fc_lines_raster(const char* text, size_t len, float px, float max_w, float scale, uint32_t kind, uint64_t* tex, uint32_t* w, uint32_t* h) {
     Com<IDWriteTextLayout> lay;
     DWRITE_TEXT_METRICS m;
     float left;
@@ -391,7 +391,7 @@ RE_API int32_t re_lines_raster(const char* text, size_t len, float px, float max
     *h = texels(m.height * scale);
     return raster(lay.p, left, scale, *w, *h, tex);
 }
-RE_API int32_t re_lines_caret(const char* text, size_t len, float px, float max_w, uint32_t kind, size_t at, float* x, float* y, float* h) {
+FC_API int32_t fc_lines_caret(const char* text, size_t len, float px, float max_w, uint32_t kind, size_t at, float* x, float* y, float* h) {
     Com<IDWriteTextLayout> lay;
     DWRITE_TEXT_METRICS m;
     DWRITE_HIT_TEST_METRICS hit;
@@ -401,9 +401,9 @@ RE_API int32_t re_lines_caret(const char* text, size_t len, float px, float max_
     if (FAILED(hr)) return fail("caret", hr);
     *x += left;
     *h = hit.height;
-    return RE_OK;
+    return FC_OK;
 }
-RE_API size_t re_lines_index(const char* text, size_t len, float px, float max_w, uint32_t kind, float x, float y) {
+FC_API size_t fc_lines_index(const char* text, size_t len, float px, float max_w, uint32_t kind, float x, float y) {
     std::wstring s = widen(text, len);
     Com<IDWriteTextLayout> lay;
     DWRITE_TEXT_METRICS m;
@@ -416,12 +416,12 @@ RE_API size_t re_lines_index(const char* text, size_t len, float px, float max_w
     return n ? (size_t)WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)n, nullptr, 0, nullptr, nullptr) : 0;
 }
 
-RE_API size_t re_adapter_name(char* out, size_t cap) {
+FC_API size_t fc_adapter_name(char* out, size_t cap) {
     DXGI_ADAPTER_DESC1 d{};
     if (g_adapter) g_adapter->GetDesc1(&d);
     return narrow(d.Description, out, cap);
 }
-RE_API int32_t re_memory_stats(ReMemory* out) {
+FC_API int32_t fc_memory_stats(FcMemory* out) {
     Counters2 c{};
     c.ex.cb = sizeof c;
     *out = {};
@@ -436,5 +436,5 @@ RE_API int32_t re_memory_stats(ReMemory* out) {
         a->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &k);
         out->vram = i.CurrentUsage + k.CurrentUsage;
     }
-    return RE_OK;
+    return FC_OK;
 }

@@ -13,22 +13,22 @@
 - Thời gian trong model: `i64`, 705.600.000 đơn vị mỗi giây. Chỉ đổi sang 100 ns ở ranh giới DLL, làm tròn điểm đầu và điểm cuối để các clip vẫn liền nhau.
 - Undo tối đa 500 bước; một lần kéo chuột là một bước.
 - Không sao chép logo, icon, tài nguyên của CapCut.
-- Ngân sách như spec mục 6. Bản dev `--baseline`, số đo dùng `-O3`.
+- Ngân sách như spec mục 6. Số đo dùng `-O3`.
 
 ## File
 
 | File | Việc |
 |---|---|
-| `app/timeline.rt` | Clip, track, lệnh có thể đảo ngược, lịch sử |
-| `app/json.rt` | Đọc/ghi JSON, giới hạn độ sâu |
-| `app/project.rt` | Media + timeline, đọc/ghi `.rtedit`, kiểm tra dữ liệu |
-| `app/source.rt` | Timeline → chuỗi khung hình, chuẩn bị trước clip kế tiếp |
-| `app/mixer.rt` | Timeline → mẫu âm thanh liên tục |
-| `app/player.rt` | Phát timeline |
-| `app/export.rt` | Luồng xuất file |
-| `app/ui.rt`, `app/editor.rt` | Vẽ; xử lý chuột, phím và lệnh |
+| `app/timeline.rs` | Clip, track, lệnh có thể đảo ngược, lịch sử |
+| `app/json.rs` | Đọc/ghi JSON, giới hạn độ sâu |
+| `app/project.rs` | Media + timeline, đọc/ghi `.flicky`, kiểm tra dữ liệu |
+| `app/source.rs` | Timeline → chuỗi khung hình, chuẩn bị trước clip kế tiếp |
+| `app/mixer.rs` | Timeline → mẫu âm thanh liên tục |
+| `app/player.rs` | Phát timeline |
+| `app/export.rs` | Luồng xuất file |
+| `app/ui.rs`, `app/editor.rs` | Vẽ; xử lý chuột, phím và lệnh |
 | `platform/export.cpp` | Sink Writer H.264 + AAC |
-| `app/test_logic.rt` | Test phần lõi |
+| `app/test_logic.rs` | Test phần lõi |
 
 ## Task 1: Lõi
 

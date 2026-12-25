@@ -1,4 +1,4 @@
-# rattle-edit
+# FlickyCut
 
 [English](README.md) | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | **한국어** | [日本語](README.ja.md)
 
@@ -20,7 +20,7 @@
 - **속도:** 클립을 선택하고 **Speed** 슬라이더를 끌어 0.25배에서 4배까지 조절하세요. 소리의 높낮이는 그대로 유지됩니다.
 - **화면 비율:** 동영상 아래의 **16:9 / 9:16** 버튼으로 가로와 세로를 바꿉니다.
 
-탐색이 느린 동영상은 앱이 미리보기용 경량 사본을 자동으로 만들며, 진행률은 위쪽 막대에 표시됩니다. 내보낼 때는 항상 원본을 사용합니다. 경량 사본과 썸네일은 `%LOCALAPPDATA%\RattleEdit\cache`에 최대 2 GB까지 저장되며, 언제든지 지워도 됩니다.
+탐색이 느린 동영상은 앱이 미리보기용 경량 사본을 자동으로 만들며, 진행률은 위쪽 막대에 표시됩니다. 내보낼 때는 항상 원본을 사용합니다. 경량 사본과 썸네일은 `%LOCALAPPDATA%\FlickyCut\cache`에 최대 2 GB까지 저장되며, 언제든지 지워도 됩니다.
 
 | 키 | 기능 |
 |---|---|
@@ -40,22 +40,20 @@ Windows 11 x86-64와 [Rust](https://rustup.rs), 그리고 Visual Studio의 C++ �
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\setup.ps1         # C++ 도구 모음을 내려받고 SHA-256 확인
-powershell -ExecutionPolicy Bypass -File tools\build.ps1         # out\rattleedit.exe 생성
+powershell -ExecutionPolicy Bypass -File tools\build.ps1         # out\flickycut.exe 생성
 powershell -ExecutionPolicy Bypass -File tools\package.ps1       # 설치 없이 실행되는 zip으로 묶기
 powershell -ExecutionPolicy Bypass -File tests\make-media.ps1    # 테스트용 미디어 생성
 powershell -ExecutionPolicy Bypass -File tests\run.ps1           # 테스트 실행
 ```
-
-이 프로젝트는 처음에 Anthropic이 만든 언어인 [Rattle](https://github.com/anthropics/rattle)과 [rattle-foundation](https://github.com/rattle-foundation/rattle) 커뮤니티의 Windows용 컴파일러로 작성했습니다. 2026-12-25에 Rust로 옮겼으며, 지금은 둘 다 사용하지 않습니다. 이 프로젝트는 Anthropic과 관련이 없습니다.
 
 ## 구조
 
 | 폴더 | 내용 |
 |---|---|
 | `app/` | Rust로 작성한 앱 |
-| `platform/` | `re_platform.dll`: 창, Direct3D 11, Media Foundation, WASAPI |
+| `platform/` | `fc_platform.dll`: 창, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | 테스트, 테스트용 미디어, 빌드 스크립트 |
-| `docs/` | [설계](docs/superpowers/specs/2026-12-24-rattleedit-design.md), 계획, 단계별 측정 결과 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (베트남어) |
+| `docs/` | [설계](docs/superpowers/specs/2026-12-24-flickycut-design.md), 계획, 단계별 측정 결과 [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (베트남어) |
 
 ## 라이선스
 

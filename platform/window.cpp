@@ -8,7 +8,7 @@
 
 static HWND g_hwnd;
 static HANDLE g_wake;
-static std::vector<ReEvent> g_events;
+static std::vector<FcEvent> g_events;
 static std::deque<std::wstring> g_drops;
 static thread_local std::string t_error;
 static HCURSOR g_cursor;
@@ -42,16 +42,16 @@ static uint32_t mods() {
 }
 static void push(uint32_t kind, int x = 0, int y = 0, uint32_t code = 0, float wheel = 0) {
     // Only the last position of a run of moves matters.
-    if (kind == RE_EV_MOVE && !g_events.empty() && g_events.back().kind == RE_EV_MOVE) g_events.pop_back();
+    if (kind == FC_EV_MOVE && !g_events.empty() && g_events.back().kind == FC_EV_MOVE) g_events.pop_back();
     if (g_events.size() < 1024) g_events.push_back({kind, x, y, code, mods(), wheel});
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
     switch (m) {
-    case WM_CLOSE: push(RE_EV_CLOSE); return 0;
-    case WM_SIZE: push(RE_EV_RESIZE, LOWORD(l), HIWORD(l)); return 0;
-    case WM_PAINT: ValidateRect(h, nullptr); push(RE_EV_PAINT); return 0;
+    case WM_CLOSE: push(FC_EV_CLOSE); return 0;
+    case WM_SIZE: push(FC_EV_RESIZE, LOWORD(l), HIWORD(l)); return 0;
+    case WM_PAINT: ValidateRect(h, nullptr); push(FC_EV_PAINT); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_SETCURSOR:
         if (LOWORD(l) != HTCLIENT) break;
@@ -62,17 +62,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         ((MINMAXINFO*)l)->ptMinTrackSize = {std::min(wide, GetSystemMetrics(SM_CXFULLSCREEN)), std::min(high, GetSystemMetrics(SM_CYFULLSCREEN))};
         return 0;
     }
-    case WM_MOUSEMOVE: push(RE_EV_MOVE, x, y); return 0;
-    case WM_LBUTTONDOWN: SetFocus(h); SetCapture(h); push(RE_EV_DOWN, x, y, 0); return 0;
-    case WM_LBUTTONUP: ReleaseCapture(); push(RE_EV_UP, x, y, 0); return 0;
+    case WM_MOUSEMOVE: push(FC_EV_MOVE, x, y); return 0;
+    case WM_LBUTTONDOWN: SetFocus(h); SetCapture(h); push(FC_EV_DOWN, x, y, 0); return 0;
+    case WM_LBUTTONUP: ReleaseCapture(); push(FC_EV_UP, x, y, 0); return 0;
     case WM_MOUSEWHEEL: {
         POINT p{x, y};
         ScreenToClient(h, &p);
-        push(RE_EV_WHEEL, p.x, p.y, 0, (float)GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA);
+        push(FC_EV_WHEEL, p.x, p.y, 0, (float)GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA);
         return 0;
     }
-    case WM_KEYDOWN: push(RE_EV_KEY, 0, 0, (uint32_t)w); return 0;
-    case WM_CHAR: push(RE_EV_CHAR, 0, 0, (uint32_t)w); return 0;
+    case WM_KEYDOWN: push(FC_EV_KEY, 0, 0, (uint32_t)w); return 0;
+    case WM_CHAR: push(FC_EV_CHAR, 0, 0, (uint32_t)w); return 0;
     case WM_DPICHANGED: {
         RECT* r = (RECT*)l;
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -89,7 +89,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         POINT at{};
         DragQueryPoint(d, &at);
         DragFinish(d);
-        push(RE_EV_DROP, at.x, at.y);
+        push(FC_EV_DROP, at.x, at.y);
         return 0;
     }
     }
@@ -103,15 +103,15 @@ int32_t window_create(uint32_t w, uint32_t h, bool visible) {
     c.lpfnWndProc = proc;
     c.hInstance = GetModuleHandleW(nullptr);
     c.hCursor = g_cursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
-    c.lpszClassName = L"RattleEdit";
+    c.lpszClassName = L"FlickyCut";
     RegisterClassW(&c);
     UINT dpi = GetDpiForSystem();
-    g_hwnd = CreateWindowExW(0, c.lpszClassName, L"RattleEdit", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+    g_hwnd = CreateWindowExW(0, c.lpszClassName, L"FlickyCut", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
         MulDiv(w, dpi, 96), MulDiv(h, dpi, 96), nullptr, nullptr, c.hInstance, nullptr);
     if (!g_hwnd) return fail("CreateWindow", HRESULT_FROM_WIN32(GetLastError()));
     DragAcceptFiles(g_hwnd, TRUE);
     if (visible) ShowWindow(g_hwnd, SW_SHOWDEFAULT);
-    return RE_OK;
+    return FC_OK;
 }
 void window_destroy() {
     if (g_hwnd) DestroyWindow(g_hwnd);
@@ -122,10 +122,10 @@ void window_destroy() {
     g_drops.clear();
 }
 
-RE_API uint32_t re_abi_version() { return RE_ABI; }
+FC_API uint32_t fc_abi_version() { return FC_ABI; }
 
 static uint32_t g_which;  // the adapter
-RE_API int32_t re_init(uint32_t w, uint32_t h, uint32_t adapter, uint32_t visible) {
+FC_API int32_t fc_init(uint32_t w, uint32_t h, uint32_t adapter, uint32_t visible) {
     g_which = adapter;
     com_thread();
     int32_t r = window_create(w, h, visible != 0);
@@ -133,7 +133,7 @@ RE_API int32_t re_init(uint32_t w, uint32_t h, uint32_t adapter, uint32_t visibl
     if (!r) r = media_start();
     return r;
 }
-RE_API int32_t re_restore() {
+FC_API int32_t fc_restore() {
     media_stop();
     render_destroy();
     int32_t r = render_create(g_hwnd, g_which);
@@ -142,20 +142,20 @@ RE_API int32_t re_restore() {
     if (!r) g_test_lost = false;
     return r ? r : m;
 }
-RE_API void re_test_lose(uint32_t what) { if (what == 1) g_test_lost = true; else audio_test(what); }
-RE_API void re_shutdown() {
+FC_API void fc_test_lose(uint32_t what) { if (what == 1) g_test_lost = true; else audio_test(what); }
+FC_API void fc_shutdown() {
     audio_stop_all();
     media_stop();
     render_destroy();
     window_destroy();
 }
-RE_API size_t re_last_error(char* out, size_t cap) {
+FC_API size_t fc_last_error(char* out, size_t cap) {
     size_t n = t_error.size() < cap ? t_error.size() : cap;
     memcpy(out, t_error.data(), n);
     return n;
 }
 
-RE_API int32_t re_wait_events(ReEvent* out, uint32_t cap, uint32_t timeout_ms, uint32_t* count) {
+FC_API int32_t fc_wait_events(FcEvent* out, uint32_t cap, uint32_t timeout_ms, uint32_t* count) {
     MSG m;
     auto pump = [&] { while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } };
     pump();
@@ -170,12 +170,12 @@ RE_API int32_t re_wait_events(ReEvent* out, uint32_t cap, uint32_t timeout_ms, u
         pump();
     }
     uint32_t n = (uint32_t)g_events.size() < cap ? (uint32_t)g_events.size() : cap;
-    memcpy(out, g_events.data(), n * sizeof(ReEvent));
+    memcpy(out, g_events.data(), n * sizeof(FcEvent));
     g_events.erase(g_events.begin(), g_events.begin() + n);
     *count = n;
-    return RE_OK;
+    return FC_OK;
 }
-RE_API size_t re_clipboard(char* out, size_t cap) {
+FC_API size_t fc_clipboard(char* out, size_t cap) {
     if (!OpenClipboard(g_hwnd)) return 0;
     size_t n = 0;
     if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
@@ -189,18 +189,18 @@ RE_API size_t re_clipboard(char* out, size_t cap) {
     CloseClipboard();
     return n;
 }
-RE_API uint32_t re_only_copy() {
-    static HANDLE m = CreateMutexW(nullptr, TRUE, L"Local\\RattleEdit");  // held until the process ends
+FC_API uint32_t fc_only_copy() {
+    static HANDLE m = CreateMutexW(nullptr, TRUE, L"Local\\FlickyCut");  // held until the process ends
     static bool only = m && GetLastError() != ERROR_ALREADY_EXISTS;
     return only;
 }
-RE_API void re_wake() { if (g_wake) SetEvent(g_wake); }
+FC_API void fc_wake() { if (g_wake) SetEvent(g_wake); }
 
-RE_API int32_t re_keep_awake(uint32_t on) {
+FC_API int32_t fc_keep_awake(uint32_t on) {
     EXECUTION_STATE s = on ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS;
-    return SetThreadExecutionState(s) ? RE_OK : fail("SetThreadExecutionState", E_FAIL);
+    return SetThreadExecutionState(s) ? FC_OK : fail("SetThreadExecutionState", E_FAIL);
 }
-RE_API size_t re_take_drop(char* out, size_t cap) {
+FC_API size_t fc_take_drop(char* out, size_t cap) {
     if (g_drops.empty()) return 0;
     size_t n = narrow(g_drops.front(), out, cap);
     g_drops.pop_front();
@@ -208,7 +208,7 @@ RE_API size_t re_take_drop(char* out, size_t cap) {
 }
 // Many people in Vietnam use an English Windows, so the region counts too. Often even that was left as it comes, the
 // United States, and only the clock is right.
-RE_API uint32_t re_speaks_vietnamese() {
+FC_API uint32_t fc_speaks_vietnamese() {
     wchar_t s[LOCALE_NAME_MAX_LENGTH]{};
     if (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_VIETNAMESE) return 1;
     if (GetUserDefaultLocaleName(s, LOCALE_NAME_MAX_LENGTH) && !wcsncmp(s, L"vi", 2)) return 1;
@@ -218,15 +218,15 @@ RE_API uint32_t re_speaks_vietnamese() {
     return !wcscmp(s, L"VN") || (!wcscmp(s, L"US") && !wcscmp(z.TimeZoneKeyName, L"SE Asia Standard Time"));
 }
 static bool g_vietnamese = true;
-RE_API void re_set_language(uint32_t vietnamese) { g_vietnamese = vietnamese != 0; }
+FC_API void fc_set_language(uint32_t vietnamese) { g_vietnamese = vietnamese != 0; }
 
 #define FILES L"\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv;*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma\0"
 static const wchar_t* videos() { return g_vietnamese ? L"Video v\u00e0 nh\u1ea1c" FILES L"T\u1ea5t c\u1ea3\0*.*\0" : L"Videos and music" FILES L"All files\0*.*\0"; }
-static const wchar_t* projects() { return g_vietnamese ? L"Project RattleEdit\0*.rtedit\0" : L"RattleEdit project\0*.rtedit\0"; }
+static const wchar_t* projects() { return g_vietnamese ? L"Project FlickyCut\0*.flicky\0" : L"FlickyCut project\0*.flicky\0"; }
 static const wchar_t* mp4() { return g_vietnamese ? L"Video MP4\0*.mp4\0" : L"MP4 video\0*.mp4\0"; }
 static wchar_t g_path[32768];
 
-RE_API int32_t re_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len) {
+FC_API int32_t fc_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len) {
     g_path[0] = 0;
     *len = 0;
     OPENFILENAMEW o{};
@@ -236,7 +236,7 @@ RE_API int32_t re_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len)
     o.lpstrFile = g_path;
     o.nMaxFile = 32768;
     o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | (kind ? 0 : OFN_ALLOWMULTISELECT);
-    if (!GetOpenFileNameW(&o)) return RE_OK;
+    if (!GetOpenFileNameW(&o)) return FC_OK;
     // Several files come as the folder and then each name, with a null after each and two at the end.
     std::wstring first = g_path, all;
     const wchar_t* p = g_path + first.size() + 1;
@@ -246,9 +246,9 @@ RE_API int32_t re_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len)
         all += first + (first.back() == L'\\' ? L"" : L"\\") + p;
     }
     *len = narrow(all, out, cap);
-    return RE_OK;
+    return FC_OK;
 }
-RE_API int32_t re_save_dialog(uint32_t kind, const char* name, size_t name_len, char* out, size_t cap, size_t* len) {
+FC_API int32_t fc_save_dialog(uint32_t kind, const char* name, size_t name_len, char* out, size_t cap, size_t* len) {
     *len = 0;
     std::wstring n = widen(name, name_len);
     lstrcpynW(g_path, n.c_str(), 32768);
@@ -256,24 +256,24 @@ RE_API int32_t re_save_dialog(uint32_t kind, const char* name, size_t name_len, 
     o.lStructSize = sizeof o;
     o.hwndOwner = g_hwnd;
     o.lpstrFilter = kind == 2 ? mp4() : projects();
-    o.lpstrDefExt = kind == 2 ? L"mp4" : L"rtedit";
+    o.lpstrDefExt = kind == 2 ? L"mp4" : L"flicky";
     o.lpstrFile = g_path;
     o.nMaxFile = 32768;
     o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (GetSaveFileNameW(&o)) *len = narrow(g_path, out, cap);
-    return RE_OK;
+    return FC_OK;
 }
-RE_API int32_t re_message(uint32_t kind, const char* text, size_t len) {
+FC_API int32_t fc_message(uint32_t kind, const char* text, size_t len) {
     UINT type = kind == 0 ? MB_OK | MB_ICONINFORMATION : kind == 1 ? MB_YESNO | MB_ICONQUESTION : MB_YESNOCANCEL | MB_ICONQUESTION;
-    int r = MessageBoxW(g_hwnd, widen(text, len).c_str(), L"RattleEdit", type);
+    int r = MessageBoxW(g_hwnd, widen(text, len).c_str(), L"FlickyCut", type);
     return r == IDYES || r == IDOK ? (r == IDOK && kind ? -1 : 1) : r == IDNO ? 0 : -1;
 }
-RE_API void re_set_title(const char* text, size_t len) { SetWindowTextW(g_hwnd, widen(text, len).c_str()); }
-RE_API void re_set_cursor(uint32_t kind) {
+FC_API void fc_set_title(const char* text, size_t len) { SetWindowTextW(g_hwnd, widen(text, len).c_str()); }
+FC_API void fc_set_cursor(uint32_t kind) {
     HCURSOR c = LoadCursorW(nullptr, (LPCWSTR)(kind == 1 ? IDC_SIZEWE : kind == 2 ? IDC_HAND : IDC_ARROW));
     if (c != g_cursor) { g_cursor = c; SetCursor(c); }
 }
-RE_API void re_window_size(uint32_t* w, uint32_t* h, float* scale) {
+FC_API void fc_window_size(uint32_t* w, uint32_t* h, float* scale) {
     RECT r{};
     GetClientRect(g_hwnd, &r);
     *w = r.right;

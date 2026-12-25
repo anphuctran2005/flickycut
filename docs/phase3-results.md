@@ -14,7 +14,7 @@ Cùng máy với [giai đoạn 1](phase1-results.md). App build `-O3`.
 
 Cả 13 mục của `tests/run.ps1` đạt. Thao tác trên giao diện đã thử qua cửa sổ thật và kiểm tra bằng file project đã lưu.
 
-**Lỗi của Media Foundation với MP3, đã tránh** (`app/mp3.rt`):
+**Lỗi của Media Foundation với MP3, đã tránh** (`app/mp3.rs`):
 
 - Phát cả phần đệm của bộ mã hóa như nhạc, làm nhạc trễ 51 ms.
 - Tua bằng cách ước lượng nếu bitrate thay đổi: file thử 20 giây đã lệch 22-34 ms.
@@ -36,7 +36,7 @@ App tự tìm các khung MP3, đưa cho Windows từng phần khoảng 50 giây 
 
 `tests/run.ps1` giờ có 14 mục, đều đạt. Đã thử qua cửa sổ thật: gõ tiếng Việt theo cách bộ gõ gửi phím (xóa lùi rồi gửi chữ có dấu), xuống dòng, emoji, hoàn tác, xóa hết chữ, đóng app khi đang gõ. Chưa thử với một bộ gõ thật.
 
-**Cách làm:** khung xem trước và file xuất dùng chung `app/title.rt`. Chữ được dàn dòng ở cỡ của khung 1080 rồi mới thu phóng, nên mọi cỡ khung đều ngắt dòng ở cùng chỗ. Project (file version 3) lưu khung ngang hay dọc.
+**Cách làm:** khung xem trước và file xuất dùng chung `app/title.rs`. Chữ được dàn dòng ở cỡ của khung 1080 rồi mới thu phóng, nên mọi cỡ khung đều ngắt dòng ở cùng chỗ. Project (file version 3) lưu khung ngang hay dọc.
 
 **Hạn chế:** chỉ có một dải chữ, nên hai chữ không hiện cùng lúc. Một phông (Segoe UI đậm), emoji một màu. Ô nhập chưa chọn được từng đoạn chữ và chưa chép ra được. Lần vẽ chữ đầu tiên mất khoảng 117 ms trên Intel. Phần lớn khung bị bỏ nằm ở chỗ cắt cảnh, để lại cho Task 4.
 
@@ -51,9 +51,9 @@ App tự tìm các khung MP3, đưa cho Windows từng phần khoảng 50 giây 
 | Âm lượng của tiếng đều sau khi đổi tốc độ | 94-102% mức trung bình |
 | Phát 1080p60 ở 4x, 8 giây | bỏ 0/474 khung, 111 MB (1x: 0/472, 65 MB) |
 
-Thời lượng, tách và cắt mép được thử ở mọi tốc độ từ 25% đến 400% trong `app/test_logic.rt`. Đã thử qua cửa sổ thật: đổi tốc độ, hoàn tác, làm lại, cắt mép, tách, lưu, và cửa sổ hẹp nhất.
+Thời lượng, tách và cắt mép được thử ở mọi tốc độ từ 25% đến 400% trong `app/test_logic.rs`. Đã thử qua cửa sổ thật: đổi tốc độ, hoàn tác, làm lại, cắt mép, tách, lưu, và cửa sổ hẹp nhất.
 
-**Cách làm:** `Clip.len` là độ dài trên timeline, phần của file được dùng là `len * speed / 100`. File project lên version 4. `app/stretch.rt` ghép các mẩu tiếng 40 ms (20 ms nếu dưới 0,5x), mỗi mẩu lấy ở chỗ khớp nhất với mẩu trước (WSOLA). Khi chạy nhanh, app bỏ những khung không kịp hiện trong 1/60 giây.
+**Cách làm:** `Clip.len` là độ dài trên timeline, phần của file được dùng là `len * speed / 100`. File project lên version 4. `app/stretch.rs` ghép các mẩu tiếng 40 ms (20 ms nếu dưới 0,5x), mỗi mẩu lấy ở chỗ khớp nhất với mẩu trước (WSOLA). Khi chạy nhanh, app bỏ những khung không kịp hiện trong 1/60 giây.
 
 **Lỗi có từ trước, đã sửa:** app có lúc treo hẳn khi tua hoặc hoàn tác. Luồng vẽ và luồng giải mã lấy hai khóa trong DLL theo thứ tự ngược nhau (`tex_remove` trong `platform/render.cpp`). `test_platform locks` treo với DLL cũ và xong trong 1,3 giây với DLL mới; kịch bản từng treo chạy lại 10 lần đều qua.
 
@@ -75,14 +75,14 @@ Kéo đầu phát liên tục 1 giây trên `sparse.mp4` giờ hiện 13-90 hìn
 
 - **Giới hạn là phần cứng:** GPU cần khoảng 0,7 ms cho mỗi khung 720p và 1,7 ms cho mỗi khung 1080p, nên 1080p với keyframe thưa không xuống dưới 100 ms được nếu chỉ giải mã.
 - Bộ giải mã chạy ở chế độ độ trễ thấp, không giữ lại nhiều khung trước khi trả khung đầu.
-- Nếu keyframe của đích nằm sau chỗ đang đọc thì đọc tiếp, không quay lại (`re_media_seek`).
+- Nếu keyframe của đích nằm sau chỗ đang đọc thì đọc tiếp, không quay lại (`fc_media_seek`).
 - Tua tới một chút thì dùng ngay các khung đã giải mã sẵn. Lần tua bị lần sau vượt qua vẫn hiện hình của nó, nên hình không đứng yên khi kéo.
 
 **Còn lại của Task 4:** bỏ khung và RAM trên Intel, cần máy có Intel UHD.
 
 ## Bổ sung những gì thiết kế yêu cầu (2026-12-25)
 
-RTX 3050. Các lần "mất thiết bị" dưới đây là giả lập trong DLL (`re_test_lose`), **chưa** rút tai nghe thật hay làm driver khởi động lại thật.
+RTX 3050. Các lần "mất thiết bị" dưới đây là giả lập trong DLL (`fc_test_lose`), **chưa** rút tai nghe thật hay làm driver khởi động lại thật.
 
 | | Kết quả |
 |---|---|
@@ -95,7 +95,7 @@ RTX 3050. Các lần "mất thiết bị" dưới đây là giả lập trong DL
 - **Đường dẫn:** project lưu thêm `relative`. Khi mở, app thử file cạnh project trước, rồi tới đường dẫn tuyệt đối. File phục hồi chỉ có đường dẫn tuyệt đối.
 - **Mất GPU:** app đóng mọi file đang đọc, tạo lại thiết bị, thử trong tối đa 10 giây. Không được thì lưu phục hồi, báo và đóng; nhánh thất bại này chưa được thử. Đang xuất thì phải xuất lại.
 - **Tiếng:** không có thiết bị nào thì app chạy theo đồng hồ của máy. Thiết bị mặc định đổi thì chuyển theo trong khoảng 1 giây.
-- **Ảnh thu nhỏ** được giữ trong `%LOCALAPPDATA%\RattleEdit\cache`, tối đa 200 MB, xóa bản cũ nhất trước.
+- **Ảnh thu nhỏ** được giữ trong `%LOCALAPPDATA%\FlickyCut\cache`, tối đa 200 MB, xóa bản cũ nhất trước.
 
 **Lỗi có từ trước, đã sửa:** khi mất thiết bị tiếng, hình đứng yên dù tiếng chạy tiếp. Bấm tiến khung đúng lúc đang giải mã thì mất khung kế tiếp. Ở tốc độ trên 1x, bấm tiến chỉ nhích một khung của file thay vì 1/60 giây.
 
