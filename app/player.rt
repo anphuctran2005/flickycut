@@ -199,7 +199,7 @@ fn decode(shared: &Arc<Shared>) {
                 let same = Arc::ptr_eq(&all, &s.all);
                 // A little further on: the pictures are here already.
                 let target = s.target;
-                if same && s.pics.iter().any(|p| p.at <= target && target < p.until) {
+                if same && s.pics.iter().any(|p| p.since <= target && target < p.until) {
                     while let Some(p) = s.pics.front() { if target < p.until { break; } if let Some(p) = s.pics.pop_front() { drop_pic(p); } }
                     s.video_serial = serial;
                     drop(s);
@@ -218,7 +218,11 @@ fn decode(shared: &Arc<Shared>) {
         let mut s = shared.state.lock().unwrap();
         if s.serial != serial {
             if let Some(p) = got {
-                if s.video_serial != serial && Arc::ptr_eq(&all, &s.all) {
+                let target = s.target;
+                // If it is the one that is wanted now, or comes after one here that is, no seek is needed.
+                let here = |q: &Pic| q.since <= target && target < q.until;
+                if Arc::ptr_eq(&all, &s.all) && (here(&p) || s.pics.iter().any(here)) { s.pics.push_back(p); }
+                else if s.video_serial != serial && Arc::ptr_eq(&all, &s.all) {
                     if let Some(old) = s.passing.take() { drop_pic(old); }
                     s.passing = Some(p);
                     drop(s);
@@ -281,6 +285,7 @@ fn sound(shared: &Arc<Shared>) {
                 let mut s = shared.state.lock().unwrap();
                 s.target = clock(&s);
                 s.serial += 1;
+                shared.changed.notify_all(); // the pictures begin again too
                 open = false;
             }
         }

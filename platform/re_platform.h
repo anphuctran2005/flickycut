@@ -5,9 +5,9 @@
 #include <stdint.h>
 
 #define RE_API extern "C" __declspec(dllexport)
-#define RE_ABI 6
+#define RE_ABI 7
 
-enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6 };
+enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6, RE_LOST = -7 };
 
 enum {
     RE_EV_CLOSE = 1, RE_EV_RESIZE, RE_EV_MOVE, RE_EV_DOWN, RE_EV_UP, RE_EV_WHEEL, RE_EV_KEY, RE_EV_CHAR,
@@ -46,6 +46,11 @@ RE_API void re_set_title(const char* text, size_t len);
 RE_API void re_set_cursor(uint32_t kind);  // 0 arrow, 1 left-right, 2 hand
 RE_API void re_window_size(uint32_t* w, uint32_t* h, float* scale);
 
+// RE_LOST: the GPU was reset or taken away. Then nothing works until re_restore, for which every media and export must be
+// closed. No texture outlives it.
+RE_API int32_t re_restore();
+// For tests, from then on: 1 the GPU is lost, until re_restore; 2 the sound device is lost, once; 3 there is none; 4 there is again.
+RE_API void re_test_lose(uint32_t what);
 RE_API int32_t re_frame_draw(const ReQuad* quads, size_t n, uint32_t clear, uint32_t vsync);
 RE_API int32_t re_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h);
 // Text of several lines, broken to fit max_w. kind: 0 plain and to the left, 1 a title, bold and centered.
@@ -59,6 +64,9 @@ RE_API size_t re_clipboard(char* out, size_t cap);
 // Draws into a new texture of its own.
 RE_API int32_t re_texture_render(const ReQuad* quads, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex);
 RE_API int32_t re_texture_free(uint64_t tex);
+// Pictures in and out: 4 bytes a pixel, blue first, no gaps between the rows. len must be w * h * 4.
+RE_API int32_t re_texture_create(const uint8_t* data, size_t len, uint32_t w, uint32_t h, uint64_t* tex);
+RE_API int32_t re_texture_read(uint64_t tex, uint8_t* out, size_t len);
 
 // want: 1 video, 2 audio. One handle reads one stream and belongs to one thread at a time.
 RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64_t* out);
@@ -75,7 +83,8 @@ RE_API int32_t re_media_read_audio(uint64_t media, float* out, uint32_t cap_fram
 RE_API int32_t re_media_close(uint64_t media);
 RE_API int32_t re_frame_release(uint64_t tex);
 
-// All calls but re_audio_position are made by one thread.
+// All calls but re_audio_position are made by one thread. With no device there is a silent one, which keeps time.
+// re_audio_wait_write fails when the device is gone or another one is the default: open again. The position stays.
 RE_API int32_t re_audio_open();
 RE_API int32_t re_audio_wait_write(const float* data, uint32_t frames, uint32_t* written);
 RE_API int32_t re_audio_pause(uint32_t paused);

@@ -27,6 +27,7 @@ static Com<ID3D11RasterizerState> g_rast;
 static Com<ID2D1Factory> g_d2d;
 static Com<IDWriteFactory> g_dw;
 static uint32_t g_w, g_h;
+bool g_test_lost;
 static const uint32_t MAX_QUADS = 8192;
 
 struct Slot { uint32_t gen = 1; bool used = false; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> a, b; };
@@ -237,7 +238,7 @@ HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const ReQ
     return S_OK;
 }
 
-RE_API int32_t re_frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
+static int32_t frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
     RECT r{};
     GetClientRect(window_handle(), &r);
     if (r.right <= 0 || r.bottom <= 0) return RE_BUSY;  // minimized
@@ -261,6 +262,12 @@ RE_API int32_t re_frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t
     return FAILED(hr) ? fail("Present", hr) : RE_OK;
 }
 
+RE_API int32_t re_frame_draw(const ReQuad* q, size_t n, uint32_t clear, uint32_t vsync) {
+    if (!g_dev) return RE_LOST;
+    int32_t r = g_test_lost ? RE_FAIL : frame_draw(q, n, clear, vsync);
+    return r == RE_FAIL && (g_test_lost || FAILED(g_dev->GetDeviceRemovedReason())) ? RE_LOST : r;
+}
+
 RE_API int32_t re_texture_render(const ReQuad* q, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex) {
     *tex = 0;
     D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
@@ -275,6 +282,38 @@ RE_API int32_t re_texture_render(const ReQuad* q, size_t n, uint32_t w, uint32_t
     if (FAILED(hr)) return fail("texture", hr);
     *tex = tex_add(t, v, {});
     return *tex ? RE_OK : RE_BUSY;
+}
+
+RE_API int32_t re_texture_create(const uint8_t* data, size_t len, uint32_t w, uint32_t h, uint64_t* tex) {
+    *tex = 0;
+    if (!w || !h || w > 4096 || h > 4096 || len != (size_t)w * h * 4) return RE_FAIL;
+    D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    D3D11_SUBRESOURCE_DATA s{data, w * 4, 0};
+    Com<ID3D11Texture2D> t;
+    Com<ID3D11ShaderResourceView> v;
+    HRESULT hr = g_dev->CreateTexture2D(&d, &s, t.put());
+    if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.p, nullptr, v.put());
+    if (FAILED(hr)) return fail("texture", hr);
+    *tex = tex_add(t, v, {});
+    return *tex ? RE_OK : RE_BUSY;
+}
+RE_API int32_t re_texture_read(uint64_t tex, uint8_t* out, size_t len) {
+    Com<ID3D11Texture2D> t, copy;
+    { Lock l(g_slot_lock); if (Slot* s = find(tex)) t = s->t; }
+    if (!t) return RE_BAD_HANDLE;
+    D3D11_TEXTURE2D_DESC d;
+    t->GetDesc(&d);
+    if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || len != (size_t)d.Width * d.Height * 4) return RE_FAIL;
+    d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, copy.put());
+    if (FAILED(hr)) return fail("texture", hr);
+    GpuLock g;
+    g_ctx->CopyResource(copy.p, t.p);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(hr = g_ctx->Map(copy.p, 0, D3D11_MAP_READ, 0, &m))) return fail("texture read", hr);
+    for (uint32_t y = 0; y < d.Height; y++) memcpy(out + (size_t)y * d.Width * 4, (uint8_t*)m.pData + (size_t)y * m.RowPitch, d.Width * 4);
+    g_ctx->Unmap(copy.p, 0);
+    return RE_OK;
 }
 
 // Draws a layout in white on a texture of its own, `left` pixels in from its side.

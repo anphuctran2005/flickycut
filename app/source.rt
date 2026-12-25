@@ -22,6 +22,7 @@ impl Reader {
     }
     /// The next frame will be the one that is on at `time`.
     fn seek(&mut self, time: i64) -> bool {
+        if let Some(f) = &self.held { if f.pts <= time + SLACK && time + SLACK < f.pts + f.dur { return true; } }
         self.let_go();
         self.reach = time + SLACK;
         self.media.seek(time)
@@ -48,11 +49,13 @@ pub struct Source {
     tried: usize,
     /// Whether the last picture was that close to the end of its segment.
     near: bool,
+    /// Where the last picture ended.
+    last: i64,
 }
 
 impl Source {
     pub fn new() -> Source {
-        Source { all: Arc::new(Vec::new()), index: 0, offset: 0, fresh: true, reader: None, ahead: None, tried: 0, near: false }
+        Source { all: Arc::new(Vec::new()), index: 0, offset: 0, fresh: true, reader: None, ahead: None, tried: 0, near: false, last: 0 }
     }
     /// Goes to a time. The open file is kept if it is the right one, so that scrubbing is quick.
     pub fn start(&mut self, all: Arc<Vec<Segment>>, time: i64) {
@@ -96,7 +99,7 @@ impl Source {
                 self.reader = None;
                 self.leave();
                 let none = Frame { tex: 0, pts: 0, dur: 0, w: 0, h: 0, tex_w: 0, tex_h: 0 };
-                return Some(Pic { frame: none, at, until, turns: 0 });
+                return Some(Pic { frame: none, since: at, at, until, turns: 0 });
             }
             let (start, end, fast) = { let s = &self.all[self.index]; (s.start, s.end, s.speed > 100) };
             let got = match self.reader.as_mut() { Some(r) => r.read(), None => None };
@@ -129,7 +132,10 @@ impl Source {
             let until = if until < end { until } else { end };
             let turns = match &self.reader { Some(r) => r.turns, None => 0 };
             self.near = until > end - AHEAD;
-            return Some(Pic { frame: f, at: if at < start || (entering && at > begin) { begin } else { at }, until, turns });
+            let at = if at < start || (entering && at > begin) { begin } else { at };
+            let since = if fast && !entering && self.last < at { self.last } else { at };
+            self.last = until;
+            return Some(Pic { frame: f, since, at, until, turns });
         }
     }
     pub fn can_prepare(&self) -> bool {

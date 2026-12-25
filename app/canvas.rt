@@ -46,6 +46,11 @@ impl Canvas {
         Canvas { quads: Vec::new(), texts: Vec::new(), tick: 0, w: 0.0, h: 0.0, k: 1.0, mx: -1.0, my: -1.0,
             pressed: false, released: false, held: false, wheel: 0.0, ctrl: false, live: true, quiet: false, cursor: 0, tip: None }
     }
+    /// Lets go of every texture. They are made again when they are needed.
+    pub fn forget(&mut self) {
+        while let Some(t) = self.texts.pop() { platform::free_texture(t.tex); }
+        self.quads.clear();
+    }
     pub fn begin(&mut self) {
         let (w, h, k) = platform::window_size();
         self.w = w; self.h = h; self.k = k;

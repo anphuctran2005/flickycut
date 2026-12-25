@@ -3,6 +3,9 @@
 //   test_platform audio FILE SECONDS
 //   test_platform core
 //   test_platform locks   hangs if drawing and letting go of a picture take the locks in different orders
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #include "re_platform.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -161,6 +164,28 @@ static void core() {
     for (int i = 0; i < 40 && a <= 0; i++) { CHECK(re_audio_wait_write(quiet.data(), 4800, &n) == 0); re_audio_position(&a); }
     CHECK(a > 0);  // the clock runs
     CHECK(re_audio_reset() == 0 && re_audio_position(&a) == 0 && a == 0);
+    // Without a device the clock runs all the same, at the right speed, and stops when paused.
+    re_test_lose(3);
+    int32_t gone = 0;
+    for (int i = 0; i < 300 && !gone; i++) { gone = re_audio_wait_write(quiet.data(), 4800, &n); Sleep(5); }
+    CHECK(gone < 0 && re_audio_open() == 0 && re_audio_pause(0) == 0);
+    LARGE_INTEGER t0, t1, f;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    int64_t fed = 0;
+    do { CHECK(re_audio_wait_write(quiet.data(), 4800, &n) == 0); fed += n; QueryPerformanceCounter(&t1); } while (t1.QuadPart - t0.QuadPart < f.QuadPart / 2);
+    CHECK(re_audio_position(&a) == 0 && a > 4900000 && a < 5300000 && fed >= 24000 && fed <= 36000);
+    int64_t b = 0;
+    CHECK(re_audio_pause(1) == 0 && re_audio_position(&a) == 0);
+    Sleep(30);
+    CHECK(re_audio_position(&b) == 0 && a == b);
+    re_test_lose(4);
+    // A lost GPU is said to be, and can be had again.
+    CHECK(re_frame_draw(q, 1, 0, 0) == 0);
+    re_test_lose(1);
+    CHECK(re_frame_draw(q, 1, 0, 0) == RE_LOST);
+    for (int i = 0; i < 3; i++) CHECK(re_restore() == 0 && re_frame_draw(q, 1, 0, 0) == 0);
+    CHECK(re_texture_render(q, 1, 160, 90, 0, &pic) == 0 && re_texture_free(pic) == 0);
 }
 
 int main(int n, char** v) {

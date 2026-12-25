@@ -5,7 +5,7 @@ mod json;
 mod project;
 mod timeline;
 
-use project::Project;
+use project::{joined, relative, Project};
 use timeline::*;
 
 fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100 } }
@@ -126,7 +126,7 @@ fn each_title_edit() {
     p.media[0].h = 4000;
     assert!(p.tall());
     p.set_tall(false);
-    assert!(!p.tall() && !Project::read(&p.write()).unwrap().tall());
+    assert!(!p.tall() && !Project::read(&p.write("")).unwrap().tall());
 }
 
 fn refused() {
@@ -298,14 +298,14 @@ fn random_edits() {
         assert_eq!(p.track, first);
         while p.redo() {}
         assert_eq!(p.track, last);
-        let q = Project::read(&p.write()).unwrap();
+        let q = Project::read(&p.write("")).unwrap();
         assert!(q.track == p.track && q.media == p.media);
     }
 }
 
 fn files() {
     let p = sample();
-    let text = p.write();
+    let text = p.write("");
     let mut q = Project::read(&text).unwrap();
     assert!(q.track == p.track && q.media == p.media);
     let id = q.id();
@@ -341,7 +341,24 @@ fn files() {
     assert!(Project::read(&deep).is_err());
 }
 
+fn paths() {
+    for (folder, path, want) in [("D:\\a\\b\\", "D:\\a\\b\\x.mp4", "x.mp4"), ("D:\\a\\b\\", "d:\\A\\Phim hè\\x.mp4", "..\\Phim hè\\x.mp4"), ("D:\\", "D:\\v\\x.mp4", "v\\x.mp4"),
+        ("D:\\a\\", "D:\\x.mp4", "..\\x.mp4"), ("\\\\pc\\s\\a\\", "\\\\pc\\s\\x.mp4", "..\\x.mp4"), ("D:\\a\\b\\", "D:\\a\\b", "..\\b")] {
+        assert_eq!(relative(folder, path).unwrap(), want);
+        assert_eq!(joined(folder, want).unwrap().to_lowercase(), path.to_lowercase());
+    }
+    for (folder, path) in [("D:\\a\\", "C:\\a\\x.mp4"), ("", "C:\\x.mp4"), ("D:\\a\\", "x.mp4"), ("\\\\pc\\s\\", "\\\\pc\\other\\x.mp4"), ("D:\\a\\", "\\\\pc\\s\\x.mp4")] { assert!(relative(folder, path).is_none()); }
+    for (folder, r) in [("", "x"), ("D:\\a\\", ""), ("D:\\a\\", "..\\..\\..\\x"), ("D:\\a\\", "C:\\x"), ("D:\\a\\", "\\\\pc\\s\\x")] { assert!(joined(folder, r).is_none()); }
+    let mut p = Project::new();
+    let a = p.add_media("D:\\phim\\v\\x.mp4", TICKS, 2, 2, true);
+    p.add_media("E:\\y.mp4", TICKS, 2, 2, true);
+    let q = Project::read(&p.write("D:\\phim\\")).unwrap();
+    assert!(q.media == p.media && q.beside.len() == 1 && q.beside[0].0 == a && q.beside[0].1.as_str() == "v\\x.mp4");
+    assert!(Project::read(&p.write("")).unwrap().beside.is_empty());
+}
+
 fn main() {
+    paths();
     times();
     finding();
     each_edit();

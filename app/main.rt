@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 //! RattleEdit. This thread handles events and draws; `player`, `loader` and `export` have threads of their own.
 
+mod cache;
 mod canvas;
 mod editor;
 mod export;
@@ -19,22 +20,23 @@ mod timeline;
 mod title;
 
 use editor::Editor;
-use platform::{Event, Memory};
+use platform::{Drawn, Event, Memory};
 use player::SECOND;
 use std::time::{Duration, Instant};
 
 /// For measuring: --bench SECONDS plays, --seek-bench COUNT seeks, --idle SECONDS waits, --export FILE exports, each once
-/// the files are loaded, and then the program ends.
-struct Options { files: Vec<String>, bench: u64, seeks: u32, adapter: u32, idle: u64, export: Option<String> }
+/// the files are loaded, and then the program ends. --lose KIND, with --bench, is a test: after 2 s see `platform::test_lose`.
+struct Options { files: Vec<String>, bench: u64, seeks: u32, adapter: u32, idle: u64, export: Option<String>, lose: u32 }
 
 fn options() -> Options {
-    let mut o = Options { files: Vec::new(), bench: 0, seeks: 0, adapter: 0, idle: 0, export: None };
+    let mut o = Options { files: Vec::new(), bench: 0, seeks: 0, adapter: 0, idle: 0, export: None, lose: 0 };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--bench" { o.bench = number(args.next()); }
         else if a == "--seek-bench" { o.seeks = number(args.next()) as u32; }
         else if a == "--adapter" { o.adapter = number(args.next()) as u32; }
         else if a == "--idle" { o.idle = number(args.next()); }
+        else if a == "--lose" { o.lose = number(args.next()) as u32; }
         else if a == "--export" { o.export = args.next(); }
         else { o.files.push(a); }
     }
@@ -61,6 +63,7 @@ fn main() {
 fn run(o: &Options, started: Instant) -> i32 {
     let measuring = o.bench > 0 || o.seeks > 0 || o.idle > 0 || o.export.is_some();
     let mut e = Editor::new();
+    if measuring { e.no_recovery(); }
     e.frame();
     platform::draw(&e.canvas.quads, canvas::BACK, false);
     println!("adapter: {}", platform::adapter_name());
@@ -92,6 +95,8 @@ fn run(o: &Options, started: Instant) -> i32 {
     // For --bench: what the present second was like, printed only if it skipped a frame.
     let (mut second, mut skipped_before, mut draws, mut refused, mut worst_draw, mut worst_loop) = (0u64, 0u64, 0u32, 0u32, 0u64, 0u64);
     let mut loop_start = Instant::now();
+    let mut lose = o.lose;
+    let mut rushed = false;
     loop {
         let playing = e.player.playing();
         let busy = playing || e.exporting();
@@ -100,7 +105,7 @@ fn run(o: &Options, started: Instant) -> i32 {
             if !platform::keep_awake(awake) { println!("error: {}", platform::last_error()); }
         }
         // Idle: sleep until something happens. The other threads wake this one when they have something to show.
-        let wait = if dirty { 0 } else { e.wait() };
+        let wait = if dirty { 0 } else if playing && rushed { 2 } else { e.wait() };
         platform::wait_events(&mut events, if o.idle > 0 && wait > 200 { 200 } else { wait });
         for x in events.iter() { dirty = true; e.event(x); if e.quit { return 0; } }
         if e.tick() { dirty = true; }
@@ -108,10 +113,20 @@ fn run(o: &Options, started: Instant) -> i32 {
         if dirty || playing {
             let t = Instant::now();
             e.frame();
-            hidden = !platform::draw(&e.canvas.quads, canvas::BACK, true);
+            let drawn = platform::draw(&e.canvas.quads, canvas::BACK, true);
+            if drawn == Drawn::Lost {
+                println!("the GPU was lost at {} ms", e.player.now() / 10_000);
+                if !e.restore() { return 1; }
+                println!("restored after {} ms", t.elapsed().as_millis());
+                dirty = true;
+                continue;
+            }
+            hidden = drawn == Drawn::No;
             let took = t.elapsed().as_micros() as u64;
             if took > worst_draw { worst_draw = took; }
             draws += 1;
+            // No display is that fast: the window is covered, and Windows doesn't hold it back.
+            rushed = took < 2_000;
             // Minimized: the sound goes on, and the picture only has to keep up.
             if hidden { refused += 1; std::thread::sleep(Duration::from_millis(33)); }
             dirty = false;
@@ -126,7 +141,9 @@ fn run(o: &Options, started: Instant) -> i32 {
             report_memory("end");
             return 0;
         }
+        if lose > 0 && begin.elapsed().as_millis() >= 2000 { println!("losing {} at {} ms", lose, e.player.now() / 10_000); platform::test_lose(lose); lose = 0; }
         if o.bench > 0 {
+            if o.lose > 0 && seconds != second { println!("after {} ms the playhead is at {} ms", begin.elapsed().as_millis(), e.player.now() / 10_000); }
             if seconds != second {
                 let skipped = e.player.skipped();
                 if skipped != skipped_before {

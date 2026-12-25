@@ -77,7 +77,8 @@ pub fn duration(s: &Vec<Segment>) -> i64 { match s.last() { Some(l) => l.end, No
 
 /// A frame and when it is on. `frame.tex` is 0 for a clip whose file can't be read.
 #[derive(Clone, Copy)]
-pub struct Pic { pub frame: Frame, pub at: i64, pub until: i64, pub turns: u32 }
+pub struct Pic { pub frame: Frame, /// `since` is earlier than `at` if frames before this one were left out, as nobody would have seen them.
+    pub since: i64, pub at: i64, pub until: i64, pub turns: u32 }
 impl Pic {
     /// The picture, as large as it can be in the middle of a rectangle.
     pub fn fit(&self, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {

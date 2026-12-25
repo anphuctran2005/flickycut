@@ -79,3 +79,22 @@ Kéo đầu phát liên tục 1 giây trên `sparse.mp4` giờ hiện 13-90 hìn
 - Tua tới một chút thì dùng ngay các khung đã giải mã sẵn. Lần tua bị lần sau vượt qua vẫn hiện hình của nó, nên hình không đứng yên khi kéo.
 
 **Còn lại của Task 4:** bỏ khung và RAM trên Intel, cần máy có Intel UHD.
+
+## Bổ sung những gì thiết kế yêu cầu (2026-12-25)
+
+RTX 3050. Các lần "mất thiết bị" dưới đây là giả lập trong DLL (`re_test_lose`), **chưa** rút tai nghe thật hay làm driver khởi động lại thật.
+
+| | Kết quả |
+|---|---|
+| Mất GPU khi đang phát (`--bench 5 --lose 1`) | phát tiếp sau 141-162 ms, project còn nguyên |
+| Mất thiết bị tiếng, rồi không còn thiết bị nào, rồi có lại, trong 5 giây | đầu phát chậm lại tổng cộng 77-136 ms, hình vẫn theo kịp |
+| Chép cả thư mục project sang chỗ khác | mở bản chép dùng video của bản chép |
+| CPU khi cửa sổ bị che, phát 1080p60 trong 6 giây | 4,4 giây CPU trước, 0,9-1,1 giây sau; bỏ 0/358 khung |
+| Bấm tiến khung 60 lần liền ở 4x, video có keyframe thưa | trước: 25-29 lần mất từ 40 ms trở lên; sau: 0, lâu nhất 17 ms |
+
+- **Đường dẫn:** project lưu thêm `relative`. Khi mở, app thử file cạnh project trước, rồi tới đường dẫn tuyệt đối. File phục hồi chỉ có đường dẫn tuyệt đối.
+- **Mất GPU:** app đóng mọi file đang đọc, tạo lại thiết bị, thử trong tối đa 10 giây. Không được thì lưu phục hồi, báo và đóng; nhánh thất bại này chưa được thử. Đang xuất thì phải xuất lại.
+- **Tiếng:** không có thiết bị nào thì app chạy theo đồng hồ của máy. Thiết bị mặc định đổi thì chuyển theo trong khoảng 1 giây.
+- **Ảnh thu nhỏ** được giữ trong `%LOCALAPPDATA%\RattleEdit\cache`, tối đa 200 MB, xóa bản cũ nhất trước.
+
+**Lỗi có từ trước, đã sửa:** khi mất thiết bị tiếng, hình đứng yên dù tiếng chạy tiếp. Bấm tiến khung đúng lúc đang giải mã thì mất khung kế tiếp. Ở tốc độ trên 1x, bấm tiến chỉ nhích một khung của file thay vì 1/60 giây.

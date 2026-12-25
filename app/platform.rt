@@ -36,6 +36,10 @@ unsafe extern "C" {
     fn re_abi_version() -> u32;
     fn re_init(w: u32, h: u32, adapter: u32, visible: u32) -> i32;
     fn re_shutdown();
+    fn re_restore() -> i32;
+    fn re_test_lose(what: u32);
+    fn re_texture_create(data: *const u8, len: usize, w: u32, h: u32, tex: *mut u64) -> i32;
+    fn re_texture_read(tex: u64, out: *mut u8, len: usize) -> i32;
     fn re_last_error(out: *mut u8, cap: usize) -> usize;
     fn re_adapter_name(out: *mut u8, cap: usize) -> usize;
     fn re_memory_stats(out: *mut Memory) -> i32;
@@ -87,8 +91,23 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { re_abi_version() == 6 } }
+pub fn version_ok() -> bool { unsafe { re_abi_version() == 7 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { re_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
+/// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
+pub fn restore() -> bool { unsafe { re_restore() == 0 } }
+/// For tests: 1 loses the GPU, 2 the sound device, 3 every sound device, until 4.
+pub fn test_lose(what: u32) { unsafe { re_test_lose(what) } }
+/// A picture from its pixels, 4 bytes for each.
+pub fn texture(data: &Vec<u8>, w: u32, h: u32) -> Option<u64> {
+    let mut t = 0u64;
+    let r = unsafe { re_texture_create(data.as_ptr(), data.len(), w, h, &mut t) };
+    if r == 0 { Some(t) } else { None }
+}
+pub fn pixels(tex: u64, w: u32, h: u32) -> Option<Vec<u8>> {
+    let mut b = vec![0u8; (w * h * 4) as usize];
+    let r = unsafe { re_texture_read(tex, b.as_mut_ptr(), b.len()) };
+    if r == 0 { Some(b) } else { None }
+}
 pub fn shutdown() { unsafe { re_shutdown() } }
 pub fn last_error() -> String {
     let mut b = vec![0u8; 256];
@@ -180,8 +199,11 @@ pub fn window_size() -> (f32, f32, f32) {
     unsafe { re_window_size(&mut w, &mut h, &mut s); }
     (w as f32, h as f32, s)
 }
-pub fn draw(quads: &Vec<Quad>, clear: u32, vsync: bool) -> bool {
-    unsafe { re_frame_draw(quads.as_ptr(), quads.len(), clear, if vsync { 1 } else { 0 }) == 0 }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Drawn { Yes, No, Lost }
+/// `No` while the window is minimized. `Lost`: see `restore`.
+pub fn draw(quads: &Vec<Quad>, clear: u32, vsync: bool) -> Drawn {
+    match unsafe { re_frame_draw(quads.as_ptr(), quads.len(), clear, if vsync { 1 } else { 0 }) } { 0 => Drawn::Yes, -7 => Drawn::Lost, _ => Drawn::No }
 }
 /// The texture, its width and its height.
 pub fn raster(s: &str, px: f32) -> Option<(u64, f32, f32)> {

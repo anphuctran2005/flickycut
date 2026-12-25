@@ -23,7 +23,7 @@ foreach ($r in $running) {
     Get-Content "obj\t_$($r.Name).txt"
 }
 # These measure, so each runs alone.
-foreach ($name in 'playing', 'scrubbing') {
+foreach ($name in 'playing', 'scrubbing', 'losing') {
     & .\test_engine.exe $name
     if ($LASTEXITCODE) { $failed++; "== ${name}: FAILED ($LASTEXITCODE)" } else { "== ${name}: ok" }
 }

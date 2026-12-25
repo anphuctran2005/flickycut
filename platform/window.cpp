@@ -120,13 +120,25 @@ void window_destroy() {
 
 RE_API uint32_t re_abi_version() { return RE_ABI; }
 
+static uint32_t g_which;  // the adapter
 RE_API int32_t re_init(uint32_t w, uint32_t h, uint32_t adapter, uint32_t visible) {
+    g_which = adapter;
     com_thread();
     int32_t r = window_create(w, h, visible != 0);
     if (!r) r = render_create(g_hwnd, adapter);
     if (!r) r = media_start();
     return r;
 }
+RE_API int32_t re_restore() {
+    media_stop();
+    render_destroy();
+    int32_t r = render_create(g_hwnd, g_which);
+    if (r && g_which) { render_destroy(); r = render_create(g_hwnd, 0); }  // it may be gone for good
+    int32_t m = media_start();  // even without a GPU, as what is stopped next time must have been started
+    if (!r) g_test_lost = false;
+    return r ? r : m;
+}
+RE_API void re_test_lose(uint32_t what) { if (what == 1) g_test_lost = true; else audio_test(what); }
 RE_API void re_shutdown() {
     audio_stop_all();
     media_stop();
@@ -144,7 +156,13 @@ RE_API int32_t re_wait_events(ReEvent* out, uint32_t cap, uint32_t timeout_ms, u
     auto pump = [&] { while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } };
     pump();
     if (g_events.empty() && timeout_ms) {
-        MsgWaitForMultipleObjectsEx(1, &g_wake, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        // Windows' ordinary waits end up to 16 ms late, which is a whole frame.
+        static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        HANDLE both[2] = {g_wake, timer};
+        LARGE_INTEGER due;
+        due.QuadPart = -10000ll * timeout_ms;
+        bool fine = timer && timeout_ms < 32 && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+        MsgWaitForMultipleObjectsEx(fine ? 2 : 1, both, timeout_ms + (fine ? 16 : 0), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         pump();
     }
     uint32_t n = (uint32_t)g_events.size() < cap ? (uint32_t)g_events.size() : cap;

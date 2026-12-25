@@ -37,11 +37,13 @@ pub struct Project {
     pub played: u64,
     /// Whether the frame is upright. `None`: as the first clip is.
     pub upright: Option<bool>,
+    /// As a file was read: the ids of media, and where they are from its folder.
+    pub beside: Vec<(u32, String)>,
 }
 
 impl Project {
     pub fn new() -> Project {
-        Project { media: Vec::new(), track: Track::new(), history: History::new(), next_id: 1, revision: 0, played: 0, upright: None }
+        Project { media: Vec::new(), track: Track::new(), history: History::new(), next_id: 1, revision: 0, played: 0, upright: None, beside: Vec::new() }
     }
     pub fn id(&mut self) -> u32 { self.next_id += 1; self.next_id - 1 }
     pub fn find(&self, id: u32) -> Option<&Media> { self.media.iter().find(|m| m.id == id) }
@@ -142,12 +144,14 @@ impl Project {
         self.changed(done, titles)
     }
 
-    pub fn write(&self) -> String {
+    /// `folder` is where the file will be, with a `\\` at its end, or empty.
+    pub fn write(&self, folder: &str) -> String {
         let mut s = format!("{{\n  \"version\": 4,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
             json::quote(&m.path, &mut s);
+            if let Some(r) = relative(folder, &m.path) { s.push_str(", \"relative\": "); json::quote(&r, &mut s); }
             s.push_str(&format!(", \"duration\": {}, \"width\": {}, \"height\": {}, \"audio\": {}}}", m.duration, m.w, m.h, m.audio));
         }
         s.push_str("\n  ],\n  \"clips\": [");
@@ -193,6 +197,7 @@ impl Project {
                 id, path: String::from(m.get("path").text()?), duration,
                 w: small(m.get("width"))?, h: small(m.get("height"))?, audio: m.get("audio").flag()?, missing: false,
             });
+            if let Some(r) = m.get("relative").text() { p.beside.push((id, String::from(r))); }
             if id > top { top = id; }
         }
         let version = root.get("version").int()?;
@@ -242,6 +247,30 @@ impl Project {
         p.next_id = top + 1;
         Some(p)
     }
+}
+/// The way from a folder to a file, or `None` if they have no drive or share in common.
+pub fn relative(folder: &str, path: &str) -> Option<String> {
+    let from: Vec<&str> = folder.trim_end_matches('\\').split('\\').collect();
+    let to: Vec<&str> = path.split('\\').collect();
+    let mut same = 0;
+    while same < from.len() && same + 1 < to.len() && from[same].to_lowercase() == to[same].to_lowercase() { same += 1; }
+    // D:\... or \\server\share\...
+    let least = if folder.starts_with("\\\\") { 4 } else { 1 };
+    if folder.is_empty() || same < least { return None; }
+    let mut s = String::new();
+    for _ in same..from.len() { s.push_str("..\\"); }
+    s.push_str(&to[same..].join("\\"));
+    Some(s)
+}
+/// The path that `relative` came from.
+pub fn joined(folder: &str, relative: &str) -> Option<String> {
+    if folder.is_empty() || relative.is_empty() || relative.starts_with('\\') || relative.contains(':') { return None; }
+    let mut all: Vec<&str> = folder.trim_end_matches('\\').split('\\').collect();
+    let least = if folder.starts_with("\\\\") { 4 } else { 1 };
+    for part in relative.split('\\') {
+        if part == ".." { if all.len() <= least { return None; } all.pop(); } else { all.push(part); }
+    }
+    Some(all.join("\\"))
 }
 /// Version 1 had none.
 fn volume(j: &Json) -> Option<u32> {

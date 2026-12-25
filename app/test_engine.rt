@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 //! Tests, with real files, that a timeline gives the right pictures and samples, and exports. Run in `out`.
 
+mod cache;
 mod export;
 mod json;
 mod mixer;
@@ -386,6 +387,7 @@ fn playing(p: &mut Project) {
 /// Drags the playhead over a file with a key frame every 5 s, which takes longer to seek in than the mouse to move: there
 /// is something new to see all along, and the right picture at the end. A small step forward finds its picture waiting.
 fn scrubbing() {
+    let follows = |was: &sequence::Pic, now: &sequence::Pic| (now.since - was.until).abs() <= 1000 && now.at >= now.since && now.at <= was.at + SECOND / 60 + SECOND / 200;
     for speed in [100, 400] {
         let mut p = Project::new();
         let a = add(&mut p, "media/sparse.mp4");
@@ -411,7 +413,7 @@ fn scrubbing() {
             let last = settle(&mut v);
             let x = v.pic().unwrap();
             println!("{}%, dragged {}: {} pictures in 1 s, the last one {} ms after", speed, if back { "back" } else { "on" }, seen, last);
-            assert!(seen >= 4 && x.at <= t + 1000 && t < x.until);
+            assert!(seen >= 4 && x.since <= t + 1000 && x.at <= t + SECOND / 60 + 1000 && t < x.until);
         }
         std::thread::sleep(std::time::Duration::from_millis(100)); // the next ones are decoded meanwhile
         for _ in 0..3 {
@@ -419,22 +421,112 @@ fn scrubbing() {
             v.step(true);
             let took = settle(&mut v);
             let now = v.pic().unwrap();
-            assert!(now.at >= was.until - 1000 && now.at <= was.until + 1000 && took < 40);
+            let right = follows(&was, &now);
+            if !right || took >= 40 { println!("a step from {}..{} came to {}..{} after {} ms", was.at, was.until, now.at, now.until, took); }
+            assert!(right && took < 40);
         }
+        // Many in a row, which come while the next pictures are being decoded: none of those may be lost.
+        v.seek(end / 2);
+        settle(&mut v);
+        let (mut slow, mut worst) = (0, 0);
+        for i in 0..60u64 {
+            std::thread::sleep(std::time::Duration::from_micros(i * 97 % 3000));
+            let was = v.pic().unwrap();
+            v.step(true);
+            let took = settle(&mut v);
+            let now = v.pic().unwrap();
+            assert!(follows(&was, &now));
+            if took >= 40 { slow += 1; }
+            if took > worst { worst = took; }
+        }
+        println!("{}%, 60 steps in a row: {} took 40 ms or more, the longest {} ms", speed, slow, worst);
+        assert!(slow == 0);
     }
 }
 
-/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing` and `scrubbing`, which measure.
+/// The small pictures come back as they were, but not for a file that has changed, nor from a damaged one.
+fn caching() {
+    let _ = std::fs::remove_dir_all("cache_test");
+    let c = cache::Cache::open("cache_test").unwrap();
+    std::fs::write("cache_test\\v.mp4", "one").unwrap();
+    let mut quads = Vec::new();
+    quads.push(platform::Quad { x: 0.0, y: 0.0, w: 80.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFF10_2030, radius: 0.0, kind: 0, turns: 0, tex: 0 });
+    let tex = platform::render(&quads, cache::W, cache::H, 0xFF00_0000).unwrap();
+    let p = platform::pixels(tex, cache::W, cache::H).unwrap();
+    assert!(p.len() == cache::BYTES && p[..4] == [0x10, 0x20, 0x30, 255] && p[100 * 4..100 * 4 + 4] == [0, 0, 0, 255]);
+    let again = platform::texture(&p, cache::W, cache::H).unwrap();
+    assert!(platform::pixels(again, cache::W, cache::H).unwrap() == p && platform::pixels(again, 10, 10).is_none() && platform::texture(&p, 10, 10).is_none());
+    platform::free_texture(tex);
+    platform::free_texture(again);
+    let all = vec![p.clone(), vec![7u8; cache::BYTES]];
+    assert!(c.load("cache_test\\v.mp4", 2).is_none());
+    c.save("cache_test\\v.mp4", &all);
+    assert!(c.load("cache_test\\v.mp4", 2).unwrap() == all && c.load("cache_test\\v.mp4", 1).is_none() && c.load("cache_test\\w.mp4", 2).is_none());
+    for e in std::fs::read_dir("cache_test").unwrap() {
+        let name = e.unwrap().path().to_string_lossy().into_owned();
+        if !name.ends_with(".thumbs") { continue; }
+        let whole = std::fs::read(&name).unwrap();
+        std::fs::write(&name, &whole[..whole.len() - 1]).unwrap();
+        assert!(c.load("cache_test\\v.mp4", 2).is_none());
+        let mut other = whole.clone();
+        other[0] = 0;
+        std::fs::write(&name, &other).unwrap();
+        assert!(c.load("cache_test\\v.mp4", 2).is_none());
+        std::fs::write(&name, &whole).unwrap();
+        assert!(c.load("cache_test\\v.mp4", 2).is_some());
+    }
+    std::fs::write("cache_test\\v.mp4", "other").unwrap();
+    assert!(c.load("cache_test\\v.mp4", 2).is_none());
+    c.save("cache_test\\v.mp4", &all);
+    c.shrink(cache::BYTES as u64 * 3); // room for one of the two: the new one stays
+    assert!(c.load("cache_test\\v.mp4", 2).is_some());
+    c.shrink(0);
+    assert!(c.load("cache_test\\v.mp4", 2).is_none() && std::fs::metadata("cache_test\\v.mp4").is_ok());
+    let _ = std::fs::remove_dir_all("cache_test");
+}
+/// The sound device goes away while it plays, then all of them do, then one is back: the playhead goes on at its speed.
+fn losing() {
+    let mut p = Project::new();
+    let a = add(&mut p, "media/bench60.mp4");
+    assert!(p.insert_media(a, 0));
+    let mut v = Player::new();
+    v.load(segments(&p), music(&p), 5 * SECOND);
+    v.set_playing(true);
+    while v.now() < 5 * SECOND + SECOND / 10 { v.advance(false); std::thread::sleep(std::time::Duration::from_millis(1)); }
+    let start = Instant::now();
+    let mut last = v.now();
+    let first = last;
+    let mut next = 2;
+    let mut good = Instant::now();
+    while start.elapsed().as_millis() < 5_000 {
+        if next < 5 && start.elapsed().as_millis() > (next as u128 - 1) * 1_100 { platform::test_lose(next); next += 1; }
+        v.advance(false);
+        let now = v.now();
+        if now < last - SECOND / 20 { println!("the playhead went from {} back to {} ms", last / 10_000, now / 10_000); }
+        assert!(now >= last - SECOND / 20 && now < last + SECOND / 5);
+        last = now;
+        // The picture keeps up, but for a moment after each change.
+        if let Some(x) = v.pic() { if (now - x.at).abs() < SECOND / 25 { good = Instant::now(); } }
+        assert!(good.elapsed().as_millis() < 500);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let behind = start.elapsed().as_millis() as i64 - (last - first) / 10_000;
+    println!("three changes of the sound device in 5 s cost {} ms", behind);
+    assert!(v.playing() && behind < 1_000);
+}
+
+/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing`, `scrubbing` and `losing`, which measure.
 fn main() {
     let part = std::env::args().nth(1);
     let on = |name: &str| match &part { Some(p) => p.as_str() == name, None => true };
     assert!(platform::init(640, 480, 0, false));
     let mut p = sample();
-    if on("pictures") { pictures(&p); samples(&p); together(); damaged(); missing(&mut p); speed_pictures(); }
+    if on("pictures") { pictures(&p); samples(&p); together(); damaged(); caching(); missing(&mut p); speed_pictures(); }
     if on("music") { with_music(); fading(); long_mp3(); }
     if on("titles") { with_titles(); }
     if on("sync") { with_speeds("sync"); }
     if on("voice") { with_speeds("voice"); }
+    if on("losing") { losing(); }
     if on("scrubbing") { scrubbing(); }
     if on("exporting") { exporting(&p); }
     if on("playing") { playing(&mut p); }

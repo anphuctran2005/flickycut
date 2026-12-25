@@ -45,6 +45,7 @@ void window_destroy();
 
 ID3D11Device* gpu();
 ID3D11DeviceContext* gpu_ctx();
+extern bool g_test_lost;
 int32_t render_create(HWND hwnd, uint32_t adapter);
 void render_destroy();
 
@@ -59,3 +60,4 @@ IMFDXGIDeviceManager* media_manager();
 int32_t media_start();
 void media_stop();
 void audio_stop_all();
+void audio_test(uint32_t what);

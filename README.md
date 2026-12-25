@@ -26,6 +26,10 @@ Bấm **+ Chữ** để đặt chữ tại đầu phát, gõ nội dung ở bả
 
 Dự án dùng bản Rattle cho Windows của cộng đồng [rattle-foundation](https://github.com/rattle-foundation/rattle), không phải của Anthropic và chưa được audit. Trên Windows bản này không chứng minh gì về chương trình.
 
+## Giấy phép
+
+Mã nguồn của dự án theo [giấy phép MIT](LICENSE). Rattle và llvm-mingw được tải riêng và có giấy phép của chúng.
+
 ## Build
 
 Cần Windows 11 x86-64 và `ffmpeg` trên `PATH` và Python có `numpy` (chỉ để tạo file thử và chạy test).

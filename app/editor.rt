@@ -1,13 +1,14 @@
 //! The editor: what is open, what the mouse is doing, and the layout. `frame` runs once for each event, and once more
 //! for the picture.
 
+use crate::cache::Cache;
 use crate::canvas::*;
 use crate::export::{Export, Outcome, Size};
 use crate::loader::{Answer, Job, Loader, PEAKS};
 use crate::platform;
 use crate::platform::{Event, Lines, Quad};
 use crate::player::Player;
-use crate::project::Project;
+use crate::project::{joined, Project};
 use crate::sequence::{captions, music, segments};
 use crate::timeline::*;
 use crate::title::Titles;
@@ -73,6 +74,7 @@ pub struct Editor {
     pub project: Project,
     pub player: Player,
     loader: Loader,
+    cache: Option<Cache>,
     path: Option<String>,
     saved: u64,
     /// The revision that the player has.
@@ -109,24 +111,19 @@ pub struct Editor {
 
 impl Editor {
     pub fn new() -> Editor {
-        let recovery = if platform::only_copy() {
-            match std::env::var("LOCALAPPDATA") {
-                Ok(d) => {
-                    let dir = format!("{}\\RattleEdit", d);
-                    let _ = std::fs::create_dir_all(&dir);
-                    Some(format!("{}\\recovery.rtedit", dir))
-                }
-                Err(_) => None,
-            }
-        } else { None };
+        let dir = match std::env::var("LOCALAPPDATA") { Ok(d) => Some(format!("{}\\RattleEdit", d)), Err(_) => None };
+        let cache = match &dir { Some(d) => Cache::open(&format!("{}\\cache", d)), None => None };
+        let recovery = match dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.rtedit", d)), _ => None };
         Editor {
-            canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(), path: None, saved: 0,
+            canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, path: None, saved: 0,
             loaded: 0, selected: None, sound: None, title: None, typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None,
             toast: None, recovery, changed: None, recovered: 0, heading: String::new(), quit: false,
         }
     }
+    /// While measuring, what the user may have there to recover is left alone.
+    pub fn no_recovery(&mut self) { self.recovery = None; }
     pub fn offer_recovery(&mut self) {
         let path = match &self.recovery { Some(p) => p.clone(), None => return };
         if let Ok(text) = std::fs::read_to_string(&path) {
@@ -153,7 +150,7 @@ impl Editor {
         self.path = path;
         // What was asked for the other project would come back with ids that mean something else in this one.
         self.waiting.clear();
-        self.loader = Loader::new();
+        self.loader = Loader::new(self.cache.clone());
         self.saved = self.project.revision;
         self.pick(None, None, None);
         self.typing = None;
@@ -161,9 +158,13 @@ impl Editor {
         self.drag = Drag::None;
         self.scroll = 0.0;
         self.media_scroll = 0.0;
-        while let Some(p) = self.pictures.pop() { for t in p.all.iter() { platform::free_texture(*t); } }
-        let folder = match &self.path { Some(p) => match p.rfind('\\') { Some(i) => String::from(&p[..i + 1]), None => String::new() }, None => String::new() };
+        self.drop_pictures();
+        let folder = match &self.path { Some(p) => folder(p), None => String::new() };
         for i in 0..self.project.media.len() {
+            // Beside the project first: if both were copied, the copy uses its own files.
+            let id = self.project.media[i].id;
+            let near = match self.project.beside.iter().find(|b| b.0 == id) { Some(b) => joined(&folder, &b.1), None => None };
+            if let Some(p) = near { if std::fs::metadata(&p).is_ok() { self.project.media[i].path = p; } }
             if std::fs::metadata(&self.project.media[i].path).is_err() {
                 // The project may have been moved together with its files.
                 match moved_with(&folder, &self.project.media[i].path) {
@@ -176,6 +177,40 @@ impl Editor {
         self.reload(0);
         self.fit();
     }
+    fn drop_pictures(&mut self) { while let Some(p) = self.pictures.pop() { for t in p.all.iter() { platform::free_texture(*t); } } }
+    /// Begins again with another GPU device, after the old one was lost. If there is none, what isn't saved is kept for
+    /// recovery, and the program can only end.
+    pub fn restore(&mut self) -> bool {
+        self.end_drag(false);
+        let (now, playing) = (self.playhead(), self.player.playing());
+        let exporting = self.export.take().is_some();
+        let reading = !self.waiting.is_empty();
+        self.dialog = Dialog::None;
+        self.player = Player::new();
+        self.waiting.clear();
+        self.loader = Loader::new(self.cache.clone());
+        self.drop_pictures();
+        self.canvas.forget();
+        self.titles = Titles::new();
+        self.waves.retain(|w| !w.peaks.is_empty()); // the others are asked for again
+        let mut there = false;
+        for _ in 0..20 { // a driver that is being replaced takes a while
+            if platform::restore() { there = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        if !there {
+            if self.unsaved() { if let Some(p) = &self.recovery { let _ = write_whole(p, &self.project.write("")); } }
+            platform::tell("Mất kết nối với card đồ họa và không khôi phục được. RattleEdit sẽ đóng.");
+            if self.may_leave() { self.clear_recovery(); }
+            return false;
+        }
+        for i in 0..self.project.media.len() { self.ask_pictures(i); }
+        self.reload(now);
+        if playing { self.player.set_playing(true); }
+        self.say(if exporting { "Card đồ họa vừa khởi động lại nên việc xuất đã dừng. Hãy xuất lại" }
+            else if reading { "Card đồ họa vừa khởi động lại. Hãy thêm lại file đang đọc dở" } else { "Card đồ họa vừa khởi động lại. Project vẫn còn nguyên" });
+        true
+    }
     pub fn open(&mut self, path: &str) {
         match std::fs::read_to_string(path) {
             Ok(text) => match Project::read(&text) { Ok(p) => self.take(p, Some(String::from(path))), Err(e) => platform::tell(e) },
@@ -187,7 +222,7 @@ impl Editor {
             (Some(p), false) => p.clone(),
             _ => match platform::save_dialog(platform::PROJECT, &format!("{}.rtedit", self.name())) { Some(p) => p, None => return false },
         };
-        if let Err(e) = write_whole(&path, &self.project.write()) {
+        if let Err(e) = write_whole(&path, &self.project.write(&folder(&path))) {
             platform::tell(&format!("Không lưu được: {}", e));
             return false;
         }
@@ -586,7 +621,7 @@ impl Editor {
                 self.changed = None;
                 if self.unsaved() {
                     if let Some(p) = &self.recovery {
-                        let (path, text) = (p.clone(), self.project.write());
+                        let (path, text) = (p.clone(), self.project.write(""));
                         std::thread::spawn(move || { let _ = write_whole(&path, &text); });
                     }
                 }
@@ -1466,6 +1501,9 @@ fn times(speed: u32) -> String {
     else { format!("{},{:02}x", speed / 100, speed % 100) }
 }
 fn limit(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
+
+/// Where a file is, with the `\\` at the end.
+fn folder(path: &str) -> String { match path.rfind('\\') { Some(i) => String::from(&path[..i + 1]), None => String::new() } }
 
 /// Looks for a file beside the project, then in the folders below it that the file used to be in.
 fn moved_with(folder: &str, path: &str) -> Option<String> {

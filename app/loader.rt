@@ -1,5 +1,7 @@
 //! Looks into files on a thread of its own: what they are, and small pictures of them.
 
+use crate::cache;
+use crate::cache::Cache;
 use crate::platform;
 use crate::platform::{Media, Quad};
 use crate::sequence::Pic;
@@ -28,10 +30,10 @@ struct State { jobs: VecDeque<Job>, answers: Vec<Answer>, busy: bool, quit: bool
 pub struct Loader { shared: Arc<(Mutex<State>, Condvar)>, thread: Option<JoinHandle<()>> }
 
 impl Loader {
-    pub fn new() -> Loader {
+    pub fn new(cache: Option<Cache>) -> Loader {
         let shared = Arc::new((Mutex::new(State { jobs: VecDeque::new(), answers: Vec::new(), busy: false, quit: false }), Condvar::new()));
         let s = shared.clone();
-        Loader { shared, thread: Some(thread::spawn(move || work(&s))) }
+        Loader { shared, thread: Some(thread::spawn(move || work(&s, cache))) }
     }
     /// Looking goes before drawing, so that a file that was dropped shows up at once.
     pub fn ask(&self, job: Job) {
@@ -57,7 +59,7 @@ impl Drop for Loader {
     }
 }
 
-fn work(shared: &Arc<(Mutex<State>, Condvar)>) {
+fn work(shared: &Arc<(Mutex<State>, Condvar)>, cache: Option<Cache>) {
     loop {
         let job = {
             let mut s = shared.0.lock().unwrap();
@@ -72,6 +74,13 @@ fn work(shared: &Arc<(Mutex<State>, Condvar)>) {
             Job::Look { path, tag } => { let a = look(path, tag); give(shared, a); }
             Job::Wave { media, path } => { if let Some(peaks) = wave(shared, &path) { give(shared, Answer::Wave { media, peaks }); } }
             Job::Pictures { media, path, duration, count } => {
+                if let Some(all) = match &cache { Some(c) => c.load(&path, count), None => None } {
+                    for (index, p) in all.iter().enumerate() {
+                        if let Some(tex) = platform::texture(p, cache::W, cache::H) { give(shared, Answer::Picture { media, index, count, tex }); }
+                    }
+                    continue;
+                }
+                let mut made: Vec<Vec<u8>> = Vec::new();
                 let file = match Media::open(&path, 1) { Ok(m) => m, Err(_) => continue };
                 let turns = file.info().turns;
                 for index in 0..count {
@@ -79,14 +88,15 @@ fn work(shared: &Arc<(Mutex<State>, Condvar)>) {
                     let time = crate::timeline::to_100ns(duration / count as i64 * index as i64);
                     if !file.seek(time) { break; }
                     if let Ok(frame) = file.read_video(time + 1000) {
-                        let p = Pic { frame, at: 0, until: 1, turns };
+                        let p = Pic { frame, since: 0, at: 0, until: 1, turns };
                         let mut quads: Vec<Quad> = Vec::new();
-                        if let Some(q) = p.fit(0.0, 0.0, 160.0, 90.0) { quads.push(q); }
-                        let tex = platform::render(&quads, 160, 90, 0xFF00_0000);
+                        if let Some(q) = p.fit(0.0, 0.0, cache::W as f32, cache::H as f32) { quads.push(q); }
+                        let tex = platform::render(&quads, cache::W, cache::H, 0xFF00_0000);
                         platform::release(frame.tex);
-                        if let Some(tex) = tex { give(shared, Answer::Picture { media, index, count, tex }); }
+                        if let Some(tex) = tex { if cache.is_some() { if let Some(p) = platform::pixels(tex, cache::W, cache::H) { made.push(p); } } give(shared, Answer::Picture { media, index, count, tex }); }
                     }
                 }
+                if made.len() == count { if let Some(c) = &cache { c.save(&path, &made); } }
             }
         }
     }
