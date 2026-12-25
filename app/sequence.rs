@@ -55,7 +55,7 @@ impl Plan {
         let s = all.get(all.partition_point(|s| s.end <= t))?;
         if s.start <= t && !s.path.is_empty() { Some(s) } else { None }
     }
-    fn look(&self, run: usize, t: i64) -> [i8; 4] { match self.on(run, t) { Some(s) => s.look, None => [0; 4] } }
+    pub fn look(&self, run: usize, t: i64) -> [i8; 4] { match self.on(run, t) { Some(s) => s.look, None => [0; 4] } }
     /// The runs with a picture at a time, the one that goes under the other first.
     pub fn order(&self, t: i64) -> (Option<usize>, Option<usize>) {
         match (self.on(0, t), self.on(1, t)) {

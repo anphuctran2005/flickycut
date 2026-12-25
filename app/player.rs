@@ -46,6 +46,8 @@ pub struct Player {
     shown: [Option<Pic>; 2],
     /// The time that they were chosen for.
     at: i64,
+    /// Two clips dissolve at that time, but only this run's picture is there yet. The other's is of another time.
+    lone: Option<usize>,
     shown_serial: u64,
     duration: i64,
     // Measurements
@@ -74,7 +76,7 @@ impl Player {
         }
         let s = shared.clone();
         threads.push(thread::spawn(move || sound(&s)));
-        Player { shared, threads, plan: Plan::new(), shown: [None, None], at: 0, shown_serial: 0, duration: 0, drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, late: 0 }
+        Player { shared, threads, plan: Plan::new(), shown: [None, None], at: 0, lone: None, shown_serial: 0, duration: 0, drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, late: 0 }
     }
     /// Plays another timeline from `time` on, still playing if it was.
     pub fn load(&mut self, all: Plan, music: Vec<Segment>, time: i64) {
@@ -92,13 +94,22 @@ impl Player {
         if self.settled() { self.plan = all; }
     }
     pub fn duration(&self) -> i64 { self.duration }
+    /// The runs whose pictures are on the screen, the one that is under the other first.
+    fn order(&self) -> (Option<usize>, Option<usize>) { if self.lone.is_some() { (self.lone, None) } else { self.plan.order(self.at) } }
     /// The one that is on top.
     pub fn pic(&self) -> Option<Pic> {
-        let (a, b) = self.plan.order(self.at);
+        let (a, b) = self.order();
         self.shown[match (a, b) { (_, Some(b)) => b, (Some(a), _) => a, _ => 0 }]
     }
     /// Adds what is on the screen to `out`. Returns false if its file is missing.
-    pub fn draw(&self, out: &mut Vec<Quad>, x: f32, y: f32, w: f32, h: f32) -> bool { self.plan.draw(out, self.at, &self.shown, x, y, w, h) }
+    pub fn draw(&self, out: &mut Vec<Quad>, x: f32, y: f32, w: f32, h: f32) -> bool {
+        if let Some(r) = self.lone {
+            let q = match self.shown[r] { Some(p) => p.fit(x, y, w, h), None => None };
+            if let Some(q) = q { out.push(Quad { look: self.plan.look(r, self.at), ..q }); }
+            return q.is_some();
+        }
+        self.plan.draw(out, self.at, &self.shown, x, y, w, h)
+    }
     pub fn playing(&self) -> bool { self.shared.state.lock().unwrap().playing }
     pub fn set_playing(&mut self, on: bool) {
         let at_end = self.now() >= self.duration;
@@ -120,7 +131,7 @@ impl Player {
     pub fn step(&mut self, forward: bool) {
         self.set_playing(false);
         let now = self.now();
-        let (a, c) = self.plan.order(self.at);
+        let (a, c) = self.order();
         let mut to: Option<i64> = None;
         for r in [a, c] {
             let p = match r { Some(r) => match self.shown[r] { Some(p) => p, None => continue }, None => continue };
@@ -145,20 +156,25 @@ impl Player {
         let mut changed = false;
         let mut s = self.shared.state.lock().unwrap();
         let serial = s.serial;
+        let mut came = [None; 2]; // when each run's passing picture is of
         for r in 0..2 {
             if let Some((p, t)) = s.runs[r].passing.take() {
                 let (a, b) = self.plan.order(t);
                 if self.shown_serial == serial || s.runs[r].serial == serial || (a != Some(r) && b != Some(r)) { drop_pic(p); continue; }
                 if let Some(old) = self.shown[r] { drop_pic(old); }
                 self.shown[r] = Some(p);
-                self.at = t;
-                changed = true;
+                came[r] = Some(t);
             }
         }
-        if changed { return true; }
+        if let Some((r, t)) = match came { [Some(t), _] => Some((0, t)), [_, Some(t)] => Some((1, t)), _ => None } {
+            let both = came[0] == came[1] || (self.at == t && self.lone == Some(1 - r)); // the other one came just before
+            self.at = t;
+            self.lone = match self.plan.order(t) { (Some(_), Some(_)) if !both => Some(r), _ => None };
+            return true;
+        }
         if s.runs[0].serial != serial || s.runs[1].serial != serial { return false; } // keep the old picture until the new one is there
         let fresh = self.shown_serial != serial;
-        if fresh { self.plan = s.all.clone(); }
+        if fresh { self.plan = s.all.clone(); self.lone = None; }
         let now = clock(&s);
         let mut passed = 0u64;
         for r in 0..2 {

@@ -759,7 +759,9 @@ fn joins_played() {
     for i in 0..40i64 {
         let t = v.duration() / 41 * (i * 17 % 41);
         v.seek(t);
-        took.push(settle(&mut v));
+        let ms = settle(&mut v);
+        if ms > 300 { println!("seek {} to {} ms took {} ms", i, t / 10_000, ms); } // rare, and why is not known yet
+        took.push(ms);
         quads.clear();
         assert!(v.draw(&mut quads, 0.0, 0.0, 160.0, 90.0) && !quads.is_empty());
         let x = v.pic().unwrap();
@@ -774,7 +776,17 @@ fn joins_played() {
     while v.now() < c.end { let was = v.now(); v.step(true); settle(&mut v); assert!(v.now() > was && v.now() <= was + SECOND / 20); steps += 1; }
     while v.now() > c.start { let was = v.now(); v.step(false); settle(&mut v); assert!(v.now() < was && v.now() >= was - SECOND / 10); }
     println!("{} steps through one", steps);
-    for i in 0..200i64 { v.seek(v.duration() * i / 200); std::thread::sleep(std::time::Duration::from_millis(3)); v.advance(false); quads.clear(); assert!(v.draw(&mut quads, 0.0, 0.0, 160.0, 90.0) && !quads.is_empty()); }
+    // Dragged over all of them, back and forth: whichever clip's picture is there first, something is seen.
+    let (mut blank, mut seen) = (0, 0);
+    for i in 0..1200i64 {
+        v.seek(v.duration() * (if i / 300 % 2 == 0 { i % 300 } else { 300 - i % 300 }) / 300);
+        std::thread::sleep(std::time::Duration::from_micros(500 + i as u64 * 97 % 5000));
+        if v.advance(false) { seen += 1; }
+        quads.clear();
+        if !v.draw(&mut quads, 0.0, 0.0, 160.0, 90.0) || quads.is_empty() { blank += 1; }
+    }
+    println!("dragged over them: {} pictures, {} times none", seen, blank);
+    assert!(blank == 0 && seen > 40);
     settle(&mut v);
 }
 /// The sound device goes away while it plays, then all of them do, then one is back: the playhead goes on at its speed.
