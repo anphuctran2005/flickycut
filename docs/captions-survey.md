@@ -53,7 +53,7 @@ Thêm luồng còn làm chậm đi, nên chỉ cần một.
 
 ## Đã làm (2026-12-25)
 
-- **Cách chạy:** nút **Phụ đề** trộn tiếng của các clip (không lấy nhạc nền; nếu clip im lặng thì nghe đường nhạc) rồi đưa cho `flickycut.exe --listen`, một tiến trình riêng để trả lại RAM khi xong. Phụ đề là những đoạn chữ bình thường, thêm vào bằng một thao tác hoàn tác được.
+- **Cách chạy:** nút **Phụ đề** trộn tiếng của các clip (không lấy nhạc nền; nếu clip im lặng thì nghe đường nhạc) rồi đưa cho `flickycut.exe --listen`, một tiến trình riêng để trả lại RAM khi xong. Phụ đề là những đoạn chữ bình thường, thêm vào bằng một thao tác hoàn tác được. File project đánh dấu dòng nào là phụ đề (`"caption": true`), nên bấm nút lần nữa thì app hỏi thay bộ cũ hay giữ cả hai, và không đụng tới chữ người dùng tự thêm. Project có phụ đề từ trước khi có dấu này thì app coi như chữ tự thêm.
 - **Tải về:** 68 MB, chỉ khi người dùng đồng ý, bằng `curl.exe`, `certutil.exe` và `tar.exe` của Windows. File không khớp SHA-256 thì bỏ. Nằm trong `%LOCALAPPDATA%\FlickyCut\captions`, chiếm 97 MB.
 - **Không dùng Silero VAD:** app tự cắt ở chỗ yên tĩnh nhất, trong khoảng 8 đến 18 giây một lần, nên không mất chữ ở bước này.
 
@@ -65,6 +65,6 @@ Thêm luồng còn làm chậm đi, nên chỉ cần một.
 
 - **Tốc độ:** nhanh hơn thời gian thật khoảng 17 lần trên nhân chậm, 38–40 lần trên nhân nhanh. RAM cao nhất 413–425 MB.
 - **Mốc thời gian:** đầu câu lệch trung vị 0,00–0,01 giây. 80% số câu lệch từ −0,09 đến +0,17 giây (giọng nam) và từ 0 đến +0,48 giây (giọng nữ). Lệch nhiều nhất là hơn 1 giây, phần lớn khi máy nghe sót chữ đầu câu.
-- **Test:** `tests/captions.ps1 -Video <video có tiếng Việt>` thử 10 tình huống trong cửa sổ thật, gồm mất mạng, hủy khi đang tải, hủy khi đang nghe, tiến trình nghe bị tắt và đóng app giữa chừng.
+- **Test:** `tests/captions.ps1 -Video <video có tiếng Việt>` thử 15 tình huống trong cửa sổ thật, gồm mất mạng, hủy khi đang tải, hủy khi đang nghe, bấm nút lần hai, tiến trình nghe bị tắt và đóng app giữa chừng.
 
-**Còn thiếu:** chưa thử trên laptop yếu, với video quay thật, giọng địa phương hay nhạc nền. Tên riêng không viết hoa, không có dấu câu. Bấm nút lần hai sẽ thêm một bộ phụ đề nữa ở đường chữ trên.
+**Còn thiếu:** chưa thử trên laptop yếu, với video quay thật, giọng địa phương hay nhạc nền. Tên riêng không viết hoa, không có dấu câu.

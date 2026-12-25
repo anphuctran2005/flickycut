@@ -16,7 +16,7 @@ Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo m
 - **Màu:** chọn clip rồi bấm **Màu** dưới video. Có thanh chỉnh sáng, tương phản, đậm màu, ấm lạnh và bốn bộ lọc: đen trắng, ấm, lạnh, rực. **Cho mọi clip** dùng màu đó cho tất cả.
 - **Chữ:** bấm **+ Chữ** để đặt chữ tại đầu phát, gõ nội dung ở bảng bên trái, kéo chữ trên video để đổi chỗ. Tối đa ba chữ hiện cùng lúc. Trên timeline, kéo chữ lên hoặc xuống để đổi dải; dải trên đè lên dải dưới.
 - **Nhạc:** kéo nhạc (MP3, M4A, WAV...) vào dải bên dưới các clip; thả một video vào đó thì chỉ lấy tiếng. **Nhỏ dần** làm nhạc tắt dần trong 2 giây cuối.
-- **Phụ đề tự động:** bấm **Phụ đề** ở thanh trên cùng để biến lời nói tiếng Việt thành các đoạn chữ sửa, kéo hoặc xóa được; một lần Ctrl+Z bỏ hết. Lần đầu, app hỏi trước khi tải 68 MB bộ nhận dạng giọng nói từ GitHub. Sau đó không cần mạng, và âm thanh không rời khỏi máy bạn. Máy vẫn nghe nhầm một số chữ, không viết dấu câu, và cần khoảng 0,5 GB RAM trong lúc nghe.
+- **Phụ đề tự động:** bấm **Phụ đề** ở thanh trên cùng để biến lời nói tiếng Việt thành các đoạn chữ sửa, kéo hoặc xóa được; một lần Ctrl+Z bỏ hết. Bấm lần nữa thì app hỏi thay bộ cũ hay giữ cả hai; chữ bạn tự thêm không bị thay. Lần đầu, app hỏi trước khi tải 68 MB bộ nhận dạng giọng nói từ GitHub. Sau đó không cần mạng, và âm thanh không rời khỏi máy bạn. Máy vẫn nghe nhầm một số chữ, không viết dấu câu, và cần khoảng 0,5 GB RAM trong lúc nghe.
 - **Tốc độ:** chọn clip rồi kéo thanh **Tốc độ**, từ 0,25x đến 4x. Tiếng giữ nguyên cao độ.
 - **Khung hình:** nút **16:9 / 9:16** dưới video đổi khung ngang hoặc dọc.
 

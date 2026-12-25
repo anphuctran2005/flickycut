@@ -99,6 +99,8 @@ pub struct Title {
     pub y: i32,
     /// From 0. Those on higher lanes lie over the others.
     pub lane: u32,
+    /// Made from speech, so that making captions again can replace it. It stays so when it is edited.
+    pub caption: bool,
 }
 impl Title {
     pub fn end(&self) -> i64 { self.start + self.len }
@@ -187,14 +189,13 @@ pub enum Edit {
     DeleteTitle { id: u32 },
     /// Replaces the one with the same id.
     SetTitle { title: Title },
-    /// Many at once, as captions are.
-    AddTitles { titles: Vec<Title> },
-    DeleteTitles { ids: Vec<u32> },
+    /// Takes away those with the ids in `gone` and adds `titles`: many at once, as captions are.
+    SwapTitles { gone: Vec<u32>, titles: Vec<Title> },
 }
 impl Edit {
     /// Whether the player can go on as it is: no picture or sound comes from elsewhere in a file.
     pub fn light(&self) -> bool {
-        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::AddTitles { .. } | Edit::DeleteTitles { .. } | Edit::SetLooks { .. } => true, _ => false }
+        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetLooks { .. } => true, _ => false }
     }
 }
 
@@ -388,10 +389,11 @@ impl Track {
                     None => { self.titles.insert(at, old); None }
                 }
             }
-            Edit::AddTitles { titles } => {
-                if titles.is_empty() || titles.iter().any(|t| !t.valid()) { return None; }
+            Edit::SwapTitles { gone, titles } => {
+                if gone.is_empty() && titles.is_empty() || titles.iter().any(|t| !t.valid()) { return None; }
                 let ids: Vec<u32> = titles.iter().map(|t| t.id).collect();
-                let mut all = self.titles.clone();
+                let (old, mut all): (Vec<Title>, Vec<Title>) = self.titles.iter().cloned().partition(|t| gone.contains(&t.id));
+                if old.len() != gone.len() { return None; }
                 all.extend(titles);
                 all.sort_by_key(|t| (t.lane, t.start));
                 if all.windows(2).any(|w| w[0].lane == w[1].lane && w[0].end() > w[1].start) { return None; }
@@ -399,13 +401,7 @@ impl Track {
                 seen.sort();
                 if seen.windows(2).any(|w| w[0] == w[1]) { return None; }
                 self.titles = all;
-                Some(Edit::DeleteTitles { ids })
-            }
-            Edit::DeleteTitles { ids } => {
-                let (gone, left): (Vec<Title>, Vec<Title>) = self.titles.iter().cloned().partition(|t| ids.contains(&t.id));
-                if ids.is_empty() || gone.len() != ids.len() { return None; }
-                self.titles = left;
-                Some(Edit::AddTitles { titles: gone })
+                Some(Edit::SwapTitles { gone: ids, titles: old })
             }
         }
     }

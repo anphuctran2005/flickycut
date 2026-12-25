@@ -130,6 +130,8 @@ pub struct Editor {
     size: Size,
     export: Option<Export>,
     captions: Option<Captions>,
+    /// Whether the new captions take the place of those that are there.
+    replacing: bool,
     /// FlickyCut's own.
     folder: Option<String>,
     toast: Option<(String, Instant)>,
@@ -154,7 +156,7 @@ impl Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
             loaded: 0, selected: None, sound: None, title: None, join: None, coloring: false, looks: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
-            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, folder: dir,
+            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, replacing: false, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
         }
     }
@@ -711,6 +713,12 @@ impl Editor {
         let clips = all.runs.iter().any(|r| heard(r));
         let music = music(&self.project);
         if !clips && !heard(&music) { self.say(tr("Timeline không có tiếng nào để nghe", "The timeline has no sound to listen to")); return; }
+        let old = self.project.captions();
+        self.replacing = old > 0 && match platform::ask_or_cancel(&if crate::lang::is_english() {
+            format!("The timeline already has {} automatic captions. Replace them with new ones?\n\nYes: replace them, also those that you have edited.\nNo: keep them and add the new ones on another lane.\n\nTitles that you added yourself are always kept.", old)
+        } else {
+            format!("Timeline đã có {} dòng phụ đề tự động. Thay bằng bộ mới?\n\nCó (Yes): thay bộ cũ, kể cả những dòng bạn đã sửa.\nKhông (No): giữ bộ cũ, thêm bộ mới ở đường chữ khác.\n\nChữ bạn tự thêm luôn được giữ.", old)
+        }) { Some(yes) => yes, None => return };
         if !caption::there(&folder) {
             let s = format!("{} {} MB {}", tr("Phụ đề tự động nghe tiếng Việt ngay trên máy này, không gửi âm thanh đi đâu.\n\nLần đầu cần tải", "Automatic captions are for Vietnamese speech. It is recognized on this PC, and no sound is sent anywhere.\n\nThe first time,"), caption::SIZE,
                 tr("bộ nhận dạng giọng nói từ GitHub. Tải bây giờ?", "of speech recognition must be downloaded from GitHub. Download it now?"));
@@ -773,8 +781,10 @@ impl Editor {
             self.dialog = Dialog::None;
             match outcome {
                 caption::Outcome::Done(words) => {
-                    let n = self.project.insert_captions(&lines(&words, if self.project.tall() { 28 } else { 42 }));
-                    let s = if n == 0 { String::from(tr("Không nghe thấy lời nói tiếng Việt nào", "No Vietnamese speech was heard")) }
+                    let n = self.project.insert_captions(&lines(&words, if self.project.tall() { 28 } else { 42 }), self.replacing);
+                    let s = if n == 0 && !words.is_empty() { String::from(tr("Không còn đường chữ nào trống cho phụ đề", "There is no free lane for the captions")) }
+                        else if n == 0 { String::from(tr("Không nghe thấy lời nói tiếng Việt nào", "No Vietnamese speech was heard")) }
+                        else if self.replacing { format!("{} {}", n, tr("dòng phụ đề mới thay bộ cũ. Hãy đọc lại, máy có thể nghe nhầm. Ctrl+Z để lấy lại bộ cũ", "new captions replaced the old ones. Please read them, some words may be wrong. Ctrl+Z brings the old ones back")) }
                         else { format!("{} {}", n, tr("dòng phụ đề. Hãy đọc lại, máy có thể nghe nhầm. Ctrl+Z để bỏ hết", "captions. Please read them, some words may be wrong. Ctrl+Z removes them all")) };
                     self.say(&s);
                 }

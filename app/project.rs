@@ -122,25 +122,28 @@ impl Project {
         let (lane, (start, end)) = to;
         let len = if end - start < TICKS * 3 { end - start } else { TICKS * 3 };
         let id = self.id();
-        let title = Title { id, start, len, text: String::from(text), size: 90, color: 0xFF_FFFF, x: WHOLE / 2, y: WHOLE * 8 / 10, lane };
+        let title = Title { id, start, len, text: String::from(text), size: 90, color: 0xFF_FFFF, x: WHOLE / 2, y: WHOLE * 8 / 10, lane, caption: false };
         if self.run(Edit::AddTitle { title }) { Some(id) } else { None }
     }
     /// Captions near the bottom, as one step, each on the first lane that is free then. Returns how many there was room for.
-    pub fn insert_captions(&mut self, lines: &Vec<Word>) -> usize {
+    /// With `replace` they take the place of the captions that are there, if there are any new ones at all.
+    pub fn insert_captions(&mut self, lines: &Vec<Word>, replace: bool) -> usize {
         let (tall, last) = (self.tall(), self.track.duration());
+        let (gone, stay): (Vec<Title>, Vec<Title>) = self.track.titles.iter().cloned().partition(|t| replace && t.caption);
         let mut titles: Vec<Title> = Vec::new();
         for l in lines.iter() {
             let (start, end) = (to_grid(l.start), to_grid(l.end).min(last));
             if end - start < MIN_LEN { continue; }
-            let free = (0..LANES).find(|lane| !self.track.titles.iter().any(|t| t.lane == *lane && t.start < end && t.end() > start));
+            let free = (0..LANES).find(|lane| !stay.iter().any(|t| t.lane == *lane && t.start < end && t.end() > start));
             if let Some(lane) = free {
                 let y = WHOLE * if tall { 78 } else { 88 } / 100;
-                titles.push(Title { id: self.id(), start, len: end - start, text: l.text.clone(), size: 60, color: 0xFF_FFFF, x: WHOLE / 2, y, lane });
+                titles.push(Title { id: self.id(), start, len: end - start, text: l.text.clone(), size: 60, color: 0xFF_FFFF, x: WHOLE / 2, y, lane, caption: true });
             }
         }
         let n = titles.len();
-        if self.run(Edit::AddTitles { titles }) { n } else { 0 }
+        if n > 0 && self.run(Edit::SwapTitles { gone: gone.iter().map(|t| t.id).collect(), titles }) { n } else { 0 }
     }
+    pub fn captions(&self) -> usize { self.track.titles.iter().filter(|t| t.caption).count() }
     pub fn split_sound(&mut self, id: u32, time: i64) -> Option<u32> {
         let offset = time - self.track.music[self.track.sound(id)?].start;
         let new = self.id();
@@ -198,7 +201,7 @@ impl Project {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"start\": {}, \"length\": {}, \"text\": ", c.id, c.start, c.len));
             json::quote(&c.text, &mut s);
-            s.push_str(&format!(", \"size\": {}, \"color\": {}, \"x\": {}, \"y\": {}, \"lane\": {}}}", c.size, c.color, c.x, c.y, c.lane));
+            s.push_str(&format!(", \"size\": {}, \"color\": {}, \"x\": {}, \"y\": {}, \"lane\": {}{}}}", c.size, c.color, c.x, c.y, c.lane, if c.caption { ", \"caption\": true" } else { "" }));
         }
         s.push_str("\n  ]\n}\n");
         s
@@ -267,6 +270,7 @@ impl Project {
                     id: small(c.get("id"))?, start: c.get("start").int()?, len: c.get("length").int()?, text: String::from(c.get("text").text()?),
                     size: small(c.get("size"))?, color: small(c.get("color"))?, x: small(c.get("x"))? as i32, y: small(c.get("y"))? as i32,
                     lane: if version >= 7 { small(c.get("lane"))? } else { 0 },
+                    caption: c.get("caption").flag().unwrap_or(false),   // only written when it is one
                 };
                 if title.start > LONGEST || title.len > LONGEST { return None; }
                 if title.id > top { top = title.id; }

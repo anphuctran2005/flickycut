@@ -19,7 +19,7 @@ use words::{lines, Word};
 fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN } }
 fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
 fn title(id: u32, start: i64, len: i64) -> Title {
-    Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000, lane: 0 }
+    Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000, lane: 0, caption: false }
 }
 /// Sounds and titles at 1..3 and 5..6 s.
 fn three() -> Track { Track { clips: vec![clip(1, 2), clip(2, 3), clip(3, 4)], music: vec![sound(11, 1, 2), sound(12, 5, 1)], titles: vec![title(21, 1, 2), title(22, 5, 1)] } }
@@ -113,8 +113,10 @@ fn each_title_edit() {
         (Edit::DeleteTitle { id: 21 }, vec![22]),
         (Edit::SetTitle { title: title(21, 7, 2) }, vec![22, 21]),
         (Edit::SetTitle { title: Title { text: String::from("Khác"), ..title(22, 5, 1) } }, vec![21, 22]),
-        (Edit::AddTitles { titles: vec![title(8, 0, 1), title(9, 3, 2), Title { lane: 1, ..title(7, 1, 9) }] }, vec![8, 21, 9, 22, 7]),
-        (Edit::DeleteTitles { ids: vec![21, 22] }, vec![]),
+        (Edit::SwapTitles { gone: vec![], titles: vec![title(8, 0, 1), title(9, 3, 2), Title { lane: 1, ..title(7, 1, 9) }] }, vec![8, 21, 9, 22, 7]),
+        // What goes makes room for what comes, and one may come back with the same id.
+        (Edit::SwapTitles { gone: vec![21], titles: vec![title(8, 0, 2), title(21, 2, 2)] }, vec![8, 21, 22]),
+        (Edit::SwapTitles { gone: vec![21, 22], titles: vec![] }, vec![]),
     ];
     for (e, want) in edits.iter() {
         let mut t = three();
@@ -158,8 +160,8 @@ fn refused() {
         Edit::AddTitle { title: title(21, 8, 1) }, Edit::AddTitle { title: title(9, 2, 1) }, Edit::AddTitle { title: title(9, -1, 1) }, Edit::DeleteTitle { id: 9 },
         Edit::SetTitle { title: title(21, 1, 2) }, Edit::SetTitle { title: title(21, 4, 2) }, Edit::SetTitle { title: title(9, 8, 1) },
         Edit::SetTitle { title: Title { text: String::new(), ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { size: MAX_SIZE + 1, ..title(21, 1, 2) } },
-        Edit::AddTitles { titles: vec![] }, Edit::AddTitles { titles: vec![title(8, 0, 1), title(9, 2, 1)] }, Edit::AddTitles { titles: vec![title(9, 7, 1), title(9, 9, 1)] },
-        Edit::AddTitles { titles: vec![title(21, 9, 1)] }, Edit::AddTitles { titles: vec![title(9, 0, 1), title(8, 9, 0)] }, Edit::DeleteTitles { ids: vec![] }, Edit::DeleteTitles { ids: vec![21, 9] },
+        Edit::SwapTitles { gone: vec![], titles: vec![] }, Edit::SwapTitles { gone: vec![], titles: vec![title(8, 0, 1), title(9, 2, 1)] }, Edit::SwapTitles { gone: vec![], titles: vec![title(9, 7, 1), title(9, 9, 1)] },
+        Edit::SwapTitles { gone: vec![], titles: vec![title(21, 9, 1)] }, Edit::SwapTitles { gone: vec![], titles: vec![title(9, 0, 1), title(8, 9, 0)] }, Edit::SwapTitles { gone: vec![21, 9], titles: vec![] }, Edit::SwapTitles { gone: vec![22], titles: vec![title(9, 1, 1)] },
         Edit::SetTitle { title: Title { x: -1, ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { y: WHOLE + 1, ..title(21, 1, 2) } },
     ];
     for e in edits.iter() {
@@ -481,14 +483,27 @@ fn caption_lines() {
     let (was, last) = (p.track.clone(), p.track.duration());
     let own = p.insert_title("Của tôi", 0).unwrap();
     let words = said(&[(0, "MỘT"), (9, "HAI"), (40, "BA")]);
-    let n = p.insert_captions(&lines(&words, 28));
+    let n = p.insert_captions(&lines(&words, 28), false);
     assert!(n == 3 && p.track.titles.len() == 4);
     for t in p.track.titles.iter() { assert!(t.end() <= last && (t.id == own || t.lane == if t.start < 3 * TICKS { 1 } else { 0 })); }
     assert!(Project::read(&p.write("")).unwrap().track == p.track);
     assert!(p.undo() && p.track.titles.len() == 1 && p.redo() && p.track.titles.len() == 4 && p.undo() && p.undo() && p.track == was);
+    // Again: they take the place of the first ones, one of which was edited, but not of a title of one's own; or lie above.
+    let own = p.insert_title("Của tôi", 0).unwrap();
+    assert!(p.insert_captions(&lines(&words, 28), true) == 3 && p.captions() == 3);
+    let old = p.track.titles.iter().find(|t| t.caption).unwrap().clone();
+    assert!(p.run(Edit::SetTitle { title: Title { text: String::from("Đã sửa"), ..old } }) && p.captions() == 3);
+    let mut p = Project::read(&p.write("")).unwrap();
+    let first = p.track.clone();
+    assert!(p.insert_captions(&Vec::new(), true) == 0 && p.track == first);
+    assert!(p.insert_captions(&lines(&words[..1].to_vec(), 28), true) == 1 && p.captions() == 1 && p.track.titles.len() == 2 && p.track.title(own).is_some());
+    assert!(p.undo() && p.track == first && p.redo() && p.captions() == 1 && p.undo());
+    assert!(p.insert_captions(&lines(&words, 28), false) == 3 && p.captions() == 6 && p.track.titles.len() == 7 && p.undo() && p.track == first);
+    p = sample();
+    while let Some(t) = p.track.titles.first() { let id = t.id; p.run(Edit::DeleteTitle { id }); }
     // Nothing is put after the end of the clips.
     let late = vec![Word { start: last, end: last + TICKS, text: String::from("muộn") }];
-    assert!(p.insert_captions(&late) == 0 && p.insert_captions(&Vec::new()) == 0 && p.track == was);
+    assert!(p.insert_captions(&late, false) == 0 && p.insert_captions(&Vec::new(), false) == 0 && p.track == was);
 }
 
 fn main() {
