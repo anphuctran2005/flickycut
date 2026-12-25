@@ -69,10 +69,9 @@ fn run(o: &Options, started: Instant) -> i32 {
     platform::draw(&e.canvas.quads, canvas::BACK, false);
     println!("adapter: {}", platform::adapter_name());
     println!("first frame drawn after {} ms", started.elapsed().as_millis());
-    if !measuring && o.files.is_empty() { e.offer_recovery(); }
-    for (i, f) in o.files.iter().enumerate() {
-        if f.ends_with(".rtedit") { e.open(f); } else { e.import(f, Some(i), 0); }
-    }
+    // Before any file is opened: what is done from then on is saved over what waits there.
+    if !measuring { e.offer_recovery(); }
+    e.add_files(o.files.clone(), None, 0);
     let mut events: Vec<Event> = Vec::new();
     if measuring {
         while e.loading() || !e.player.settled() {

@@ -22,7 +22,7 @@ Hai clip hòa tan được giải mã trên hai luồng. Khi kéo nhanh, hình c
 
 ### Tua chậm hiếm gặp
 
-Hai lần tua 569 và 902 ms chưa gặp lại sau hơn 2.500 lần tua có gắn đồng hồ, kể cả khi chạy nguyên bộ test 8 lượt. Vì chưa gặp lại nên chưa biết nguyên nhân. Trong các lượt đã đo, mở file và tạo bộ giải mã chỉ tốn vài ms, còn khi chương trình khác dùng chung GPU thì tua lên tới khoảng 250 ms. Thời gian tua thông thường gần như chỉ là giải mã từ khung khóa tới chỗ cần tua. Test `joined` ghi lại lần tua nào quá 300 ms.
+Hai lần tua 569 và 902 ms chưa gặp lại sau hơn 2.500 lần tua có gắn đồng hồ, kể cả khi chạy nguyên bộ test 8 lượt. Vì chưa gặp lại nên chưa biết nguyên nhân. Trong các lượt đã đo, mở file và tạo bộ giải mã chỉ tốn vài ms, còn khi chương trình khác dùng chung GPU thì tua lên tới khoảng 250 ms. Thời gian tua thông thường gần như chỉ là giải mã từ khung khóa tới chỗ cần tua. Test `joined` ghi lại lần tua nào quá 300 ms. Ngày 2026-12-25 nó ghi được một lần 355 ms (tua thứ 20, tới 3.219 ms), vẫn chưa rõ nguyên nhân.
 
 ## 2. Màu (2026-12-25)
 

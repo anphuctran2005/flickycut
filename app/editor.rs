@@ -278,7 +278,7 @@ impl Editor {
         self.loader.ask(Job::Look { path: String::from(path), tag });
     }
     /// Files that were chosen or dropped. On an empty timeline they go straight in, in their order.
-    fn add_files(&mut self, paths: Vec<String>, at: Option<usize>, time: i64) {
+    pub fn add_files(&mut self, paths: Vec<String>, at: Option<usize>, time: i64) {
         let at = if at.is_none() && self.project.track.clips.is_empty() { Some(0) } else { at };
         for (i, p) in paths.iter().enumerate() {
             if p.to_lowercase().ends_with(".rtedit") { if self.may_leave() { self.open(p); } return; }
