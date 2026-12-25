@@ -114,7 +114,7 @@ fn make(shared: &Arc<(Mutex<State>, Condvar)>, path: &str, part: &str) -> bool {
         if !go_on(shared) { break; }
         let f = match file.read_video(i64::MIN / 2) { Ok(f) => f, Err(code) => { whole = code == platform::END; break; } };
         quads.clear();
-        if let Some(q) = (Pic { frame: f, since: 0, at: 0, until: 1, turns: i.turns }).fit(0.0, 0.0, w as f32, h as f32) { quads.push(q); }
+        if let Some(q) = (Pic { frame: f, since: 0, at: 0, until: 1, turns: i.turns, still: false }).fit(0.0, 0.0, w as f32, h as f32) { quads.push(q); }
         let ok = f.pts < 0 || platform::export_video(&quads, f.pts, f.dur);
         platform::release(f.tex);
         if !ok { println!("light: {}", platform::last_error()); break; }

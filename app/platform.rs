@@ -23,7 +23,9 @@ pub struct Quad {
     pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub u: f32, pub v: f32, pub uw: f32, pub vh: f32,
     pub color: u32, pub radius: f32, pub kind: u32, pub turns: u32, pub tex: u64,
     /// Of -127 to 127 each: brighter, richer in contrast, more colorful, warmer.
-    pub look: [i8; 4], pub none: u32,
+    pub look: [i8; 4],
+    /// Clockwise around its middle, in radians.
+    pub angle: f32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -43,6 +45,8 @@ unsafe extern "C" {
     fn fc_restore() -> i32;
     fn fc_test_lose(what: u32);
     fn fc_texture_create(data: *const u8, len: usize, w: u32, h: u32, tex: *mut u64) -> i32;
+    fn fc_texture_again(tex: u64, again: *mut u64) -> i32;
+    fn fc_picture_open(path: *const u8, len: usize, most: u32, out: *mut Frame) -> i32;
     fn fc_texture_read(tex: u64, out: *mut u8, len: usize) -> i32;
     fn fc_last_error(out: *mut u8, cap: usize) -> usize;
     fn fc_adapter_name(out: *mut u8, cap: usize) -> usize;
@@ -99,7 +103,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 10 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 11 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -110,6 +114,17 @@ pub fn texture(data: &Vec<u8>, w: u32, h: u32) -> Option<u64> {
     let mut t = 0u64;
     let r = unsafe { fc_texture_create(data.as_ptr(), data.len(), w, h, &mut t) };
     if r == 0 { Some(t) } else { None }
+}
+/// A picture from a file, no larger than `most` on its longer side. `w` and `h` are the file's. To be given to `release`.
+pub fn picture(path: &str, most: u32) -> Option<Frame> {
+    let mut f = Frame { tex: 0, pts: 0, dur: 0, w: 0, h: 0, tex_w: 0, tex_h: 0 };
+    let r = unsafe { fc_picture_open(path.as_ptr(), path.len(), most, &mut f) };
+    if r == 0 { Some(f) } else { None }
+}
+/// Another handle to a texture, to be freed on its own.
+pub fn again(tex: u64) -> Option<u64> {
+    let mut t = 0u64;
+    if unsafe { fc_texture_again(tex, &mut t) } == 0 { Some(t) } else { None }
 }
 pub fn pixels(tex: u64, w: u32, h: u32) -> Option<Vec<u8>> {
     let mut b = vec![0u8; (w * h * 4) as usize];
@@ -151,7 +166,7 @@ pub fn take_drop() -> Option<String> {
     let n = unsafe { fc_take_drop(b.as_mut_ptr(), PATH_CAP) };
     if n == 0 { None } else { Some(text(b, n)) }
 }
-/// The paths of videos.
+/// The paths of videos, pictures and music.
 pub fn open_videos() -> Vec<String> {
     let mut b = vec![0u8; PATH_CAP];
     let mut n = 0usize;

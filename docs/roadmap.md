@@ -9,7 +9,7 @@ So với CapCut 9.8.0 cài trên máy phát triển. Danh sách tính năng lấ
 | Nhóm | FlickyCut đã có | Còn thiếu so với CapCut |
 |---|---|---|
 | Timeline | Cắt, tách, xếp lại, hít mép, hoàn tác, tự lưu | Chép/dán, chọn nhiều, nhóm, đánh dấu, clip ghép, nhiều máy quay |
-| Hình | Một đường video, 16:9 và 9:16 | **Ảnh, lớp đè, phóng/dời/xoay/cắt khung/lật, độ mờ**, 1:1 và 4:5, trộn lớp, mặt nạ, phông xanh |
+| Hình | Một đường video và ảnh, 16:9 và 9:16, phóng/dời/xoay/cắt khung/lật, độ mờ | **Lớp đè**, 1:1 và 4:5, trộn lớp, mặt nạ, phông xanh |
 | Chuyển động | Tốc độ 0,25-4x | **Keyframe**, tốc độ theo đường cong, tua ngược, dừng hình, chống rung, bám theo vật |
 | Chuyển cảnh, hiệu ứng | Hòa tan, qua đen | Các kiểu trượt/phóng, hiệu ứng, bộ lọc, clip động |
 | Màu | Sáng, tương phản, đậm, ấm; 4 mẫu | Đường cong, HSL, bánh xe màu, LUT, lớp chỉnh màu |

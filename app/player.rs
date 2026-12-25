@@ -17,6 +17,9 @@ pub const SECOND: i64 = 10_000_000;
 /// With the frame on the screen and the one being decoded, this stays within the 8 that the DLL allows for a file.
 const QUEUE: usize = 5;
 
+/// How far one step goes where the picture stands still.
+const STEP: i64 = SECOND / 30;
+
 /// The pictures of one of the plan's runs. A thread of its own decodes them.
 struct Run {
     pics: VecDeque<Pic>,
@@ -88,7 +91,7 @@ impl Player {
         }
         self.seek(time);
     }
-    /// The same timeline with other colors: nothing is read again.
+    /// The same timeline with other colors, or with its pictures lying in another way: nothing is read again.
     pub fn recolor(&mut self, all: Plan) {
         self.shared.state.lock().unwrap().all = all.clone();
         if self.settled() { self.plan = all; }
@@ -104,8 +107,8 @@ impl Player {
     /// Adds what is on the screen to `out`. Returns false if its file is missing.
     pub fn draw(&self, out: &mut Vec<Quad>, x: f32, y: f32, w: f32, h: f32) -> bool {
         if let Some(r) = self.lone {
-            let q = match self.shown[r] { Some(p) => p.fit(x, y, w, h), None => None };
-            if let Some(q) = q { out.push(Quad { look: self.plan.look(r, self.at), ..q }); }
+            let q = match self.shown[r] { Some(p) => self.plan.place(r, self.at, &p, x, y, w, h), None => None };
+            if let Some(q) = q { out.push(q); }
             return q.is_some();
         }
         self.plan.draw(out, self.at, &self.shown, x, y, w, h)
@@ -136,7 +139,8 @@ impl Player {
         for r in [a, c] {
             let p = match r { Some(r) => match self.shown[r] { Some(p) => p, None => continue }, None => continue };
             let half = (p.until - p.at) / 2;
-            let t = if forward { p.until + if half < 1000 { half } else { 1000 } } else { p.at.min(p.until - SECOND / 60) - 1000 };
+            let t = if p.still { if forward { (now + STEP).min(p.until + 1000) } else { (now - STEP).max(p.since - 1000) } }
+                else if forward { p.until + if half < 1000 { half } else { 1000 } } else { p.at.min(p.until - SECOND / 60) - 1000 };
             if forward && t <= now { continue; } // it stands still, or a step before this one isn't there yet
             to = Some(match to { Some(o) => if forward { o.min(t) } else { o.max(t) }, None => t });
         }
@@ -249,7 +253,7 @@ fn decode(shared: &Arc<Shared>, run: usize) {
     let mut end = false;
     let mut all: Arc<Vec<Segment>> = Arc::new(Vec::new());
     let mut went = 0i64;
-    // The end of a gap that was given out last. The file after it isn't opened long before it is needed.
+    // The end of a gap or a still picture that was given out last. The file after it isn't opened long before it is needed.
     let mut gap = 0i64;
     loop {
         let mut prepare = false;
@@ -306,7 +310,7 @@ fn decode(shared: &Arc<Shared>, run: usize) {
             continue;
         }
         let r = &mut s.runs[run];
-        match got { Some(p) => { gap = if p.frame.tex == 0 { p.until } else { 0 }; r.pics.push_back(p); } None => end = true }
+        match got { Some(p) => { gap = if p.frame.tex == 0 || p.still { p.until } else { 0 }; r.pics.push_back(p); } None => end = true }
         let first = r.serial != serial;
         r.serial = serial;
         drop(s);

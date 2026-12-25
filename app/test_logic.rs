@@ -16,7 +16,7 @@ use sequence::plan;
 use timeline::*;
 use words::{lines, Word};
 
-fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN } }
+fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN, pose: Pose::PLAIN } }
 fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
 fn title(id: u32, start: i64, len: i64) -> Title {
     Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000, lane: 0, caption: false }
@@ -70,7 +70,7 @@ fn each_edit() {
     }
     let mut t = three();
     t.apply(Edit::Split { at: 1, offset: TICKS, id: 7 });
-    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN });
+    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN, pose: Pose::PLAIN });
     assert_eq!(t.duration(), three().duration());
 }
 
@@ -190,6 +190,8 @@ fn sample() -> Project {
     p.run(Edit::SetSound { sound: Sound { volume: 40, muted: true, fade: FADE, ..p.track.music[0] } });
     assert!(p.set_speed(1, 80));
     p.insert_title("Tiêu đề \"1\"\ndòng hai 👋", 0).unwrap();
+    let d = p.add_picture("C:/ảnh.png", 640, 480);
+    assert!(p.insert_media(d, 1) && p.run(Edit::SetPoses { at: 1, poses: vec![Pose { x: -20, scale: 250, angle: -90, opacity: 40, crop: [1, 2, 3, 4], flip: [true, false], ..Pose::PLAIN }] }));
     p
 }
 
@@ -433,6 +435,38 @@ fn looks() {
     assert!(p.undo() && p.undo() && p.track.clips[0].look == PLAIN && p.track.clips[1].look == warm && p.undo() && p.track.clips[1].look == PLAIN);
 }
 
+/// How pictures lie: one step for however many clips, only what makes sense, and the file.
+fn poses() {
+    let mut p = Project::new();
+    let m = p.add_media("a", 20 * TICKS, 2, 2, true);
+    for i in 0..3 { assert!(p.insert_media(m, i)); }
+    let played = p.played;
+    let far = Pose { x: 2 * WHOLE, y: -WHOLE, scale: MAX_SCALE, angle: 180, opacity: 0, crop: [WHOLE - MIN_CROP, 0, 0, WHOLE - MIN_CROP], flip: [true, false] };
+    assert!(p.run(Edit::SetPoses { at: 1, poses: vec![far] }) && !p.run(Edit::SetPoses { at: 1, poses: vec![far] }) && !p.run(Edit::SetPoses { at: 2, poses: vec![far, far] }));
+    let wrong = [Pose { x: 2 * WHOLE + 1, ..far }, Pose { y: i32::MIN, ..far }, Pose { scale: 9, ..far }, Pose { scale: 1001, ..far }, Pose { angle: 181, ..far }, Pose { angle: -181, ..far },
+        Pose { opacity: 101, ..far }, Pose { opacity: -1, ..far }, Pose { crop: [5000, 0, 4501, 0], ..far }, Pose { crop: [0, -1, 0, 0], ..far }, Pose { crop: [i32::MAX, 0, i32::MAX, 0], ..far }];
+    for w in wrong { assert!(!p.run(Edit::SetPoses { at: 0, poses: vec![w] })); }
+    assert!(p.split(21 * TICKS) && p.track.clips[2].pose == far); // both parts lie as the whole did
+    let text = p.write("");
+    assert!(Project::read(&text).unwrap().track == p.track);
+    assert!(p.undo() && p.undo() && p.track.clips[1].pose == Pose::PLAIN && p.played == played + 2);
+    for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
+        assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
+    }
+    assert!(Project::read(&text.replace("\"version\": 8", "\"version\": 9")).is_err());
+    // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
+    let mut p = Project::new();
+    let s = p.add_picture("b.jpg", 3000, 4000);
+    assert!(p.insert_media(s, 0) && p.track.duration() == STILL_LEN && p.tall() && !p.set_speed(0, 200) && p.insert_music(s, 0).is_none());
+    let c = p.track.clips[0];
+    assert!(p.run(Edit::Trim { at: 0, from: c.from - 600 * TICKS, len: 3000 * TICKS }) && p.split(1000 * TICKS) && p.undo() && p.track.clips.len() == 1);
+    assert!(!p.run(Edit::Trim { at: 0, from: 1, len: STILL }));
+    let text = p.write("");
+    let q = Project::read(&text).unwrap();
+    assert!(q.media == p.media && q.media[0].still && q.track == p.track);
+    assert!(Project::read(&text.replace("\"speed\": 100", "\"speed\": 200")).is_err());
+}
+
 /// Titles on several lanes: where new ones go, moving between lanes, and the file.
 fn lanes() {
     let mut p = Project::new();
@@ -454,7 +488,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 7", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 8", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -510,6 +544,7 @@ fn main() {
     caption_lines();
     lanes();
     looks();
+    poses();
     joins();
     paths();
     times();

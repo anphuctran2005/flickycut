@@ -2,7 +2,7 @@
 
 use crate::platform::{Frame, Quad};
 use crate::project::Project;
-use crate::timeline::{to_100ns, to_samples, Kind, Look, Title};
+use crate::timeline::{to_100ns, to_samples, Kind, Look, Pose, Title, WHOLE};
 use std::sync::Arc;
 
 /// `start..end` on the timeline shows the file from `from` on, in 100 ns. The `s_` ones are the same in samples.
@@ -28,7 +28,12 @@ pub struct Segment {
     pub round_end: bool,
     /// As a quad has it.
     pub look: [i8; 4],
+    pub pose: Pose,
+    /// Of a picture, how many pixels its longer side may have; 0 for a video.
+    pub still: u32,
 }
+/// As large as a picture can be. The preview does with less.
+pub const FULL: u32 = 4096;
 impl Segment {
     /// Whether `next` goes on in the file where this one stops, as after a split.
     pub fn continues(&self, next: &Segment) -> bool {
@@ -55,7 +60,10 @@ impl Plan {
         let s = all.get(all.partition_point(|s| s.end <= t))?;
         if s.start <= t && !s.path.is_empty() { Some(s) } else { None }
     }
-    pub fn look(&self, run: usize, t: i64) -> [i8; 4] { match self.on(run, t) { Some(s) => s.look, None => [0; 4] } }
+    /// A run's picture where its clip has it at a time, in its colors.
+    pub fn place(&self, run: usize, t: i64, pic: &Pic, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
+        match self.on(run, t) { Some(s) => Some(Quad { look: s.look, ..pic.put(&s.pose, x, y, w, h)? }), None => pic.fit(x, y, w, h) }
+    }
     /// The runs with a picture at a time, the one that goes under the other first.
     pub fn order(&self, t: i64) -> (Option<usize>, Option<usize>) {
         match (self.on(0, t), self.on(1, t)) {
@@ -71,29 +79,25 @@ impl Plan {
         let mut whole = true;
         let cross = self.crosses.iter().find(|c| c.start <= t && t < c.end);
         let part = match cross { Some(c) => (t - c.start) as f32 / (c.end - c.start) as f32, None => 1.0 };
-        if let Some(r) = under { if let Some(p) = pics[r] { match p.fit(x, y, w, h) { Some(q) => out.push(Quad { look: self.look(r, t), ..q }), None => whole = false } } }
+        if let Some(r) = under { if let Some(p) = pics[r] { match self.place(r, t, &p, x, y, w, h) { Some(q) => out.push(q), None => whole = false } } }
         if let Some(r) = over {
-            let q = match pics[r] { Some(p) => match p.fit(x, y, w, h) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
+            let q = match pics[r] { Some(p) => match self.place(r, t, &p, x, y, w, h) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
             if let Some(q) = q {
-                // Its black edges dissolve as well.
-                let mut edge = |x: f32, y: f32, w: f32, h: f32| if w > 0.0 && h > 0.0 {
-                    out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(part), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], none: 0 });
-                };
-                edge(x, y, q.x - x, h);
-                edge(q.x + q.w, y, x + w - q.x - q.w, h);
-                edge(q.x, y, q.w, q.y - y);
-                edge(q.x, q.y + q.h, q.w, y + h - q.y - q.h);
-                out.push(Quad { color: 0xFF_FFFF | alpha(part), look: self.look(r, t), ..q });
+                // The black around it dissolves as well: first the frame gets darker, then the picture's light is added.
+                out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(part), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0 });
+                out.push(Quad { color: 0xFF_FFFF | alpha(part * (q.color >> 24) as f32 / 255.0), kind: q.kind | ADDS, ..q });
             }
         }
         if let Some(c) = cross { if c.kind == Kind::Black {
             let dark = 1.0 - (part * 2.0 - 1.0).abs();
-            out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(dark), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], none: 0 });
+            out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(dark), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0 });
         } }
         whole
     }
 }
 pub fn look(l: &Look) -> [i8; 4] { let mut q = [0i8; 4]; for i in 0..4 { q[i] = (l[i] * 127 / 100) as i8; } q }
+/// Of a quad's kind: its light is added to what is there.
+const ADDS: u32 = 8;
 fn alpha(part: f32) -> u32 { ((part * 255.0 + 0.5) as u32) << 24 }
 
 pub fn plan(p: &Project) -> Plan {
@@ -120,7 +124,7 @@ pub fn plan(p: &Project) -> Plan {
                 clip: c.id, path: m.path.clone(), light: None, missing: m.missing, sound: m.audio && !c.muted && !m.missing,
                 start: to_100ns(from), end: to_100ns(to), from: to_100ns(c.from) - (to_100ns(t) - to_100ns(from)) * speed / 100,
                 s_start: to_samples(from), s_end: to_samples(to), s_from: to_samples(c.from) - (to_samples(t) - to_samples(from)) * speed / 100,
-                gain: c.volume as f32 / 100.0, speed, rise: to_samples(rise), fade: to_samples(fade), round: early > 0, round_end: late > 0, look: look(&c.look),
+                gain: c.volume as f32 / 100.0, speed, rise: to_samples(rise), fade: to_samples(fade), round: early > 0, round_end: late > 0, look: look(&c.look), pose: c.pose, still: if m.still { FULL } else { 0 },
             });
         }
         t = end;
@@ -136,7 +140,7 @@ pub fn plan(p: &Project) -> Plan {
 }
 fn gap(start: i64, end: i64, s_start: i64, s_end: i64) -> Segment {
     Segment { clip: 0, path: String::new(), light: None, missing: true, sound: false, start, end, from: 0, s_start, s_end, s_from: 0, gain: 0.0, speed: 100,
-        rise: 0, fade: 0, round: false, round_end: false, look: [0; 4] }
+        rise: 0, fade: 0, round: false, round_end: false, look: [0; 4], pose: Pose::PLAIN, still: 0 }
 }
 /// The music as a run without gaps, silence between the sounds, up to the end of the clips.
 pub fn music(p: &Project) -> Vec<Segment> {
@@ -169,22 +173,42 @@ pub fn duration(s: &Vec<Segment>) -> i64 { match s.last() { Some(l) => l.end, No
 #[derive(Clone, Copy)]
 pub struct Pic {
     pub frame: Frame,
-    /// Earlier than `at` if frames before this one were left out, as nobody would have seen them.
+    /// Earlier than `at` if frames before this one were left out, as nobody would have seen them. A picture that stands
+    /// still has been on since then.
     pub since: i64,
     pub at: i64, pub until: i64, pub turns: u32,
+    pub still: bool,
+}
+/// Where a picture of `size` lies in a frame, before it is turned around its middle: x, y, width and height.
+pub fn placed(p: &Pose, size: (f32, f32), x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let part = |a: i32, b: i32| (WHOLE - a - b) as f32 / WHOLE as f32;
+    let (vw, vh) = (size.0 * part(p.crop[0], p.crop[2]), size.1 * part(p.crop[1], p.crop[3]));
+    let k = if w / vw < h / vh { w / vw } else { h / vh } * (p.scale as f32 / 100.0);
+    let (dw, dh) = (vw * k, vh * k);
+    let off = |at: i32, size: f32| (at - WHOLE / 2) as f32 / WHOLE as f32 * size;
+    (x + (w - dw) / 2.0 + off(p.x, w), y + (h - dh) / 2.0 + off(p.y, h), dw, dh)
 }
 impl Pic {
     /// The picture, as large as it can be in the middle of a rectangle.
-    pub fn fit(&self, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
+    pub fn fit(&self, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> { self.put(&Pose::PLAIN, x, y, w, h) }
+    /// The picture as a clip has it in a frame.
+    pub fn put(&self, p: &Pose, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
         let f = self.frame;
         if f.tex == 0 || f.w == 0 || f.h == 0 { return None; }
-        let (vw, vh) = if self.turns % 2 == 1 { (f.h as f32, f.w as f32) } else { (f.w as f32, f.h as f32) };
-        let k = if w / vw < h / vh { w / vw } else { h / vh };
-        let (dw, dh) = (vw * k, vh * k);
+        let size = if self.turns % 2 == 1 { (f.h as f32, f.w as f32) } else { (f.w as f32, f.h as f32) };
+        let (x, y, w, h) = placed(p, size, x, y, w, h);
+        // The texture may be turned in its place: what is cut off, and what is mirrored, are other sides of it.
+        let c = p.crop.map(|c| c as f32 / WHOLE as f32);
+        let [left, top, right, bottom] = match self.turns { 1 => [c[1], c[2], c[3], c[0]], 2 => [c[2], c[3], c[0], c[1]], 3 => [c[3], c[0], c[1], c[2]], _ => c };
+        let [across, down] = if self.turns % 2 == 1 { [p.flip[1], p.flip[0]] } else { p.flip };
+        // A picture's texture has all of it, whatever size it has.
+        let (tw, th) = if self.still { (1.0, 1.0) } else { (f.w as f32 / f.tex_w as f32, f.h as f32 / f.tex_h as f32) };
+        let (u, uw) = (left * tw, (1.0 - left - right) * tw);
+        let (v, vh) = (top * th, (1.0 - top - bottom) * th);
         Some(Quad {
-            x: x + (w - dw) / 2.0, y: y + (h - dh) / 2.0, w: dw, h: dh,
-            u: 0.0, v: 0.0, uw: f.w as f32 / f.tex_w as f32, vh: f.h as f32 / f.tex_h as f32,
-            color: 0xFFFF_FFFF, radius: 0.0, kind: if f.h >= 720 || f.w >= 1280 { 2 } else { 3 }, turns: self.turns, tex: f.tex, look: [0; 4], none: 0,
+            x, y, w, h, u: if across { u + uw } else { u }, v: if down { v + vh } else { v }, uw: if across { -uw } else { uw }, vh: if down { -vh } else { vh },
+            color: 0xFF_FFFF | alpha(p.opacity as f32 / 100.0), radius: 0.0, kind: if self.still { 5 } else if f.h >= 720 || f.w >= 1280 { 2 } else { 3 },
+            turns: self.turns, tex: f.tex, look: [0; 4], angle: (p.angle as f32).to_radians(),
         })
     }
 }

@@ -220,8 +220,8 @@ FC_API uint32_t fc_speaks_vietnamese() {
 static bool g_vietnamese = true;
 FC_API void fc_set_language(uint32_t vietnamese) { g_vietnamese = vietnamese != 0; }
 
-#define FILES L"\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv;*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma\0"
-static const wchar_t* videos() { return g_vietnamese ? L"Video v\u00e0 nh\u1ea1c" FILES L"T\u1ea5t c\u1ea3\0*.*\0" : L"Videos and music" FILES L"All files\0*.*\0"; }
+#define FILES L"\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv;*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma;*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.webp;*.heic;*.heif;*.avif\0"
+static const wchar_t* videos() { return g_vietnamese ? L"Video, \u1ea3nh v\u00e0 nh\u1ea1c" FILES L"T\u1ea5t c\u1ea3\0*.*\0" : L"Videos, pictures and music" FILES L"All files\0*.*\0"; }
 static const wchar_t* projects() { return g_vietnamese ? L"Project FlickyCut\0*.flicky\0" : L"FlickyCut project\0*.flicky\0"; }
 static const wchar_t* mp4() { return g_vietnamese ? L"Video MP4\0*.mp4\0" : L"MP4 video\0*.mp4\0"; }
 static wchar_t g_path[32768];

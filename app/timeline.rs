@@ -25,8 +25,12 @@ pub const MAX_SIZE: u32 = 300;
 pub const MAX_TITLE: usize = 1000;
 /// Titles on different lanes may be on at once.
 pub const LANES: u32 = 3;
-/// Titles are placed in units of a 10,000th of the frame.
+/// Titles and pictures are placed in units of a 10,000th of the frame, and pictures cropped in as many of themselves.
 pub const WHOLE: i32 = 10_000;
+/// A picture is a file that stands still for a day. A clip of it begins in the middle, so that both its ends can be pulled.
+pub const STILL: i64 = TICKS * 86_400;
+/// How long a picture is on when it is put in.
+pub const STILL_LEN: i64 = TICKS * 3;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { Dissolve, Black }
@@ -38,6 +42,38 @@ impl Join { pub fn valid(&self) -> bool { self.len >= MIN_JOIN && self.len <= MA
 /// How a clip's colors are changed, from -100 to 100 each: brightness, contrast, how colorful, how warm.
 pub type Look = [i32; 4];
 pub const PLAIN: Look = [0; 4];
+
+/// How large a clip's picture may be, in percent.
+pub const MIN_SCALE: i32 = 10;
+pub const MAX_SCALE: i32 = 1000;
+/// How much of a picture must be left when it is cropped, on each of its sides.
+pub const MIN_CROP: i32 = 500;
+/// How a clip's picture lies in the frame. It is cropped first, then mirrored, made larger or smaller, and turned.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pose {
+    /// The middle.
+    pub x: i32,
+    pub y: i32,
+    /// In percent. At 100 what is left after cropping is as large as fits in the frame.
+    pub scale: i32,
+    /// Clockwise, in degrees, from -180 to 180.
+    pub angle: i32,
+    /// In percent.
+    pub opacity: i32,
+    /// What is cut off on the left, at the top, on the right and at the bottom.
+    pub crop: [i32; 4],
+    /// Left and right changed, and top and bottom.
+    pub flip: [bool; 2],
+}
+impl Pose {
+    pub const PLAIN: Pose = Pose { x: WHOLE / 2, y: WHOLE / 2, scale: 100, angle: 0, opacity: 100, crop: [0; 4], flip: [false; 2] };
+    pub fn valid(&self) -> bool {
+        let place = |x: i32| x >= -WHOLE && x <= WHOLE * 2;
+        let c = self.crop;
+        place(self.x) && place(self.y) && self.scale >= MIN_SCALE && self.scale <= MAX_SCALE && self.angle >= -180 && self.angle <= 180
+            && self.opacity >= 0 && self.opacity <= 100 && c.iter().all(|x| *x >= 0 && *x <= WHOLE) && c[0] + c[2] <= WHOLE - MIN_CROP && c[1] + c[3] <= WHOLE - MIN_CROP
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Clip {
@@ -53,6 +89,7 @@ pub struct Clip {
     /// Means nothing for the first clip.
     pub join: Option<Join>,
     pub look: Look,
+    pub pose: Pose,
 }
 impl Clip {
     /// How much of the media it shows.
@@ -176,6 +213,8 @@ pub enum Edit {
     SetSpeed { at: usize, speed: u32, len: i64 },
     /// For as many clips as there are looks, from `at` on.
     SetLooks { at: usize, looks: Vec<Look> },
+    /// The same with how their pictures lie.
+    SetPoses { at: usize, poses: Vec<Pose> },
     SetJoin { at: usize, join: Option<Join> },
     AddSound { sound: Sound },
     DeleteSound { id: u32 },
@@ -195,7 +234,7 @@ pub enum Edit {
 impl Edit {
     /// Whether the player can go on as it is: no picture or sound comes from elsewhere in a file.
     pub fn light(&self) -> bool {
-        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetLooks { .. } => true, _ => false }
+        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetLooks { .. } | Edit::SetPoses { .. } => true, _ => false }
     }
 }
 
@@ -327,6 +366,13 @@ impl Track {
                 if old == looks { return None; }
                 for (i, l) in looks.iter().enumerate() { self.clips[at + i].look = *l; }
                 Some(Edit::SetLooks { at, looks: old })
+            }
+            Edit::SetPoses { at, poses } => {
+                if poses.is_empty() || at > n || poses.len() > n - at || poses.iter().any(|p| !p.valid()) { return None; }
+                let old: Vec<Pose> = self.clips[at..at + poses.len()].iter().map(|c| c.pose).collect();
+                if old == poses { return None; }
+                for (i, p) in poses.iter().enumerate() { self.clips[at + i].pose = *p; }
+                Some(Edit::SetPoses { at, poses: old })
             }
             Edit::SetJoin { at, join } => {
                 if at >= n || self.clips[at].join == join { return None; }

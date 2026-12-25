@@ -22,11 +22,11 @@ function Wait-Tool($all) {
     if ($failed) { throw 'build failed' }
 }
 
-$units = 'window', 'render', 'media', 'audio', 'export', 'test_platform'
+$units = 'window', 'render', 'picture', 'media', 'audio', 'export', 'test_platform'
 Wait-Tool @($units | ForEach-Object {
     Start-Tool $cxx "-std=c++20 -O2 -Wall -fno-exceptions -fno-rtti -fms-extensions -c `"$root\platform\$_.cpp`" -o `"$obj\$_.o`"" "$obj\$_.log" })
 $libs = 'd3d11 dxgi d2d1 dwrite mfplat mfreadwrite mfuuid mf ole32 uuid comdlg32 shell32 shlwapi user32 gdi32'.Split() | ForEach-Object { "-l$_" }
-$objects = $units[0..4] | ForEach-Object { "`"$obj\$_.o`"" }
+$objects = $units[0..5] | ForEach-Object { "`"$obj\$_.o`"" }
 Wait-Tool @(Start-Tool $cxx "-shared -static -s $objects -o `"$out\fc_platform.dll`" -Wl,--out-implib,`"$obj\fc_platform.lib`" $libs" "$obj\link.log")
 Wait-Tool @(Start-Tool $cxx "-static `"$obj\test_platform.o`" `"$obj\fc_platform.lib`" -o `"$out\test_platform.exe`"" "$obj\link_test.log")
 Wait-Tool @(Start-Tool $cxx "-std=c++20 -O2 -shared -static -fno-exceptions -fno-rtti `"$root\tests\ffi\probe.cpp`" -o `"$out\fc_probe.dll`" -Wl,--out-implib,`"$obj\fc_probe.lib`"" "$obj\probe_dll.log")

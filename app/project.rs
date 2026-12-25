@@ -3,7 +3,7 @@
 use crate::json;
 use crate::json::Json;
 use crate::lang::tr;
-use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Look, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, PLAIN, TICKS, WHOLE};
+use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Look, Pose, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, PLAIN, STILL, STILL_LEN, TICKS, WHOLE};
 use crate::words::Word;
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
@@ -19,6 +19,8 @@ pub struct Media {
     pub w: u32,
     pub h: u32,
     pub audio: bool,
+    /// A picture, which has no time of its own: see `STILL`.
+    pub still: bool,
     /// Not saved: whether the file could not be found.
     pub missing: bool,
 }
@@ -51,10 +53,12 @@ impl Project {
     pub fn find(&self, id: u32) -> Option<&Media> { self.media.iter().find(|m| m.id == id) }
 
     /// Adds a file, or finds it if it is there already.
-    pub fn add_media(&mut self, path: &str, duration: i64, w: u32, h: u32, audio: bool) -> u32 {
+    pub fn add_media(&mut self, path: &str, duration: i64, w: u32, h: u32, audio: bool) -> u32 { self.add(path, duration, w, h, audio, false) }
+    pub fn add_picture(&mut self, path: &str, w: u32, h: u32) -> u32 { self.add(path, STILL, w, h, false, true) }
+    fn add(&mut self, path: &str, duration: i64, w: u32, h: u32, audio: bool, still: bool) -> u32 {
         for m in self.media.iter() { if m.path.as_str() == path { return m.id; } }
         let id = self.id();
-        self.media.push(Media { id, path: String::from(path), duration, w, h, audio, missing: false });
+        self.media.push(Media { id, path: String::from(path), duration, w, h, audio, still, missing: false });
         self.revision += 1;
         id
     }
@@ -89,16 +93,16 @@ impl Project {
     /// Whether there is that much of its file to see. The length is checked first, which keeps the rest from overflow.
     fn shown(&self, c: &Clip) -> bool {
         if c.len < MIN_LEN || c.len > LONGEST || c.speed < MIN_SPEED || c.speed > MAX_SPEED || c.from < 0 { return false; }
-        match self.find(c.media) { Some(m) => m.w > 0 && c.span() <= m.duration && c.from <= m.duration - c.span(), None => false }
+        match self.find(c.media) { Some(m) => m.w > 0 && (!m.still || c.speed == 100) && c.span() <= m.duration && c.from <= m.duration - c.span(), None => false }
     }
     fn heard(&self, media: u32) -> bool { match self.find(media) { Some(m) => m.audio, None => false } }
     fn inside(&self, media: u32, from: i64, len: i64) -> bool {
         match self.find(media) { Some(m) => from >= 0 && len >= MIN_LEN && len <= m.duration && from <= m.duration - len, None => false }
     }
-    /// The whole of a file, put in at `at`.
+    /// The whole of a file, or some seconds of a picture, put in at `at`.
     pub fn insert_media(&mut self, id: u32, at: usize) -> bool {
-        let len = match self.find(id) { Some(m) => m.duration, None => return false };
-        let clip = Clip { id: self.id(), media: id, from: 0, len, muted: false, volume: 100, speed: 100, join: None, look: PLAIN };
+        let (from, len) = match self.find(id) { Some(m) => if m.still { ((STILL - STILL_LEN) / 2, STILL_LEN) } else { (0, m.duration) }, None => return false };
+        let clip = Clip { id: self.id(), media: id, from, len, muted: false, volume: 100, speed: 100, join: None, look: PLAIN, pose: Pose::PLAIN };
         self.run(Edit::Insert { at, clip })
     }
     /// As much of a file's sound as there is room for, from `time` or the end of the sound that is on then, to the end
@@ -174,13 +178,13 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 7,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 8,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
             json::quote(&m.path, &mut s);
             if let Some(r) = relative(folder, &m.path) { s.push_str(", \"relative\": "); json::quote(&r, &mut s); }
-            s.push_str(&format!(", \"duration\": {}, \"width\": {}, \"height\": {}, \"audio\": {}}}", m.duration, m.w, m.h, m.audio));
+            s.push_str(&format!(", \"duration\": {}, \"width\": {}, \"height\": {}, \"audio\": {}{}}}", m.duration, m.w, m.h, m.audio, if m.still { ", \"still\": true" } else { "" }));
         }
         s.push_str("\n  ],\n  \"clips\": [");
         for (i, c) in self.track.clips.iter().enumerate() {
@@ -188,6 +192,11 @@ impl Project {
             s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"speed\": {}", c.id, c.media, c.from, c.len, c.muted, c.volume, c.speed));
             if let Some(j) = c.join { s.push_str(&format!(", \"join\": \"{}\", \"join_length\": {}", match j.kind { Kind::Dissolve => "dissolve", Kind::Black => "black" }, j.len)); }
             if c.look != PLAIN { s.push_str(&format!(", \"look\": [{}, {}, {}, {}]", c.look[0], c.look[1], c.look[2], c.look[3])); }
+            let p = c.pose;
+            if p != Pose::PLAIN {
+                s.push_str(&format!(", \"pose\": {{\"x\": {}, \"y\": {}, \"scale\": {}, \"angle\": {}, \"opacity\": {}, \"crop\": [{}, {}, {}, {}], \"flip\": [{}, {}]}}",
+                    p.x, p.y, p.scale, p.angle, p.opacity, p.crop[0], p.crop[1], p.crop[2], p.crop[3], p.flip[0], p.flip[1]));
+            }
             s.push('}');
         }
         s.push_str("\n  ],\n  \"music\": [");
@@ -211,7 +220,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) => {}
+            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -226,7 +235,7 @@ impl Project {
             if p.find(id).is_some() || duration < MIN_LEN || duration > LONGEST { return None; }
             p.media.push(Media {
                 id, path: String::from(m.get("path").text()?), duration,
-                w: small(m.get("width"))?, h: small(m.get("height"))?, audio: m.get("audio").flag()?, missing: false,
+                w: small(m.get("width"))?, h: small(m.get("height"))?, audio: m.get("audio").flag()?, still: m.get("still").flag().unwrap_or(false), missing: false,
             });
             if let Some(r) = m.get("relative").text() { p.beside.push((id, String::from(r))); }
             if id > top { top = id; }
@@ -238,7 +247,7 @@ impl Project {
             let clip = Clip {
                 id: small(c.get("id"))?, media: small(c.get("media"))?,
                 from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
-                volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?, look: look(c.get("look"))?,
+                volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?, look: look(c.get("look"))?, pose: pose(c.get("pose"))?,
             };
             if !p.shown(&clip) { return None; }
             if clip.id > top { top = clip.id; }
@@ -313,6 +322,18 @@ fn look(j: &Json) -> Option<Look> {
     let mut look = PLAIN;
     for i in 0..4 { let x = all[i].int()?; if x < -100 || x > 100 { return None; } look[i] = x as i32; }
     Some(look)
+}
+/// None from before version 8.
+fn pose(j: &Json) -> Option<Pose> {
+    if let Json::Null = j { return Some(Pose::PLAIN); }
+    let number = |j: &Json| i32::try_from(j.int()?).ok();
+    let (crop, flip) = (j.get("crop").list()?, j.get("flip").list()?);
+    if crop.len() != 4 || flip.len() != 2 { return None; }
+    let p = Pose {
+        x: number(j.get("x"))?, y: number(j.get("y"))?, scale: number(j.get("scale"))?, angle: number(j.get("angle"))?, opacity: number(j.get("opacity"))?,
+        crop: [number(&crop[0])?, number(&crop[1])?, number(&crop[2])?, number(&crop[3])?], flip: [flip[0].flag()?, flip[1].flag()?],
+    };
+    if p.valid() { Some(p) } else { None }
 }
 /// None from before version 5.
 fn join(c: &Json) -> Option<Option<Join>> {

@@ -33,7 +33,7 @@ impl Titles {
         let left = (x + w * t.x as f32 / WHOLE as f32 - tw / 2.0).round();
         let top = (y + h * t.y as f32 / WHOLE as f32 - th / 2.0).round();
         let mut letters = |dx: f32, dy: f32, color: u32| out.push(Quad {
-            x: left + dx, y: top + dy, w: tw, h: th, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color, radius: 0.0, kind: 1, turns: 0, tex, look: [0; 4], none: 0,
+            x: left + dx, y: top + dy, w: tw, h: th, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color, radius: 0.0, kind: 1, turns: 0, tex, look: [0; 4], angle: 0.0,
         });
         // An outline, so that it can be read on any picture: dark, or light around dark letters.
         let (r, g, b) = (t.color >> 16 & 255, t.color >> 8 & 255, t.color & 255);

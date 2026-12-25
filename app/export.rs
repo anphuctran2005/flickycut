@@ -72,17 +72,22 @@ fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &st
     let mut titles = Titles::new();
     let mut shown: [Option<Pic>; 2] = [None, None];
     let mut next: [Option<Pic>; 2] = [None, None];
-    for i in 0..2 { next[i] = sources[i].next(); }
+    // When to read each run's next picture. A decoder takes much memory, so no file is opened long before it is needed.
+    let mut due = [0i64; 2];
     let mut outcome = Outcome::Done;
     for i in 0..total {
         let t = i * SECOND / fps;
         for r in 0..2 {
-            while let Some(p) = next[r] {
-                if p.at > t + 1000 { break; } // 0.1 ms, as times are rounded
+            loop {
+                if next[r].is_none() && t + SECOND >= due[r] {
+                    next[r] = sources[r].next();
+                    if next[r].is_none() { due[r] = i64::MAX; } // there are no more
+                }
+                let p = match next[r] { Some(p) if p.at <= t + 1000 => p, _ => break }; // 0.1 ms, as times are rounded
                 if let Some(old) = shown[r] { drop_pic(old); }
                 shown[r] = Some(p);
-                // A decoder takes much memory, so the next file isn't opened long before it is needed.
-                next[r] = if p.frame.tex == 0 && p.until > t + SECOND { Some(Pic { at: p.until - SECOND, ..p }) } else { sources[r].next() };
+                next[r] = None;
+                due[r] = if p.frame.tex == 0 || p.still { p.until } else { 0 };
             }
         }
         quads.clear();

@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 10
+#define FC_ABI 11
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -16,9 +16,11 @@ enum {
 struct FcEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; float wheel; };
 
 // look, for videos and pictures: how much brighter, richer in contrast, more colorful and warmer, each from -127 to 127.
-// kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601, 4 picture. color is 0xAABBGGRR; of a video only the alpha counts.
+// kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601, 4 picture, 5 picture with transparency,
+// premultiplied. With 8 added its light is added to what is there. color is 0xAABBGGRR; of a video or picture only the alpha counts.
+// turns: quarters that the texture is turned by in its place. angle: how far the whole is turned around its middle, clockwise, in radians.
 struct FcQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex;
-    int8_t look[4]; uint32_t none; };
+    int8_t look[4]; float angle; };
 
 struct FcFrame { uint64_t tex; int64_t pts, dur; uint32_t w, h, tex_w, tex_h; };
 struct FcMediaInfo { int64_t duration; uint32_t w, h, fps_num, fps_den, turns, hardware; };
@@ -40,7 +42,7 @@ FC_API void fc_set_language(uint32_t vietnamese);        // of the file dialogs
 // Keeps the display on, for the calling thread's playback. Called by the main thread only.
 FC_API int32_t fc_keep_awake(uint32_t on);
 FC_API size_t fc_take_drop(char* out, size_t cap);
-// kind: 0 videos (several, separated by '\n'), 1 project. *len is 0 if the user cancels.
+// kind: 0 videos, pictures and music (several, separated by '\n'), 1 project. *len is 0 if the user cancels.
 FC_API int32_t fc_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len);
 // kind: 1 project, 2 MP4. name is the one to suggest.
 FC_API int32_t fc_save_dialog(uint32_t kind, const char* name, size_t name_len, char* out, size_t cap, size_t* len);
@@ -68,9 +70,14 @@ FC_API size_t fc_clipboard(char* out, size_t cap);
 // Draws into a new texture of its own.
 FC_API int32_t fc_texture_render(const FcQuad* quads, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex);
 FC_API int32_t fc_texture_free(uint64_t tex);
+// Another handle to the same texture, to be freed on its own.
+FC_API int32_t fc_texture_again(uint64_t tex, uint64_t* again);
 // Pictures in and out: 4 bytes a pixel, blue first, no gaps between the rows. len must be w * h * 4.
 FC_API int32_t fc_texture_create(const uint8_t* data, size_t len, uint32_t w, uint32_t h, uint64_t* tex);
 FC_API int32_t fc_texture_read(uint64_t tex, uint8_t* out, size_t len);
+// A picture from a file as a texture, premultiplied, its longer side no more than `most`, which is 4096 or less. w and h are the
+// file's, turned as it is to be seen.
+FC_API int32_t fc_picture_open(const char* path, size_t len, uint32_t most, FcFrame* out);
 
 // want: 1 video, 2 audio. One handle reads one stream and belongs to one thread at a time.
 FC_API int32_t fc_media_open(const char* path, size_t len, uint32_t want, uint64_t* out);

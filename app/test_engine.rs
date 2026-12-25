@@ -25,7 +25,7 @@ use project::Project;
 use sequence::{captions, duration, music, plan};
 use std::sync::Arc;
 use std::time::Instant;
-use timeline::{from_100ns, Edit, Join, Kind, Sound, Title, FADE, TICKS};
+use timeline::{from_100ns, Edit, Join, Kind, Pose, Sound, Title, FADE, TICKS};
 
 fn add(p: &mut Project, path: &str) -> u32 {
     let m = platform::Media::open(path, 1).ok().unwrap();
@@ -470,7 +470,7 @@ fn caching() {
     let c = cache::Cache::open("cache_test").unwrap();
     std::fs::write("cache_test\\v.mp4", "one").unwrap();
     let mut quads = Vec::new();
-    quads.push(platform::Quad { x: 0.0, y: 0.0, w: 80.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFF10_2030, radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], none: 0 });
+    quads.push(platform::Quad { x: 0.0, y: 0.0, w: 80.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFF10_2030, radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0 });
     let tex = platform::render(&quads, cache::W, cache::H, 0xFF00_0000).unwrap();
     let p = platform::pixels(tex, cache::W, cache::H).unwrap();
     assert!(p.len() == cache::BYTES && p[..4] == [0x10, 0x20, 0x30, 255] && p[100 * 4..100 * 4 + 4] == [0, 0, 0, 255]);
@@ -509,7 +509,7 @@ fn alike(path: &str, copy: &str) {
     let (a, b) = (platform::Media::open(path, 1).ok().unwrap(), platform::Media::open(copy, 1).ok().unwrap());
     let small = |f: platform::Frame, turns: u32| {
         let mut quads = Vec::new();
-        quads.push(sequence::Pic { frame: f, since: 0, at: 0, until: 1, turns }.fit(0.0, 0.0, 160.0, 90.0).unwrap());
+        quads.push(sequence::Pic { frame: f, since: 0, at: 0, until: 1, turns, still: false }.fit(0.0, 0.0, 160.0, 90.0).unwrap());
         let t = platform::render(&quads, 160, 90, 0xFF00_0000).unwrap();
         let p = platform::pixels(t, 160, 90).unwrap();
         platform::free_texture(t);
@@ -619,7 +619,9 @@ fn joined(cut: bool) -> Project {
 }
 /// The two pictures of a transition mix as they should, wherever one goes; and past a file's end its last one stays.
 fn joins() {
-    let p = joined(true);
+    let mut p = joined(true);
+    // Every second one lies in some other way, and lets some of the black through.
+    for i in 0..5 { assert!(p.run(Edit::SetPoses { at: i * 2 + 1, poses: vec![Pose { x: 3000, scale: 60 + i as i32 * 20, angle: i as i32 * 25 - 50, opacity: 100 - i as i32 * 15, crop: [1000, 0, 2000, 500], ..Pose::PLAIN }] })); }
     let q = plan(&p);
     let read = |quads: &Vec<platform::Quad>| { let t = platform::render(quads, 160, 90, 0xFF00_0000).unwrap(); let b = platform::pixels(t, 160, 90).unwrap(); platform::free_texture(t); b };
     let (mut worst, mut checked) = (0, 0);
@@ -633,7 +635,7 @@ fn joins() {
             let mut quads = Vec::new();
             assert!(q.draw(&mut quads, t, &pics, 0.0, 0.0, 160.0, 90.0));
             let got = read(&quads);
-            let one = |r: Option<usize>| { let mut quads = Vec::new(); if let Some(r) = r { if let Some(q) = pics[r].unwrap().fit(0.0, 0.0, 160.0, 90.0) { quads.push(q); } } read(&quads) };
+            let one = |r: Option<usize>| { let mut quads = Vec::new(); if let Some(r) = r { if let Some(q) = q.place(r, t, &pics[r].unwrap(), 0.0, 0.0, 160.0, 90.0) { quads.push(q); } } read(&quads) };
             let (under, over) = q.order(t);
             assert!(over.is_some() == (c.kind == Kind::Dissolve));
             let (a, b) = (one(under), one(over));
@@ -668,6 +670,171 @@ fn joins() {
         }
     }
 }
+/// What a frame of 160x90 shows, red first.
+fn seen(quads: &Vec<platform::Quad>, w: u32, h: u32) -> Vec<[f64; 3]> {
+    let t = platform::render(quads, w, h, 0xFF00_0000).unwrap();
+    let b = platform::pixels(t, w, h).unwrap();
+    platform::free_texture(t);
+    b.chunks(4).map(|c| [c[2] as f64, c[1] as f64, c[0] as f64]).collect()
+}
+fn still(f: platform::Frame, turns: u32) -> sequence::Pic { sequence::Pic { frame: f, since: 0, at: 0, until: 1, turns, still: true } }
+/// A picture file, all of it, pixel by pixel.
+fn whole(path: &str, most: u32) -> (u32, u32, Vec<[f64; 3]>) {
+    let f = platform::picture(path, most).unwrap();
+    let mut quads = Vec::new();
+    quads.push(still(f, 0).fit(0.0, 0.0, f.tex_w as f32, f.tex_h as f32).unwrap());
+    let all = seen(&quads, f.tex_w, f.tex_h);
+    platform::release(f.tex);
+    (f.tex_w, f.tex_h, all)
+}
+/// Pictures lie where they should: each pixel of the frame is compared with the one of the picture that it should show, worked
+/// out here in another way than the GPU does it. And files are read as they are to be seen.
+fn poses() {
+    let f = platform::picture("media/grad.png", 4096).unwrap();
+    assert!((f.w, f.h, f.tex_w, f.tex_h) == (64, 36, 64, 36));
+    let (fw, fh) = (320.0f64, 180.0f64);
+    let mut x = 88172645463325252u64;
+    let mut any = |low: i32, high: i32| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; low + (x % (high - low + 1) as u64) as i32 };
+    let (mut worst, mut inner, mut outer) = (0.0f64, 0u32, 0u32);
+    for n in 0..240 {
+        let turns = n % 4;
+        let pic = still(f, turns);
+        // As it is seen before anything is done to it.
+        let (sw, sh) = if turns % 2 == 1 { (36u32, 64u32) } else { (64, 36) };
+        let source = { let mut q = Vec::new(); q.push(pic.fit(0.0, 0.0, sw as f32, sh as f32).unwrap()); seen(&q, sw, sh) };
+        let crop = |any: &mut dyn FnMut(i32, i32) -> i32| { let a = any(0, 6000); (a, any(0, 9500 - a - 1000)) };
+        let ((l, r), (t, b)) = (crop(&mut any), crop(&mut any));
+        let p = Pose { x: any(0, 10_000), y: any(0, 10_000), scale: any(40, 300), angle: if n % 3 == 0 { any(-2, 2) * 90 } else { any(-180, 180) }, opacity: any(30, 100), crop: if n % 5 == 0 { [0; 4] } else { [l, t, r, b] }, flip: [any(0, 1) == 1, any(0, 1) == 1] };
+        assert!(p.valid());
+        let mut quads = Vec::new();
+        quads.push(pic.put(&p, 0.0, 0.0, fw as f32, fh as f32).unwrap());
+        let got = seen(&quads, fw as u32, fh as u32);
+        let c = p.crop.map(|c| c as f64 / 10_000.0);
+        let (cw, ch) = (sw as f64 * (1.0 - c[0] - c[2]), sh as f64 * (1.0 - c[1] - c[3]));
+        let k = (fw / cw).min(fh / ch) * p.scale as f64 / 100.0;
+        let (sin, cos) = (p.angle as f64).to_radians().sin_cos();
+        for i in 0..got.len() {
+            let (dx, dy) = ((i % fw as usize) as f64 + 0.5 - p.x as f64 / 10_000.0 * fw, (i / fw as usize) as f64 + 0.5 - p.y as f64 / 10_000.0 * fh);
+            let (ax, ay) = (dx * cos + dy * sin, dy * cos - dx * sin); // turned back
+            let edge = (ax.abs() - cw * k / 2.0).max(ay.abs() - ch * k / 2.0);
+            if edge > 1.0 { outer += 1; assert!(got[i] == [0.0; 3], "outside of {:?}", p); }
+            if edge > -1.0 { continue; }
+            let (mx, my) = (if p.flip[0] { -ax } else { ax }, if p.flip[1] { -ay } else { ay });
+            // From the middle of what is left, in pixels of the picture; between the four around it.
+            let (u, v) = ((c[0] * sw as f64 + cw / 2.0 + mx / k - 0.5).max(0.0).min(sw as f64 - 1.0), (c[1] * sh as f64 + ch / 2.0 + my / k - 0.5).max(0.0).min(sh as f64 - 1.0));
+            let (iu, iv) = (u.floor().min(sw as f64 - 2.0), v.floor().min(sh as f64 - 2.0));
+            let at = |x: f64, y: f64| source[(y * sw as f64 + x) as usize];
+            for j in 0..3 {
+                let row = |y: f64| at(iu, y)[j] * (1.0 - (u - iu)) + at(iu + 1.0, y)[j] * (u - iu);
+                let want = (row(iv) * (1.0 - (v - iv)) + row(iv + 1.0) * (v - iv)) * p.opacity as f64 / 100.0;
+                worst = worst.max((got[i][j] - want).abs());
+            }
+            inner += 1;
+        }
+    }
+    platform::release(f.tex);
+    println!("240 ways to lie: {} pixels inside at most {:.2} of 255 off, {} outside black", inner, worst, outer);
+    assert!(worst <= 3.0 && inner > 1_000_000 && outer > 1_000_000);
+    // What is transparent lets the black through, and hidden colors don't show.
+    let (w, _, all) = whole("media/clear.png", 4096);
+    for (i, c) in all.iter().enumerate() { let a = (i as u32 % w) as f64 / (w - 1) as f64; assert!((c[0] - 200.0 * a).abs() <= 2.5 && c[1] <= 1.0 && (c[2] - 100.0 * a).abs() <= 2.5, "{} {:?}", i, c); }
+    // As a camera writes them, turned and mirrored in the eight ways that there are.
+    let plain = std::fs::read("media/grad.jpg").unwrap();
+    let (w, h, all) = whole("media/grad.jpg", 4096);
+    assert!(plain[..2] == [0xFF, 0xD8]);
+    for way in 1..9u8 {
+        let mut b = vec![0xFFu8, 0xD8, 0xFF, 0xE1, 0, 34];
+        b.extend_from_slice(b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0");
+        b.extend_from_slice(&[way, 0, 0, 0, 0, 0, 0]);
+        b.extend_from_slice(&plain[2..]);
+        std::fs::write("media/turned.jpg", &b).unwrap();
+        let (tw, th, turned) = whole("media/turned.jpg", 4096);
+        assert!((tw, th) == if way > 4 { (h, w) } else { (w, h) });
+        let mut off = 0.0f64;
+        for y in 0..h { for x in 0..w {
+            let (a, b) = match way { 1 => (x, y), 2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x), 6 => (h - 1 - y, x), 7 => (h - 1 - y, w - 1 - x), _ => (y, w - 1 - x) };
+            for j in 0..3 { off = off.max((all[(y * w + x) as usize][j] - turned[(b * tw + a) as usize][j]).abs()); }
+        } }
+        assert!(off <= 1.0, "way {}: {}", way, off);
+    }
+    let start = Instant::now();
+    let f = platform::picture("media/photo.jpg", 2560).unwrap();
+    assert!((f.w, f.h, f.tex_w, f.tex_h) == (4000, 3000, 2560, 1920));
+    println!("12 megapixels read in {} ms", start.elapsed().as_millis());
+    platform::release(f.tex);
+    for (name, ok) in [("media/grad.bmp", true), ("media/grad.gif", true), ("media/grad.tif", true), ("media/none.png", false), ("media/music.wav", false), ("media/ntsc.mp4", false)] {
+        let f = platform::picture(name, 4096);
+        assert!(f.is_some() == ok, "{}", name);
+        if let Some(f) = f { assert!((f.w, f.h) == (64, 36)); platform::release(f.tex); }
+    }
+}
+/// Pictures among videos: in order, wherever one goes, and only a few of them open at a time.
+fn stills() {
+    let mut p = Project::new();
+    let v = add(&mut p, "media/ntsc.mp4");
+    let a = p.add_picture("media/grad.png", 64, 36);
+    let b = p.add_picture("media/photo.jpg", 4000, 3000);
+    let gone = p.add_picture("media/none.png", 5, 5);
+    for (i, m) in [a, v, b, a, gone, a].iter().enumerate() { assert!(p.insert_media(*m, i)); }
+    assert!(p.run(Edit::Trim { at: 1, from: TICKS, len: TICKS }) && p.split(TICKS));
+    assert!(p.run(Edit::SetJoin { at: 4, join: Some(Join { kind: Kind::Dissolve, len: TICKS }) }));
+    // 0 a 1 a 3 video 4 photo 7 a 10 gone 13 a 16, and the photo dissolves from 6.5 to 7.5.
+    let q = plan(&p);
+    let mut s = source::Source::new();
+    let mut got = Vec::new();
+    s.start(q.runs[0].clone(), 0);
+    while let Some(x) = s.next() { if x.still || x.frame.tex == 0 { got.push((x.since * 10 / SECOND, x.at * 10 / SECOND, x.until * 10 / SECOND, x.frame.w)); } drop_pic(x); }
+    s.start(q.runs[1].clone(), 0);
+    while let Some(x) = s.next() { got.push((x.since * 10 / SECOND, x.at * 10 / SECOND, x.until * 10 / SECOND, x.frame.w)); drop_pic(x); }
+    println!("{:?}", got);
+    assert!(got == [(0, 0, 10, 64), (10, 10, 30, 64), (40, 40, 75, 4000), (75, 75, 160, 0), (0, 0, 65, 0), (65, 65, 100, 64), (100, 100, 130, 0), (130, 130, 160, 64)]);
+    let mut v = Player::new();
+    v.load(q.clone(), music(&p), 0);
+    let settle = |v: &mut Player| { let s = Instant::now(); while !v.settled() { v.advance(false); assert!(s.elapsed().as_secs() < 5); std::thread::sleep(std::time::Duration::from_micros(300)); } s.elapsed().as_micros() };
+    settle(&mut v);
+    v.seek(41 * SECOND / 10);
+    let first = settle(&mut v);
+    let mut worst = 0;
+    for i in 0..60i64 { // within one picture nothing is read again
+        v.seek(42 * SECOND / 10 + i * SECOND / 30);
+        worst = worst.max(settle(&mut v));
+        assert!(v.pic().unwrap().still);
+    }
+    println!("to a photo in {} us, within it in at most {} us", first, worst);
+    assert!(worst < 20_000);
+    for (from, forward, want) in [(5 * SECOND, true, 5 * SECOND + SECOND / 30), (5 * SECOND, false, 5 * SECOND - SECOND / 30), (4 * SECOND + 5000, false, 4 * SECOND - 1000), (3 * SECOND - 5000, true, 3 * SECOND + 1000)] {
+        v.seek(from);
+        settle(&mut v);
+        v.step(forward);
+        settle(&mut v);
+        assert!((v.now() - want).abs() < 10, "{} {}", from, v.now());
+    }
+    drop(v);
+    let e = Export::start(plan(&p), music(&p), captions(&p), "stills.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
+    // A hundred photos of half a second, played through a part of them.
+    let mut p = Project::new();
+    let b = p.add_picture("media/photo.jpg", 4000, 3000);
+    for i in 0..100 { assert!(p.insert_media(b, i)); let c = p.track.clips[i]; assert!(p.run(Edit::Trim { at: i, from: c.from + i as i64 * TICKS, len: TICKS / 2 })); }
+    let before = platform::memory();
+    let mut v = Player::new();
+    v.load(plan(&p), music(&p), 0);
+    settle(&mut v);
+    v.set_playing(true);
+    let start = Instant::now();
+    let mut most = before;
+    while start.elapsed().as_secs() < 3 {
+        v.advance(false);
+        let m = platform::memory();
+        if m.private_ws > most.private_ws { most.private_ws = m.private_ws; }
+        if m.vram > most.vram { most.vram = m.vram; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    v.report();
+    println!("100 photos: at most {} MB, and {} MB of video memory; {} and {} before", most.private_ws / 1_000_000, most.vram / 1_000_000, before.private_ws / 1_000_000, before.vram / 1_000_000);
+    assert!(v.skipped() == 0);
+}
 /// The GPU changes colors by the formula, and leaves them alone when there is nothing to change.
 fn looks() {
     let mut data = vec![255u8; cache::BYTES];
@@ -676,7 +843,7 @@ fn looks() {
     let mut worst = 0.0f64;
     for l in [[0, 0, 0, 0], [60, 0, 0, 0], [-60, 0, 0, 0], [0, 80, 0, 0], [0, -80, 0, 0], [0, 0, 100, 0], [0, 0, -100, 0], [0, 0, 0, 100], [0, 0, 0, -100], [30, -40, 50, -60]] {
         let mut quads = Vec::new();
-        quads.push(platform::Quad { x: 0.0, y: 0.0, w: 160.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 4, turns: 0, tex, look: sequence::look(&l), none: 0 });
+        quads.push(platform::Quad { x: 0.0, y: 0.0, w: 160.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 4, turns: 0, tex, look: sequence::look(&l), angle: 0.0 });
         let t = platform::render(&quads, 160, 90, 0xFF00_0000).unwrap();
         let got = platform::pixels(t, 160, 90).unwrap();
         platform::free_texture(t);
@@ -834,6 +1001,7 @@ fn main() {
     if on("sync") { with_speeds("sync"); }
     if on("voice") { with_speeds("voice"); }
     if on("joins") { joins(); joined_sound(); looks(); }
+    if on("poses") { poses(); stills(); }
     if on("joined") { joins_played(); }
     if on("losing") { losing(); }
     if on("light") { light_copies(); }

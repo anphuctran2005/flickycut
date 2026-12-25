@@ -4,15 +4,17 @@
 
 A light video editor for Windows 11, written in [Rust](https://www.rust-lang.org). It aims to use little memory, be fast, and be easy to use.
 
-**Status:** you can join, cut, split and reorder videos, change their speed, volume and colors, add transitions, background music and titles, and export to MP4. It has only been tested on one PC with an NVIDIA GPU so far. The app is in English and Vietnamese: it starts in the one that suits your Windows, and the **VI / EN** button in the top bar switches.
+**Status:** you can join, cut, split and reorder videos, change their speed, volume and colors, add photos, scale, move, turn and crop the picture, add transitions, background music and titles, and export to MP4. It has only been tested on one PC with an NVIDIA GPU so far. The app is in English and Vietnamese: it starts in the one that suits your Windows, and the **VI / EN** button in the top bar switches.
 
 **How light:** with the same one-minute 1080p60 video open on that PC, it used about 80 MB of memory; CapCut used about 1,940 MB, Concat 372 MB and Cutlass 321 MB. They have many more features, and nothing has been measured on a slow PC yet. See [the comparison](docs/comparison.md) (in Vietnamese).
 
 ## Using it
 
-Drag videos into the window. On the timeline, drag a clip to move it and drag its edges to trim it.
+Drag videos and photos into the window. On the timeline, drag a clip to move it and drag its edges to trim it.
 
 - **Transitions:** press the round **+** button between two clips to add a dissolve. Press it again to choose **Dissolve** or **Through black**, set a length of 0.2 to 2 seconds, or remove it. The length of the video stays the same.
+- **Photos:** JPEG, PNG, BMP, TIFF and the first frame of a GIF. A photo is added for 3 seconds; pull its edges to make it shorter or longer. Transparent parts of a PNG stay transparent.
+- **Picture:** click the picture in the preview to select its clip. Drag it to move it, a corner to scale it, the round handle to turn it. **Picture** under the video opens sliders, mirroring, **Fill the frame** and **Crop…**, which has ready-made shapes such as 9:16 and 1:1.
 - **Colors:** select a clip and press **Colors** under the video. There are sliders for brightness, contrast, saturation and warmth, and four presets: black and white, warm, cool, vivid. **For all clips** applies the colors to every clip.
 - **Titles:** press **+ Title** to put text at the playhead, type in the panel on the left, and drag the text on the video to place it. Up to three titles can be on at once. On the timeline, drag a title up or down to change its lane; higher lanes are drawn on top.
 - **Music:** drag music (MP3, M4A, WAV...) onto the lane below the clips. If you drop a video there, only its sound is used. **Fade out** fades the music out over its last 2 seconds.
@@ -30,7 +32,7 @@ When a video is slow to seek in, the app makes a light copy of it for the previe
 | Esc | Finish typing a title |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | ←, → | Back, forward one frame |
-| Ctrl+I, Ctrl+E | Add videos, export to MP4 |
+| Ctrl+I, Ctrl+E | Add files, export to MP4 |
 | Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N | Save, save as, open, new project |
 | Ctrl+mouse wheel | Zoom the timeline |
 
@@ -53,7 +55,7 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1           # run the tests
 | `app/` | The app, written in Rust |
 | `platform/` | `fc_platform.dll`: window, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Tests, test media, build scripts |
-| `docs/` | [Roadmap](docs/roadmap.md), [design](docs/superpowers/specs/2026-12-24-flickycut-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md) (in Vietnamese) |
+| `docs/` | [Roadmap](docs/roadmap.md), [design](docs/superpowers/specs/2026-12-24-flickycut-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md), [5](docs/phase5-results.md) (in Vietnamese) |
 
 ## License
 
