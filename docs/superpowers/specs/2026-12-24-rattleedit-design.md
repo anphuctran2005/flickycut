@@ -17,7 +17,7 @@ Trình sửa video cho Windows 11 x86-64, thao tác quen thuộc như CapCut, vi
 - **Giai đoạn 1 (thử nghiệm):** chứng minh Rattle mở được cửa sổ và phát video có tiếng bằng GPU. Đây là cổng đạt/không đạt.
 - **Giai đoạn 2 (bản dùng được):** import, kéo thả, cắt, tách, ghép, undo, lưu project, xuất MP4.
 
-Chưa làm trong hai giai đoạn này: nhiều track, chữ trên video, nhạc nền, đổi tốc độ, hiệu ứng, chuyển cảnh, video proxy, phụ đề tự động, HDR, tài khoản/đám mây. Không sao chép logo, icon, tài nguyên của CapCut.
+Chưa làm trong hai giai đoạn này: nhiều track, chữ trên video, nhạc nền, đổi tốc độ, hiệu ứng, chuyển cảnh, video proxy, phụ đề tự động, HDR, tài khoản/đám mây. Không sao chép logo, icon, tài nguyên của CapCut. (Phụ đề tự động đã có từ 2026-12-25, xem `docs/captions-survey.md`.)
 
 ## 2. Ràng buộc đã biết
 

@@ -3,11 +3,13 @@
 
 mod cache;
 mod canvas;
+mod caption;
 mod editor;
 mod export;
 mod json;
 mod lang;
 mod light;
+mod listen;
 mod loader;
 mod mixer;
 mod mp3;
@@ -20,6 +22,7 @@ mod source;
 mod stretch;
 mod timeline;
 mod title;
+mod words;
 
 use editor::Editor;
 use platform::{Drawn, Event, Memory};
@@ -48,6 +51,7 @@ fn number(text: Option<String>) -> u64 { match text { Some(t) => t.parse::<u64>(
 
 fn main() {
     let started = Instant::now();
+    if std::env::args().nth(1).as_deref() == Some("--listen") { std::process::exit(listen::run()); }
     let o = options();
     if !platform::version_ok() {
         println!("error: re_platform.dll is of another version");
@@ -100,7 +104,7 @@ fn run(o: &Options, started: Instant) -> i32 {
     let mut rushed = false;
     loop {
         let playing = e.player.playing();
-        let busy = playing || e.exporting();
+        let busy = playing || e.exporting() || e.captioning();
         if busy != awake {
             awake = busy;
             if !platform::keep_awake(awake) { println!("error: {}", platform::last_error()); }

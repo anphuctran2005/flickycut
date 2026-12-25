@@ -17,6 +17,7 @@ mod source;
 mod stretch;
 mod timeline;
 mod title;
+mod words;
 
 use export::{Export, Outcome, Size};
 use player::{drop_pic, Player, SECOND};

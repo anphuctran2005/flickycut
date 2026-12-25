@@ -1,6 +1,6 @@
-# Khảo sát phụ đề tiếng Việt tự động
+# Phụ đề tiếng Việt tự động
 
-Ngày 2026-12-25. Chỉ đo thử, chưa có gì trong app. Máy: i7-14700KF; chỉ dùng CPU.
+Khảo sát ngày 2026-12-25, trước khi làm. Phần đã làm nằm ở cuối. Máy: i7-14700KF; chỉ dùng CPU.
 
 ## Kết luận
 
@@ -50,3 +50,21 @@ Thêm luồng còn làm chậm đi, nên chỉ cần một.
 - FLEURS là giọng đọc rõ ràng. Nói chuyện tự nhiên, giọng địa phương và nhạc nền sẽ sai nhiều hơn: tác giả của mô hình 30M đo được Zipformer-vi sai 13,6–15,1% trên các bộ VLSP 2023 và 2025.
 - Không rõ Zipformer-vi có được huấn luyện bằng FLEURS không. Mô hình ghi Apache-2.0, nhưng tác giả chỉ nói dữ liệu là "khoảng 70 nghìn giờ".
 - Bốn nhân tiết kiệm điện chỉ gần giống laptop yếu; chưa đo trên laptop yếu thật.
+
+## Đã làm (2026-12-25)
+
+- **Cách chạy:** nút **Phụ đề** trộn tiếng của các clip (không lấy nhạc nền; nếu clip im lặng thì nghe đường nhạc) rồi đưa cho `rattleedit.exe --listen`, một tiến trình riêng để trả lại RAM khi xong. Phụ đề là những đoạn chữ bình thường, thêm vào bằng một thao tác hoàn tác được.
+- **Tải về:** 68 MB, chỉ khi người dùng đồng ý, bằng `curl.exe`, `certutil.exe` và `tar.exe` của Windows. File không khớp SHA-256 thì bỏ. Nằm trong `%LOCALAPPDATA%\RattleEdit\captions`, chiếm 97 MB.
+- **Không dùng Silero VAD:** app tự cắt ở chỗ yên tĩnh nhất, trong khoảng 8 đến 18 giây một lần, nên không mất chữ ở bước này.
+
+Đo với tiến trình thật, cùng các câu ở trên nối thành một đoạn dài:
+
+| | Giọng nam | Giọng nữ | Có tạp âm |
+|---|---|---|---|
+| Chữ sai | 8,3% | 7,7% | 10,1% |
+
+- **Tốc độ:** nhanh hơn thời gian thật khoảng 17 lần trên nhân chậm, 38–40 lần trên nhân nhanh. RAM cao nhất 413–425 MB.
+- **Mốc thời gian:** đầu câu lệch trung vị 0,00–0,01 giây. 80% số câu lệch từ −0,09 đến +0,17 giây (giọng nam) và từ 0 đến +0,48 giây (giọng nữ). Lệch nhiều nhất là hơn 1 giây, phần lớn khi máy nghe sót chữ đầu câu.
+- **Test:** `tests/captions.ps1 -Video <video có tiếng Việt>` thử 10 tình huống trong cửa sổ thật, gồm mất mạng, hủy khi đang tải, hủy khi đang nghe, tiến trình nghe bị tắt và đóng app giữa chừng.
+
+**Còn thiếu:** chưa thử trên laptop yếu, với video quay thật, giọng địa phương hay nhạc nền. Tên riêng không viết hoa, không có dấu câu. Bấm nút lần hai sẽ thêm một bộ phụ đề nữa ở đường chữ trên.

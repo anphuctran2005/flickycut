@@ -3,6 +3,8 @@
 
 use crate::cache::Cache;
 use crate::canvas::*;
+use crate::caption;
+use crate::caption::Captions;
 use crate::export::{Export, Outcome, Size};
 use crate::lang;
 use crate::lang::tr;
@@ -15,6 +17,7 @@ use crate::project::{joined, Project};
 use crate::sequence::{captions, look, music, plan, Plan};
 use crate::timeline::*;
 use crate::title::Titles;
+use crate::words::lines;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,7 +65,7 @@ const SPEEDS: [u32; 19] = [25, 30, 40, 50, 60, 70, 75, 80, 90, 100, 110, 125, 15
 #[derive(Clone, Copy, PartialEq)]
 enum Part { Left, Middle, Right }
 #[derive(Clone, Copy, PartialEq)]
-enum Dialog { None, Options, Exporting }
+enum Dialog { None, Options, Exporting, Captions }
 /// What to do with a file once it has been looked into.
 #[derive(Clone, Copy)]
 /// A file with only sound goes under the clips at `time`, others before clip `at`.
@@ -126,6 +129,9 @@ pub struct Editor {
     dialog: Dialog,
     size: Size,
     export: Option<Export>,
+    captions: Option<Captions>,
+    /// RattleEdit's own.
+    folder: Option<String>,
     toast: Option<(String, Instant)>,
     recovery: Option<String>,
     /// The file that holds the language: `en` or `vi`.
@@ -143,12 +149,12 @@ impl Editor {
         let language = match &dir { Some(d) => Some(format!("{}\\language", d)), None => None };
         let chosen = match &language { Some(p) => std::fs::read_to_string(p).unwrap_or_default(), None => String::new() };
         lang::choose(match chosen.trim() { "en" => true, "vi" => false, _ => !platform::speaks_vietnamese() });
-        let recovery = match dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.rtedit", d)), _ => None };
+        let recovery = match &dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.rtedit", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
             loaded: 0, selected: None, sound: None, title: None, join: None, coloring: false, looks: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
-            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None,
+            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
         }
     }
@@ -216,6 +222,7 @@ impl Editor {
         self.end_drag(false);
         let (now, playing) = (self.playhead(), self.player.playing());
         let exporting = self.export.take().is_some();
+        let captioning = self.captions.take().is_some();
         let reading = !self.waiting.is_empty();
         self.stop_lights();
         self.dialog = Dialog::None;
@@ -241,6 +248,7 @@ impl Editor {
         self.reload(now);
         if playing { self.player.set_playing(true); }
         self.say(if exporting { tr("Card đồ họa vừa khởi động lại nên việc xuất đã dừng. Hãy xuất lại", "The graphics card restarted, so the export stopped. Please export again") }
+            else if captioning { tr("Card đồ họa vừa khởi động lại nên phụ đề đã dừng. Hãy làm lại", "The graphics card restarted, so the captions stopped. Please make them again") }
             else if reading { tr("Card đồ họa vừa khởi động lại. Hãy thêm lại file đang đọc dở", "The graphics card restarted. Please add again the files that were being read") } else { tr("Card đồ họa vừa khởi động lại. Project vẫn còn nguyên", "The graphics card restarted. The project is unharmed") });
         true
     }
@@ -568,7 +576,7 @@ impl Editor {
     fn history(&mut self, back: bool) {
         self.end_drag(false);
         let done = if back { self.project.undo() } else { self.project.redo() };
-        if done { self.pick(None, None, None); }
+        if done { self.pick(None, None, None); self.toast = None; }
     }
     fn set_speed(&mut self, at: usize, speed: u32) {
         let (now, start) = (self.playhead(), self.project.track.start(at));
@@ -592,13 +600,14 @@ impl Editor {
 
     /// Whether the program should keep running without waiting for an event, and otherwise how long to wait.
     pub fn wait(&self) -> u32 {
-        if self.player.playing() { 0 } else if self.export.is_some() || self.toast.is_some() { 100 } else if self.changed.is_some() { 500 } else { 60_000 }
+        if self.player.playing() { 0 } else if self.export.is_some() || self.captions.is_some() || self.toast.is_some() { 100 } else if self.changed.is_some() { 500 } else { 60_000 }
     }
     pub fn event(&mut self, e: &Event) {
         self.canvas.ctrl = e.mods & 1 == 1;
         if e.kind == platform::CLOSE {
             if self.export.is_some() && !platform::ask(tr("Đang xuất video. Dừng xuất và thoát?", "A video is being exported. Stop it and quit?")) { return; }
             self.export = None;
+            if self.captions.take().is_some() { self.dialog = Dialog::None; }
             self.end_typing();
             if self.may_leave() { self.clear_recovery(); self.quit = true; }
             return;
@@ -635,6 +644,7 @@ impl Editor {
         if self.typing.is_some() && self.typing_key(code, ctrl && mods & 4 == 0, shift) { return; }
         if self.dialog != Dialog::None {
             if code == 0x1B && self.dialog == Dialog::Options { self.dialog = Dialog::None; }
+            if code == 0x1B { if let Some(c) = &self.captions { c.cancel(); } }
             return;
         }
         if let Drag::None = self.drag {} else if code != 0x1B { return; } // finish the drag first
@@ -693,6 +703,24 @@ impl Editor {
         self.export = Some(Export::start(plan(&self.project), music(&self.project), captions(&self.project), path, self.size));
         self.dialog = Dialog::Exporting;
     }
+    /// Makes captions from what the clips say, or if they are silent, from what the music does: it may be a voice.
+    fn caption(&mut self) {
+        let folder = match &self.folder { Some(f) => f.clone(), None => return };
+        let all = plan(&self.project);
+        let heard = |s: &Vec<crate::sequence::Segment>| s.iter().any(|s| s.sound && s.gain > 0.0);
+        let clips = all.runs.iter().any(|r| heard(r));
+        let music = music(&self.project);
+        if !clips && !heard(&music) { self.say(tr("Timeline không có tiếng nào để nghe", "The timeline has no sound to listen to")); return; }
+        if !caption::there(&folder) {
+            let s = format!("{} {} MB {}", tr("Phụ đề tự động nghe tiếng Việt ngay trên máy này, không gửi âm thanh đi đâu.\n\nLần đầu cần tải", "Automatic captions are for Vietnamese speech. It is recognized on this PC, and no sound is sent anywhere.\n\nThe first time,"), caption::SIZE,
+                tr("bộ nhận dạng giọng nói từ GitHub. Tải bây giờ?", "of speech recognition must be downloaded from GitHub. Download it now?"));
+            if !platform::ask(&s) { return; }
+        }
+        self.player.set_playing(false);
+        self.captions = Some(Captions::start(&folder, all, if clips { Vec::new() } else { music }, self.project.track.duration()));
+        self.dialog = Dialog::Captions;
+    }
+    pub fn captioning(&self) -> bool { self.captions.is_some() }
     pub fn exporting(&self) -> bool { self.export.is_some() }
     pub fn loading(&self) -> bool { self.loader.busy() || !self.waiting.is_empty() }
 
@@ -727,7 +755,7 @@ impl Editor {
                 }
             }
         }
-        if let Some((_, t)) = &self.toast { if t.elapsed().as_millis() > 2500 { self.toast = None; dirty = true; } }
+        if let Some((s, t)) = &self.toast { if t.elapsed().as_millis() > 2500.max(s.chars().count() as u128 * 70) { self.toast = None; dirty = true; } }
         let outcome = match &self.export { Some(e) => { dirty = true; e.outcome() } None => Outcome::Running };
         if outcome != Outcome::Running {
             self.export = None;
@@ -737,6 +765,21 @@ impl Editor {
                 Outcome::Cancelled => self.say(tr("Đã hủy xuất", "The export was cancelled")),
                 Outcome::Failed(why) => platform::tell(&format!("{}: {}", tr("Xuất không thành công", "The export failed"), why)),
                 Outcome::Running => {}
+            }
+        }
+        let outcome = match &self.captions { Some(c) => { dirty = true; c.outcome() } None => caption::Outcome::Running };
+        if outcome != caption::Outcome::Running {
+            self.captions = None;
+            self.dialog = Dialog::None;
+            match outcome {
+                caption::Outcome::Done(words) => {
+                    let n = self.project.insert_captions(&lines(&words, if self.project.tall() { 28 } else { 42 }));
+                    let s = if n == 0 { String::from(tr("Không nghe thấy lời nói tiếng Việt nào", "No Vietnamese speech was heard")) }
+                        else { format!("{} {}", n, tr("dòng phụ đề. Hãy đọc lại, máy có thể nghe nhầm. Ctrl+Z để bỏ hết", "captions. Please read them, some words may be wrong. Ctrl+Z removes them all")) };
+                    self.say(&s);
+                }
+                caption::Outcome::Failed(why) => platform::tell(&format!("{}:\n{}", tr("Không làm được phụ đề", "Could not make captions"), why)),
+                _ => self.say(tr("Đã hủy phụ đề", "The captions were cancelled")),
             }
         }
         let title = format!("{}{} - RattleEdit", self.name(), if self.unsaved() { "*" } else { "" });
@@ -783,13 +826,15 @@ impl Editor {
         if self.canvas.button(b(12.0, 52.0), tr("Mở", "Open"), tr("Mở project (Ctrl+O)", "Open a project (Ctrl+O)"), true, false) { self.choose_project(); }
         if self.canvas.button(b(70.0, 52.0), tr("Lưu", "Save"), tr("Lưu project (Ctrl+S)", "Save the project (Ctrl+S)"), true, false) { self.save(false); }
         let name = format!("{}{}", self.name(), if self.unsaved() { " *" } else { "" });
-        let room = r.w - 464.0 * k;
+        let room = r.w - 552.0 * k;
         self.canvas.label(&name, 13.0, 136.0 * k, r.h / 2.0, room, DIM);
         if let Some(p) = self.percent {
             let used = self.canvas.width(&name, 13.0) + 24.0 * k;
             self.canvas.label(&format!("{} {}%", tr("Đang tạo bản xem nhẹ", "Making a light copy"), p), 12.0, 136.0 * k + used, r.h / 2.0, room - used, DIM);
         }
         let right = r.w / k;
+        let some = !self.project.track.clips.is_empty();
+        if self.canvas.button(b(right - 404.0, 80.0), tr("Phụ đề", "Captions"), tr("Tự động làm phụ đề từ lời nói tiếng Việt", "Make captions from Vietnamese speech"), some, false) { self.caption(); }
         // Named in the other language, for who doesn't read this one.
         if self.canvas.button(b(right - 316.0, 36.0), tr("EN", "VI"), tr("Switch to English", "Chuyển sang tiếng Việt"), true, false) {
             lang::choose(!lang::is_english());
@@ -798,7 +843,6 @@ impl Editor {
         let (undo, redo) = (self.project.history.can_undo(), self.project.history.can_redo());
         if self.canvas.button(b(right - 272.0, 80.0), tr("Hoàn tác", "Undo"), tr("Hoàn tác (Ctrl+Z)", "Undo (Ctrl+Z)"), undo, false) { self.history(true); }
         if self.canvas.button(b(right - 186.0, 74.0), tr("Làm lại", "Redo"), tr("Làm lại (Ctrl+Y)", "Redo (Ctrl+Y)"), redo, false) { self.history(false); }
-        let some = !self.project.track.clips.is_empty();
         if self.canvas.button(b(right - 96.0, 84.0), tr("Xuất", "Export"), tr("Xuất video MP4 (Ctrl+E)", "Export to MP4 (Ctrl+E)"), some, true) { self.options(); }
     }
 
@@ -1730,14 +1774,16 @@ impl Editor {
             if self.canvas.button(at(248.0, 226.0, 104.0), tr("Xuất…", "Export…"), "", true, true) { self.start_export(); }
         } else {
             let (part, hardware) = match &self.export { Some(e) => (e.part(), e.hardware()), None => (1.0, true) };
-            self.canvas.label(tr("Đang xuất video", "Exporting the video"), 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
+            let (fetching, part) = match &self.captions { Some(c) => c.part(), None => (false, part) };
+            self.canvas.label(if fetching { tr("Đang tải bộ nhận dạng giọng nói", "Downloading speech recognition") } else if self.captions.is_some() { tr("Đang nghe để làm phụ đề", "Listening to make captions") }
+                else { tr("Đang xuất video", "Exporting the video") }, 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
             let line = Rect::new(r.x + 24.0 * k, r.y + 90.0 * k, r.w - 48.0 * k, 10.0 * k);
             self.canvas.rect(line, RAISED, 5.0 * k);
             self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 5.0 * k);
             let s = format!("{}%", (part * 100.0) as i32);
             self.canvas.label(&s, 14.0, r.x + 24.0 * k, r.y + 122.0 * k, 80.0 * k, TEXT);
             if !hardware { self.canvas.label(tr("Không dùng được GPU để nén, nên sẽ chậm hơn", "The GPU can't encode this, so it will be slower"), 12.0, r.x + 24.0 * k, r.y + 148.0 * k, r.w - 48.0 * k, DIM); }
-            if self.canvas.button(at(248.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) { if let Some(e) = &self.export { e.cancel(); } }
+            if self.canvas.button(at(248.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) { if let Some(e) = &self.export { e.cancel(); } if let Some(c) = &self.captions { c.cancel(); } }
         }
     }
 }

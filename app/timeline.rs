@@ -187,11 +187,14 @@ pub enum Edit {
     DeleteTitle { id: u32 },
     /// Replaces the one with the same id.
     SetTitle { title: Title },
+    /// Many at once, as captions are.
+    AddTitles { titles: Vec<Title> },
+    DeleteTitles { ids: Vec<u32> },
 }
 impl Edit {
     /// Whether the player can go on as it is: no picture or sound comes from elsewhere in a file.
     pub fn light(&self) -> bool {
-        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SetLooks { .. } => true, _ => false }
+        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::AddTitles { .. } | Edit::DeleteTitles { .. } | Edit::SetLooks { .. } => true, _ => false }
     }
 }
 
@@ -384,6 +387,25 @@ impl Track {
                     Some(to) => { self.titles.insert(to, title); Some(Edit::SetTitle { title: old }) }
                     None => { self.titles.insert(at, old); None }
                 }
+            }
+            Edit::AddTitles { titles } => {
+                if titles.is_empty() || titles.iter().any(|t| !t.valid()) { return None; }
+                let ids: Vec<u32> = titles.iter().map(|t| t.id).collect();
+                let mut all = self.titles.clone();
+                all.extend(titles);
+                all.sort_by_key(|t| (t.lane, t.start));
+                if all.windows(2).any(|w| w[0].lane == w[1].lane && w[0].end() > w[1].start) { return None; }
+                let mut seen: Vec<u32> = all.iter().map(|t| t.id).collect();
+                seen.sort();
+                if seen.windows(2).any(|w| w[0] == w[1]) { return None; }
+                self.titles = all;
+                Some(Edit::DeleteTitles { ids })
+            }
+            Edit::DeleteTitles { ids } => {
+                let (gone, left): (Vec<Title>, Vec<Title>) = self.titles.iter().cloned().partition(|t| ids.contains(&t.id));
+                if ids.is_empty() || gone.len() != ids.len() { return None; }
+                self.titles = left;
+                Some(Edit::AddTitles { titles: gone })
             }
         }
     }

@@ -9,10 +9,12 @@ mod platform;
 mod project;
 mod sequence;
 mod timeline;
+mod words;
 
 use project::{joined, relative, Project};
 use sequence::plan;
 use timeline::*;
+use words::{lines, Word};
 
 fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN } }
 fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
@@ -111,6 +113,8 @@ fn each_title_edit() {
         (Edit::DeleteTitle { id: 21 }, vec![22]),
         (Edit::SetTitle { title: title(21, 7, 2) }, vec![22, 21]),
         (Edit::SetTitle { title: Title { text: String::from("Khác"), ..title(22, 5, 1) } }, vec![21, 22]),
+        (Edit::AddTitles { titles: vec![title(8, 0, 1), title(9, 3, 2), Title { lane: 1, ..title(7, 1, 9) }] }, vec![8, 21, 9, 22, 7]),
+        (Edit::DeleteTitles { ids: vec![21, 22] }, vec![]),
     ];
     for (e, want) in edits.iter() {
         let mut t = three();
@@ -154,6 +158,8 @@ fn refused() {
         Edit::AddTitle { title: title(21, 8, 1) }, Edit::AddTitle { title: title(9, 2, 1) }, Edit::AddTitle { title: title(9, -1, 1) }, Edit::DeleteTitle { id: 9 },
         Edit::SetTitle { title: title(21, 1, 2) }, Edit::SetTitle { title: title(21, 4, 2) }, Edit::SetTitle { title: title(9, 8, 1) },
         Edit::SetTitle { title: Title { text: String::new(), ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { size: MAX_SIZE + 1, ..title(21, 1, 2) } },
+        Edit::AddTitles { titles: vec![] }, Edit::AddTitles { titles: vec![title(8, 0, 1), title(9, 2, 1)] }, Edit::AddTitles { titles: vec![title(9, 7, 1), title(9, 9, 1)] },
+        Edit::AddTitles { titles: vec![title(21, 9, 1)] }, Edit::AddTitles { titles: vec![title(9, 0, 1), title(8, 9, 0)] }, Edit::DeleteTitles { ids: vec![] }, Edit::DeleteTitles { ids: vec![21, 9] },
         Edit::SetTitle { title: Title { x: -1, ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { y: WHOLE + 1, ..title(21, 1, 2) } },
     ];
     for e in edits.iter() {
@@ -450,7 +456,43 @@ fn lanes() {
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
+/// Words of 0.3 s, each so many tenths after the one before.
+fn said(all: &[(i64, &str)]) -> Vec<Word> {
+    let mut t = 0;
+    all.iter().map(|(gap, s)| { let start = t + gap * TICKS / 10; t = start + TICKS * 3 / 10; Word { start, end: t, text: String::from(*s) } }).collect()
+}
+fn caption_lines() {
+    let text = |words: &Vec<Word>, room| lines(words, room).iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+    assert!(lines(&Vec::new(), 28).is_empty());
+    // A pause ends a line, and what follows it begins with a capital.
+    assert_eq!(text(&said(&[(0, "ĐÂY"), (0, "LÀ"), (6, "ỨNG"), (1, "DỤNG")]), 28), ["Đây là", "Ứng dụng"]);
+    // Too long: it is cut at the longest pause, and what follows goes on in small letters.
+    assert_eq!(text(&said(&[(0, "MỘT"), (0, "HAI"), (0, "BA"), (3, "BỐN"), (0, "NĂM"), (0, "SÁU"), (0, "BẢY")]), 16), ["Một hai ba", "bốn năm sáu bảy"]);
+    let many = said(&vec![(1, "NGHIÊNG"); 200]);
+    let all = lines(&many, 28);
+    assert_eq!(all.iter().map(|l| l.text.split(' ').count()).sum::<usize>(), 200);
+    for l in all.iter() { assert!(l.text.chars().count() <= 28 && l.end - l.start <= 5 * TICKS && l.end > l.start); }
+    for w in all.windows(2) { assert!(w[0].end == w[1].start); } // no flicker between lines that follow at once
+    // The last one stays a little, and one word is on for half a second at least.
+    assert_eq!(lines(&said(&[(10, "XIN")]), 28)[0], Word { start: TICKS, end: TICKS * 16 / 10, text: String::from("Xin") });
+
+    let mut p = sample();
+    while let Some(t) = p.track.titles.first() { let id = t.id; p.run(Edit::DeleteTitle { id }); }
+    let (was, last) = (p.track.clone(), p.track.duration());
+    let own = p.insert_title("Của tôi", 0).unwrap();
+    let words = said(&[(0, "MỘT"), (9, "HAI"), (40, "BA")]);
+    let n = p.insert_captions(&lines(&words, 28));
+    assert!(n == 3 && p.track.titles.len() == 4);
+    for t in p.track.titles.iter() { assert!(t.end() <= last && (t.id == own || t.lane == if t.start < 3 * TICKS { 1 } else { 0 })); }
+    assert!(Project::read(&p.write("")).unwrap().track == p.track);
+    assert!(p.undo() && p.track.titles.len() == 1 && p.redo() && p.track.titles.len() == 4 && p.undo() && p.undo() && p.track == was);
+    // Nothing is put after the end of the clips.
+    let late = vec![Word { start: last, end: last + TICKS, text: String::from("muộn") }];
+    assert!(p.insert_captions(&late) == 0 && p.insert_captions(&Vec::new()) == 0 && p.track == was);
+}
+
 fn main() {
+    caption_lines();
     lanes();
     looks();
     joins();

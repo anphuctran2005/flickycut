@@ -3,7 +3,8 @@
 use crate::json;
 use crate::json::Json;
 use crate::lang::tr;
-use crate::timeline::{gap, lasting, Clip, Edit, History, Join, Kind, Look, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, PLAIN, TICKS, WHOLE};
+use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Look, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, PLAIN, TICKS, WHOLE};
+use crate::words::Word;
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
 const LONGEST: i64 = 22_251_801_600_000_000;
@@ -123,6 +124,22 @@ impl Project {
         let id = self.id();
         let title = Title { id, start, len, text: String::from(text), size: 90, color: 0xFF_FFFF, x: WHOLE / 2, y: WHOLE * 8 / 10, lane };
         if self.run(Edit::AddTitle { title }) { Some(id) } else { None }
+    }
+    /// Captions near the bottom, as one step, each on the first lane that is free then. Returns how many there was room for.
+    pub fn insert_captions(&mut self, lines: &Vec<Word>) -> usize {
+        let (tall, last) = (self.tall(), self.track.duration());
+        let mut titles: Vec<Title> = Vec::new();
+        for l in lines.iter() {
+            let (start, end) = (to_grid(l.start), to_grid(l.end).min(last));
+            if end - start < MIN_LEN { continue; }
+            let free = (0..LANES).find(|lane| !self.track.titles.iter().any(|t| t.lane == *lane && t.start < end && t.end() > start));
+            if let Some(lane) = free {
+                let y = WHOLE * if tall { 78 } else { 88 } / 100;
+                titles.push(Title { id: self.id(), start, len: end - start, text: l.text.clone(), size: 60, color: 0xFF_FFFF, x: WHOLE / 2, y, lane });
+            }
+        }
+        let n = titles.len();
+        if self.run(Edit::AddTitles { titles }) { n } else { 0 }
     }
     pub fn split_sound(&mut self, id: u32, time: i64) -> Option<u32> {
         let offset = time - self.track.music[self.track.sound(id)?].start;
