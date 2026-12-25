@@ -15,7 +15,7 @@ enum {
 };
 struct ReEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; float wheel; };
 
-// kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601, 4 picture. color is 0xAABBGGRR.
+// kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601, 4 picture. color is 0xAABBGGRR; of a video only the alpha counts.
 struct ReQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex; };
 
 struct ReFrame { uint64_t tex; int64_t pts, dur; uint32_t w, h, tex_w, tex_h; };

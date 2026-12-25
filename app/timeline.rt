@@ -15,6 +15,9 @@ pub const MIN_SPEED: u32 = 25;
 pub const MAX_SPEED: u32 = 400;
 /// How long a sound takes to fade out, if it does.
 pub const FADE: i64 = TICKS * 2;
+/// How long a transition may take.
+pub const MIN_JOIN: i64 = GRID * 12;
+pub const MAX_JOIN: i64 = TICKS * 2;
 /// A title's size, in pixels of a frame whose shorter side has 1080.
 pub const MIN_SIZE: u32 = 30;
 pub const MAX_SIZE: u32 = 300;
@@ -22,6 +25,13 @@ pub const MAX_SIZE: u32 = 300;
 pub const MAX_TITLE: usize = 1000;
 /// Titles are placed in units of a 10,000th of the frame.
 pub const WHOLE: i32 = 10_000;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind { Dissolve, Black }
+/// How a clip follows the one before it. The cut is in the middle of it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Join { pub kind: Kind, pub len: i64 }
+impl Join { pub fn valid(&self) -> bool { self.len >= MIN_JOIN && self.len <= MAX_JOIN } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Clip {
@@ -34,6 +44,8 @@ pub struct Clip {
     pub muted: bool,
     pub volume: u32,
     pub speed: u32,
+    /// Means nothing for the first clip.
+    pub join: Option<Join>,
 }
 impl Clip {
     /// How much of the media it shows.
@@ -151,6 +163,7 @@ pub enum Edit {
     SetVolume { at: usize, volume: u32 },
     /// `len` is the length that it has then.
     SetSpeed { at: usize, speed: u32, len: i64 },
+    SetJoin { at: usize, join: Option<Join> },
     AddSound { sound: Sound },
     DeleteSound { id: u32 },
     /// Replaces the one with the same id.
@@ -191,6 +204,12 @@ impl Track {
         let mut t = 0;
         for c in self.clips.iter().take(at) { t += c.len; }
         t
+    }
+    /// The transition into a clip, and how far it reaches to each side of the cut: no further than the middle of a clip.
+    pub fn joined(&self, at: usize) -> Option<(Kind, i64)> {
+        if at == 0 || at >= self.clips.len() { return None; }
+        let j = self.clips[at].join?;
+        Some((j.kind, (j.len / 2).min(self.clips[at - 1].len / 2).min(self.clips[at].len / 2)))
     }
     /// The clip that is on at `time`, and how far into it that is.
     pub fn find(&self, time: i64) -> Option<(usize, i64)> {
@@ -252,7 +271,7 @@ impl Track {
                 let old = self.clips[at];
                 if offset < MIN_LEN || old.len - offset < MIN_LEN { return None; }
                 self.clips[at].len = offset;
-                self.clips.insert(at + 1, Clip { id, from: old.from + span(offset, old.speed), len: old.len - offset, ..old });
+                self.clips.insert(at + 1, Clip { id, from: old.from + span(offset, old.speed), len: old.len - offset, join: None, ..old });
                 Some(Edit::Join { at })
             }
             Edit::Join { at } => {
@@ -280,6 +299,13 @@ impl Track {
                 self.clips[at].speed = speed;
                 self.clips[at].len = len;
                 Some(Edit::SetSpeed { at, speed: old.speed, len: old.len })
+            }
+            Edit::SetJoin { at, join } => {
+                if at >= n || self.clips[at].join == join { return None; }
+                if let Some(j) = join { if !j.valid() { return None; } }
+                let old = self.clips[at].join;
+                self.clips[at].join = join;
+                Some(Edit::SetJoin { at, join: old })
             }
             Edit::AddSound { sound } => {
                 if self.sound(sound.id).is_some() || !self.put(sound) { return None; }

@@ -41,6 +41,17 @@ impl Reader {
             Err(_) => None,
         }
     }
+    /// The last frame that the file has.
+    fn last(&mut self) -> Option<Frame> {
+        let end = self.media.info().duration;
+        for back in [SECOND / 2, SECOND * 3, SECOND * 20] {
+            if !self.seek((end - back).max(0)) { return None; }
+            let mut last: Option<Frame> = None;
+            while let Some(f) = self.read() { if let Some(old) = last { platform::release(old.tex); } last = Some(f); }
+            if last.is_some() || back >= end { return last; }
+        }
+        None
+    }
     fn let_go(&mut self) { if let Some(f) = self.held.take() { platform::release(f.tex); } }
 }
 impl Drop for Reader { fn drop(&mut self) { self.let_go(); } }
@@ -104,15 +115,25 @@ impl Source {
         loop {
             if self.index >= self.all.len() { return None; }
             let entering = self.fresh;
-            if entering && !self.enter() {
+            let there = !entering || self.enter();
+            if !there && self.reader.is_none() {
                 let (at, until) = { let s = &self.all[self.index]; (s.start + self.offset, s.end) };
-                self.reader = None;
                 self.leave();
                 let none = Frame { tex: 0, pts: 0, dur: 0, w: 0, h: 0, tex_w: 0, tex_h: 0 };
                 return Some(Pic { frame: none, since: at, at, until, turns: 0 });
             }
             let (start, end, fast) = { let s = &self.all[self.index]; (s.start, s.end, s.speed > 100) };
-            let got = match self.reader.as_mut() { Some(r) => r.read(), None => None };
+            let got = match self.reader.as_mut() { Some(r) if there => r.read(), _ => None };
+            // Past its end: a sound may be longer than its pictures, and a transition may go on for longer than both.
+            if entering && got.is_none() {
+                if let Some(f) = match self.reader.as_mut() { Some(r) => r.last(), None => None } {
+                    let turns = match &self.reader { Some(r) => r.turns, None => 0 };
+                    let at = start + self.offset;
+                    self.reader = None;
+                    self.leave();
+                    return Some(Pic { frame: f, since: at, at, until: end, turns });
+                }
+            }
             let mut f = match got { Some(f) => f, None => { self.reader = None; self.leave(); continue; } };
             let mut at = self.all[self.index].on_timeline(f.pts);
             if at + SLACK > end {

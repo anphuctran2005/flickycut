@@ -2,13 +2,18 @@
 //! Tests of the parts that need no window: the track, its history, times and project files.
 
 mod json;
+mod mp3;
+mod mp4;
+mod platform;
 mod project;
+mod sequence;
 mod timeline;
 
 use project::{joined, relative, Project};
+use sequence::plan;
 use timeline::*;
 
-fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100 } }
+fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None } }
 fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
 fn title(id: u32, start: i64, len: i64) -> Title {
     Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000 }
@@ -62,7 +67,7 @@ fn each_edit() {
     }
     let mut t = three();
     t.apply(Edit::Split { at: 1, offset: TICKS, id: 7 });
-    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false, volume: 100, speed: 100 });
+    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false, volume: 100, speed: 100, join: None });
     assert_eq!(t.duration(), three().duration());
 }
 
@@ -333,7 +338,7 @@ fn files() {
             }
         }
     }
-    for bad in ["", "[]", "{\"version\": 5}", "{\"version\": 1}", "{\"version\": 1, \"media\": [], \"clips\": [{\"id\": 1, \"media\": 5, \"from\": 0, \"length\": 999999999, \"muted\": false}]}"] {
+    for bad in ["", "[]", "{\"version\": 99}", "{\"version\": 1}", "{\"version\": 1, \"media\": [], \"clips\": [{\"id\": 1, \"media\": 5, \"from\": 0, \"length\": 999999999, \"muted\": false}]}"] {
         assert!(Project::read(bad).is_err());
     }
     let mut deep = String::new();
@@ -357,7 +362,53 @@ fn paths() {
     assert!(Project::read(&p.write("")).unwrap().beside.is_empty());
 }
 
+/// Transitions: how far they reach, what they do to the two runs, and the file.
+fn joins() {
+    let mut p = Project::new();
+    let m = p.add_media("a", 20 * TICKS, 2, 2, true);
+    for i in 0..4 { assert!(p.insert_media(m, i) && p.run(Edit::Trim { at: i, from: 5 * TICKS, len: 4 * TICKS })); }
+    assert!(plan(&p).runs[1].is_empty() && plan(&p).crosses.is_empty());
+    let j = |kind: Kind, len: i64| Some(Join { kind, len });
+    for bad in [0, MIN_JOIN - 1, MAX_JOIN + 1, -TICKS] { assert!(!p.run(Edit::SetJoin { at: 1, join: j(Kind::Dissolve, bad) })); }
+    assert!(!p.run(Edit::SetJoin { at: 4, join: j(Kind::Black, TICKS) }) && !p.run(Edit::SetJoin { at: 1, join: None }));
+    assert!(p.run(Edit::SetJoin { at: 0, join: j(Kind::Dissolve, TICKS) }) && p.track.joined(0).is_none()); // nothing before it
+    assert!(p.run(Edit::SetJoin { at: 1, join: j(Kind::Dissolve, TICKS) }) && p.run(Edit::SetJoin { at: 2, join: j(Kind::Black, TICKS) }));
+    let q = plan(&p);
+    let s = 10_000_000;
+    let spans = |r: usize| q.runs[r].iter().map(|x| (x.start, x.end, x.from, x.path.is_empty())).collect::<Vec<_>>();
+    assert_eq!(spans(0), vec![(0, 45 * s / 10, 5 * s, false), (45 * s / 10, 16 * s, 0, true)]);
+    assert_eq!(spans(1), vec![(0, 35 * s / 10, 0, true), (35 * s / 10, 8 * s, 45 * s / 10, false), (8 * s, 12 * s, 5 * s, false), (12 * s, 16 * s, 5 * s, false)]);
+    assert!(q.runs[1][2].continues(&q.runs[1][3]) == false && p.track.duration() == 16 * TICKS);
+    assert!(q.order(0) == (Some(0), None) && q.order(4 * s) == (Some(0), Some(1)) && q.order(45 * s / 10) == (Some(1), None) && q.order(16 * s) == (None, None));
+    assert!(q.crosses.len() == 2 && (q.crosses[1].start, q.crosses[1].end) == (75 * s / 10, 85 * s / 10));
+    let a = &q.runs[0][0];
+    let b = &q.runs[1][1];
+    assert!(a.rise == 0 && a.fade == 48_000 && a.round_end && b.rise == 48_000 && b.round && b.fade == 24_000 && !b.round_end && b.s_from == 45 * 4_800);
+    // At another speed as much of the file goes by as is needed.
+    assert!(p.set_speed(1, 200));
+    let q = plan(&p);
+    assert!(q.runs[1][1].from == 4 * s && q.runs[1][1].in_file(s / 2) == 5 * s);
+    p.undo();
+    // It never reaches further than the middle of a clip, so that two of them can't meet.
+    assert!(p.run(Edit::SetJoin { at: 2, join: j(Kind::Dissolve, 2 * TICKS) }) && p.run(Edit::Trim { at: 1, from: 5 * TICKS, len: TICKS / 2 }));
+    assert!(p.track.joined(1) == Some((Kind::Dissolve, TICKS / 4)) && p.track.joined(2) == Some((Kind::Dissolve, TICKS / 4)));
+    for r in plan(&p).runs.iter() { let mut t = 0; for x in r.iter() { assert!(x.start == t && x.end > t); t = x.end; } assert!(t == plan(&p).runs[0].last().unwrap().end); }
+    p.undo();
+    // The second part of a split has none, and joining the parts again gives back what was.
+    let was = p.track.clone();
+    assert!(p.split(5 * TICKS) && p.track.clips[1].join == j(Kind::Dissolve, TICKS) && p.track.clips[2].join.is_none());
+    assert!(p.undo() && p.track == was && p.redo() && p.undo() && p.track == was);
+    let text = p.write("");
+    assert!(Project::read(&text).unwrap().track == p.track);
+    for (from, to) in [("\"dissolve\"", "\"spin\""), ("\"dissolve\"", "3"), ("\"join_length\": 705600000", "\"join_length\": 1"), ("\"join_length\": 705600000", "\"x\": 1")] {
+        assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
+    }
+    while p.undo() {}
+    assert!(p.track.clips.is_empty());
+}
+
 fn main() {
+    joins();
     paths();
     times();
     finding();

@@ -2,7 +2,7 @@
 //! there is none.
 
 use crate::platform::Media;
-use crate::sequence::Segment;
+use crate::sequence::{Plan, Segment};
 use crate::stretch::{Input, Stretch};
 use std::sync::Arc;
 
@@ -10,19 +10,21 @@ const CHUNK: usize = 4800;
 /// 50 ms. A decoder's first packet after a seek is wrong without the one before, so begin early and drop that.
 const EARLY: i64 = 2400;
 
-pub struct Mixer { clips: Voice, music: Voice, part: Vec<f32> }
+pub struct Mixer { clips: Voice, others: Voice, music: Voice, part: Vec<f32> }
 impl Mixer {
-    pub fn new() -> Mixer { Mixer { clips: Voice::new(), music: Voice::new(), part: Vec::new() } }
-    pub fn start(&mut self, clips: Arc<Vec<Segment>>, music: Arc<Vec<Segment>>, sample: i64) {
-        self.clips.start(clips, sample);
+    pub fn new() -> Mixer { Mixer { clips: Voice::new(), others: Voice::new(), music: Voice::new(), part: Vec::new() } }
+    pub fn start(&mut self, clips: &Plan, music: Arc<Vec<Segment>>, sample: i64) {
+        self.clips.start(clips.runs[0].clone(), sample);
+        self.others.start(clips.runs[1].clone(), sample);
         self.music.start(music, sample);
     }
     /// Fills `out[..frames * 2]`, past the end too.
     pub fn fill(&mut self, out: &mut Vec<f32>, frames: usize) {
         self.clips.fill(out, frames);
-        if !self.music.all.is_empty() {
+        for v in [&mut self.others, &mut self.music] {
+            if v.all.is_empty() { continue; }
             if self.part.len() < frames * 2 { self.part.resize(frames * 2, 0.0); }
-            self.music.fill(&mut self.part, frames);
+            v.fill(&mut self.part, frames);
             for i in 0..frames * 2 { out[i] += self.part[i]; }
         }
         for x in out[..frames * 2].iter_mut() { if *x > 1.0 { *x = 1.0; } else if *x < -1.0 { *x = -1.0; } }
@@ -64,7 +66,8 @@ impl Voice {
         while done < frames {
             if self.index >= self.all.len() { quiet(out, done, frames); self.pos += (frames - done) as i64; return; }
             if !self.entered { self.enter(); }
-            let (end, sound, gain, fade, speed) = { let s = &self.all[self.index]; (s.s_end, s.sound, s.gain, s.fade, s.speed) };
+            let (start, end, sound, gain, speed) = { let s = &self.all[self.index]; (s.s_start, s.s_end, s.sound, s.gain, s.speed) };
+            let (rise, fade, round, round_end) = { let s = &self.all[self.index]; (s.rise, s.fade, s.round, s.round_end) };
             let left = end - self.pos;
             if left <= 0 {
                 let n = self.index + 1;
@@ -81,7 +84,9 @@ impl Voice {
             if sound {
                 for i in 0..k {
                     let left = left - i as i64;
-                    let g = if left < fade { gain * left as f32 / fade as f32 } else { gain };
+                    let into = self.pos + i as i64 - start;
+                    let g = if left < fade { gain * curve(left as f32 / fade as f32, round_end) } else { gain };
+                    let g = if into < rise { g * curve(into as f32 / rise as f32, round) } else { g };
                     out[(done + i) * 2] *= g;
                     out[(done + i) * 2 + 1] *= g;
                 }
@@ -91,6 +96,8 @@ impl Voice {
         }
     }
 }
+
+fn curve(x: f32, round: bool) -> f32 { if round { (x * std::f32::consts::FRAC_PI_2).sin() } else { x } }
 
 /// A file's samples, from wherever it was sent to.
 struct File {

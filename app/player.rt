@@ -3,7 +3,8 @@
 
 use crate::mixer::Mixer;
 use crate::platform;
-use crate::sequence::{duration, Pic, Segment};
+use crate::platform::Quad;
+use crate::sequence::{duration, Pic, Plan, Segment};
 use crate::source::Source;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
@@ -16,18 +17,21 @@ pub const SECOND: i64 = 10_000_000;
 /// With the frame on the screen and the one being decoded, this stays within the 8 that the DLL allows for a file.
 const QUEUE: usize = 5;
 
+/// The pictures of one of the plan's runs. A thread of its own decodes them.
+struct Run {
+    pics: VecDeque<Pic>,
+    /// The picture of a seek that another one has overtaken, and where that went. It is shown until the new one is there.
+    passing: Option<(Pic, i64)>,
+    serial: u64,
+}
 struct State {
-    all: Arc<Vec<Segment>>,
+    all: Plan,
     music: Arc<Vec<Segment>>,
     serial: u64,
     target: i64,
     playing: bool,
     quit: bool,
-    pics: VecDeque<Pic>,
-    /// The picture of a seek that another one has overtaken. It is shown until that one is there.
-    passing: Option<Pic>,
-    video_serial: u64,
-    video_end: bool,
+    runs: [Run; 2],
     audio_serial: u64,
     /// The timeline's time at which the device's clock was last zero.
     audio_base: i64,
@@ -37,7 +41,11 @@ struct Shared { state: Mutex<State>, changed: Condvar }
 pub struct Player {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
-    shown: Option<Pic>,
+    /// The main thread's own copy.
+    plan: Plan,
+    shown: [Option<Pic>; 2],
+    /// The time that they were chosen for.
+    at: i64,
     shown_serial: u64,
     duration: i64,
     // Measurements
@@ -53,30 +61,39 @@ impl Player {
     pub fn new() -> Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                all: Arc::new(Vec::new()), music: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false, pics: VecDeque::new(), passing: None,
-                video_serial: 0, video_end: false, audio_serial: 0, audio_base: 0,
+                all: Plan::new(), music: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false,
+                runs: [Run { pics: VecDeque::new(), passing: None, serial: 0 }, Run { pics: VecDeque::new(), passing: None, serial: 0 }],
+                audio_serial: 0, audio_base: 0,
             }),
             changed: Condvar::new(),
         });
         let mut threads = Vec::new();
-        let s = shared.clone();
-        threads.push(thread::spawn(move || decode(&s)));
+        for run in 0..2 {
+            let s = shared.clone();
+            threads.push(thread::spawn(move || decode(&s, run)));
+        }
         let s = shared.clone();
         threads.push(thread::spawn(move || sound(&s)));
-        Player { shared, threads, shown: None, shown_serial: 0, duration: 0, drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, late: 0 }
+        Player { shared, threads, plan: Plan::new(), shown: [None, None], at: 0, shown_serial: 0, duration: 0, drawn: 0, skipped: 0, skipped_hidden: 0, worst_late: 0, late: 0 }
     }
     /// Plays another timeline from `time` on, still playing if it was.
-    pub fn load(&mut self, all: Vec<Segment>, music: Vec<Segment>, time: i64) {
-        self.duration = duration(&all);
+    pub fn load(&mut self, all: Plan, music: Vec<Segment>, time: i64) {
+        self.duration = duration(&all.runs[0]);
         {
             let mut s = self.shared.state.lock().unwrap();
-            s.all = Arc::new(all);
+            s.all = all;
             s.music = Arc::new(music);
         }
         self.seek(time);
     }
     pub fn duration(&self) -> i64 { self.duration }
-    pub fn pic(&self) -> Option<Pic> { self.shown }
+    /// The one that is on top.
+    pub fn pic(&self) -> Option<Pic> {
+        let (a, b) = self.plan.order(self.at);
+        self.shown[match (a, b) { (_, Some(b)) => b, (Some(a), _) => a, _ => 0 }]
+    }
+    /// Adds what is on the screen to `out`. Returns false if its file is missing.
+    pub fn draw(&self, out: &mut Vec<Quad>, x: f32, y: f32, w: f32, h: f32) -> bool { self.plan.draw(out, self.at, &self.shown, x, y, w, h) }
     pub fn playing(&self) -> bool { self.shared.state.lock().unwrap().playing }
     pub fn set_playing(&mut self, on: bool) {
         let at_end = self.now() >= self.duration;
@@ -97,10 +114,18 @@ impl Player {
     /// Moves by one frame of what is on the screen.
     pub fn step(&mut self, forward: bool) {
         self.set_playing(false);
-        if let Some(p) = self.shown {
+        let now = self.now();
+        let (a, c) = self.plan.order(self.at);
+        let mut to: Option<i64> = None;
+        for r in [a, c] {
+            let p = match r { Some(r) => match self.shown[r] { Some(p) => p, None => continue }, None => continue };
             let half = (p.until - p.at) / 2;
-            self.seek(if forward { p.until + if half < 1000 { half } else { 1000 } } else { (if p.at < p.until - SECOND / 60 { p.at } else { p.until - SECOND / 60 }) - 1000 });
+            let t = if forward { p.until + if half < 1000 { half } else { 1000 } } else { p.at.min(p.until - SECOND / 60) - 1000 };
+            if forward && t <= now { continue; } // it stands still, or a step before this one isn't there yet
+            to = Some(match to { Some(o) => if forward { o.min(t) } else { o.max(t) }, None => t });
         }
+        if a.is_none() { return; }
+        self.seek(match to { Some(t) => t, None => now + SECOND / 60 });
     }
     pub fn now(&self) -> i64 {
         let s = self.shared.state.lock().unwrap();
@@ -110,46 +135,62 @@ impl Player {
     /// Whether the picture for the last seek is the one on the screen.
     pub fn settled(&self) -> bool { self.shown_serial == self.shared.state.lock().unwrap().serial }
 
-    /// Chooses the picture for the present time. Returns whether it is another one.
+    /// Chooses the pictures for the present time. Returns whether there is another one.
     pub fn advance(&mut self, hidden: bool) -> bool {
         let mut changed = false;
         let mut s = self.shared.state.lock().unwrap();
-        if let Some(p) = s.passing.take() {
-            if self.shown_serial == s.serial || s.video_serial == s.serial { drop_pic(p); }
-            else { if let Some(old) = self.shown { drop_pic(old); } self.shown = Some(p); return true; }
-        }
-        if s.video_serial != s.serial { return false; } // keep the old picture until the new one is there
-        let fresh = self.shown_serial != s.serial;
-        let now = clock(&s);
-        let mut passed = 0u64;
-        loop {
-            let take = match s.pics.front() { Some(p) => (fresh && !changed) || p.at <= now, None => false };
-            if !take { break; }
-            if let Some(p) = s.pics.pop_front() {
-                if let Some(old) = self.shown { drop_pic(old); }
-                if changed { passed += 1; }
-                self.shown = Some(p);
+        let serial = s.serial;
+        for r in 0..2 {
+            if let Some((p, t)) = s.runs[r].passing.take() {
+                let (a, b) = self.plan.order(t);
+                if self.shown_serial == serial || s.runs[r].serial == serial || (a != Some(r) && b != Some(r)) { drop_pic(p); continue; }
+                if let Some(old) = self.shown[r] { drop_pic(old); }
+                self.shown[r] = Some(p);
+                self.at = t;
                 changed = true;
             }
         }
-        if fresh && !changed && s.video_end { // there is nothing on the timeline
-            if let Some(old) = self.shown.take() { drop_pic(old); }
-            self.shown_serial = s.serial;
-            changed = true;
-        } else if changed {
-            self.shown_serial = s.serial;
-            self.shared.changed.notify_all();
-            if s.playing && !fresh && s.audio_serial == s.serial {
-                self.drawn += 1;
-                if hidden { self.skipped_hidden += passed; } else { self.skipped += passed; }
-                if let Some(p) = self.shown {
-                    let late = now - p.at;
-                    if late > self.worst_late { self.worst_late = late; }
-                    if late > SECOND * 40 / 1000 { self.late += 1; }
+        if changed { return true; }
+        if s.runs[0].serial != serial || s.runs[1].serial != serial { return false; } // keep the old picture until the new one is there
+        let fresh = self.shown_serial != serial;
+        if fresh { self.plan = s.all.clone(); }
+        let now = clock(&s);
+        let mut passed = 0u64;
+        for r in 0..2 {
+            let mut took = false;
+            loop {
+                let take = match s.runs[r].pics.front() { Some(p) => (fresh && !took) || p.at <= now, None => false };
+                if !take { break; }
+                if let Some(p) = s.runs[r].pics.pop_front() {
+                    if let Some(old) = self.shown[r] { drop_pic(old); }
+                    if took { passed += 1; }
+                    self.shown[r] = Some(p);
+                    took = true;
                 }
             }
+            if fresh && !took { if let Some(old) = self.shown[r].take() { drop_pic(old); } } // there is nothing in this run
+            if took { changed = true; }
         }
-        if s.playing && now >= self.duration && (self.duration == 0 || s.audio_serial == s.serial) {
+        let last = self.duration - 1; // the end shows the last frame
+        let at = if now > last { last.max(0) } else { now };
+        // While they mix, every moment is another picture.
+        if self.at != at && self.plan.crosses.iter().any(|c| c.start <= at && at < c.end) { self.at = at; if !changed && !fresh { return true; } }
+        self.at = at;
+        if changed || fresh {
+            self.shown_serial = serial;
+            self.shared.changed.notify_all();
+            if s.playing && !fresh && s.audio_serial == serial {
+                self.drawn += 1;
+                if hidden { self.skipped_hidden += passed; } else { self.skipped += passed; }
+                if let Some(p) = self.pic() {
+                    let late = now - p.at;
+                    if p.until > now && late > self.worst_late { self.worst_late = late; }
+                    if p.until > now && late > SECOND * 40 / 1000 { self.late += 1; }
+                }
+            }
+            changed = true;
+        }
+        if s.playing && now >= self.duration && (self.duration == 0 || s.audio_serial == serial) {
             s.playing = false;
             self.shared.changed.notify_all();
             changed = true;
@@ -168,9 +209,11 @@ impl Drop for Player {
         self.shared.changed.notify_all();
         while let Some(t) = self.threads.pop() { let _ = t.join(); }
         let mut s = self.shared.state.lock().unwrap();
-        while let Some(p) = s.pics.pop_front() { drop_pic(p); }
-        if let Some(p) = s.passing.take() { drop_pic(p); }
-        if let Some(p) = self.shown.take() { drop_pic(p); }
+        for r in 0..2 {
+            while let Some(p) = s.runs[r].pics.pop_front() { drop_pic(p); }
+            if let Some((p, _)) = s.runs[r].passing.take() { drop_pic(p); }
+            if let Some(p) = self.shown[r].take() { drop_pic(p); }
+        }
     }
 }
 
@@ -179,38 +222,46 @@ fn clock(s: &State) -> i64 {
     if s.audio_serial == s.serial { s.audio_base + platform::audio_position() } else { s.target }
 }
 
-fn decode(shared: &Arc<Shared>) {
+fn decode(shared: &Arc<Shared>, run: usize) {
     let mut source = Source::new();
     let mut serial = 0u64;
     let mut end = false;
     let mut all: Arc<Vec<Segment>> = Arc::new(Vec::new());
+    let mut went = 0i64;
+    // The end of a gap that was given out last. The file after it isn't opened long before it is needed.
+    let mut gap = 0i64;
     loop {
         let mut prepare = false;
         {
             let mut s = shared.state.lock().unwrap();
-            while !s.quit && s.serial == serial && (end || s.pics.len() >= QUEUE) {
+            while !s.quit && s.serial == serial {
+                let far = gap > 0 && gap - clock(&s) > SECOND * 2;
+                if !end && !far && s.runs[run].pics.len() < QUEUE { break; }
                 if !end && source.can_prepare() { prepare = true; break; }
-                s = shared.changed.wait(s).unwrap();
+                s = if far && s.playing { shared.changed.wait_timeout(s, Duration::from_millis(200)).unwrap().0 } else { shared.changed.wait(s).unwrap() };
             }
             if s.quit { return; }
             if s.serial != serial {
                 serial = s.serial;
                 prepare = false;
-                let same = Arc::ptr_eq(&all, &s.all);
-                // A little further on: the pictures are here already.
+                let same = Arc::ptr_eq(&all, &s.all.runs[run]);
                 let target = s.target;
-                if same && s.pics.iter().any(|p| p.since <= target && target < p.until) {
-                    while let Some(p) = s.pics.front() { if target < p.until { break; } if let Some(p) = s.pics.pop_front() { drop_pic(p); } }
-                    s.video_serial = serial;
+                went = target;
+                let r = &mut s.runs[run];
+                // A little further on: the pictures are here already.
+                if same && r.pics.iter().any(|p| p.since <= target && target < p.until) {
+                    while let Some(p) = r.pics.front() { if target < p.until { break; } if let Some(p) = r.pics.pop_front() { drop_pic(p); } }
+                    r.serial = serial;
                     drop(s);
                     platform::wake();
                     continue;
                 }
-                if !same { all = s.all.clone(); if let Some(p) = s.passing.take() { drop_pic(p); } }
+                if !same { if let Some((p, _)) = r.passing.take() { drop_pic(p); } }
                 end = false;
-                s.video_end = false;
-                while let Some(p) = s.pics.pop_front() { drop_pic(p); }
-                source.start(s.all.clone(), s.target);
+                gap = 0;
+                while let Some(p) = r.pics.pop_front() { drop_pic(p); }
+                all = s.all.runs[run].clone();
+                source.start(all.clone(), target);
             }
         }
         if prepare { source.prepare(); continue; }
@@ -219,21 +270,24 @@ fn decode(shared: &Arc<Shared>) {
         if s.serial != serial {
             if let Some(p) = got {
                 let target = s.target;
+                let same = Arc::ptr_eq(&all, &s.all.runs[run]);
+                let r = &mut s.runs[run];
                 // If it is the one that is wanted now, or comes after one here that is, no seek is needed.
                 let here = |q: &Pic| q.since <= target && target < q.until;
-                if Arc::ptr_eq(&all, &s.all) && (here(&p) || s.pics.iter().any(here)) { s.pics.push_back(p); }
-                else if s.video_serial != serial && Arc::ptr_eq(&all, &s.all) {
-                    if let Some(old) = s.passing.take() { drop_pic(old); }
-                    s.passing = Some(p);
+                if same && (here(&p) || r.pics.iter().any(here)) { r.pics.push_back(p); }
+                else if r.serial != serial && same {
+                    if let Some((old, _)) = r.passing.take() { drop_pic(old); }
+                    r.passing = Some((p, went));
                     drop(s);
                     platform::wake();
                 } else { drop_pic(p); }
             }
             continue;
         }
-        match got { Some(p) => s.pics.push_back(p), None => { end = true; s.video_end = true; } }
-        let first = s.video_serial != serial;
-        s.video_serial = serial;
+        let r = &mut s.runs[run];
+        match got { Some(p) => { gap = if p.frame.tex == 0 { p.until } else { 0 }; r.pics.push_back(p); } None => end = true }
+        let first = r.serial != serial;
+        r.serial = serial;
         drop(s);
         if first { platform::wake(); }
     }
@@ -261,7 +315,7 @@ fn sound(shared: &Arc<Shared>) {
                 let (all, music) = (s.all.clone(), s.music.clone());
                 drop(s);
                 platform::audio_reset();
-                mixer.start(all, music, (target * 48 + 5_000) / 10_000);
+                mixer.start(&all, music, (target * 48 + 5_000) / 10_000);
                 at = BLOCK;
                 // Have the first sound ready before the clock starts.
                 mixer.fill(&mut buffer, BLOCK);

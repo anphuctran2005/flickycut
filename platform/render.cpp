@@ -100,7 +100,6 @@ float4 ps(O i) : SV_Target {
         float2 q = b.Sample(s, i.uv).rg - 0.501961;
         c.rgb = i.kind == 2 ? float3(y + 1.792741 * q.y, y - 0.213249 * q.x - 0.532909 * q.y, y + 2.112402 * q.x)
                             : float3(y + 1.596027 * q.y, y - 0.391762 * q.x - 0.812968 * q.y, y + 2.017232 * q.x);
-        c.a = 1;
     }
     c.a *= cover;
     return float4(saturate(c.rgb) * c.a, c.a);

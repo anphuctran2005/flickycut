@@ -10,10 +10,11 @@ use crate::platform;
 use crate::platform::{Event, Lines, Quad};
 use crate::player::Player;
 use crate::project::{joined, Project};
-use crate::sequence::{captions, music, segments};
+use crate::sequence::{captions, music, plan};
 use crate::timeline::*;
 use crate::title::Titles;
 use std::io::Write;
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone, Copy)]
@@ -35,6 +36,8 @@ enum Drag {
     /// A title on the picture: `now` is its middle, and `dx`, `dy` are from the mouse to it.
     Place { id: u32, now: (i32, i32), dx: f32, dy: f32, x: f32, y: f32, moved: bool, again: bool },
     Size { now: u32 },
+    /// How long a transition takes.
+    Length { now: i64 },
 }
 /// A title's text while it is being written. It becomes one step of the history at the end.
 struct Typing {
@@ -92,6 +95,8 @@ pub struct Editor {
     sound: Option<u32>,
     /// The id of the title that is selected, alone too.
     title: Option<u32>,
+    /// The id of the clip whose transition is selected, alone too.
+    join: Option<u32>,
     typing: Option<Typing>,
     titles: Titles,
     /// Where the frame and the text field are in the window.
@@ -124,7 +129,7 @@ impl Editor {
         let recovery = match dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.rtedit", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
-            loaded: 0, selected: None, sound: None, title: None, typing: None, titles: Titles::new(),
+            loaded: 0, selected: None, sound: None, title: None, join: None, typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None,
             toast: None, recovery, changed: None, recovered: 0, heading: String::new(), quit: false,
@@ -355,8 +360,10 @@ impl Editor {
         self.play(time);
     }
     fn play(&mut self, time: i64) {
-        let mut all = segments(&self.project);
-        for s in all.iter_mut() { if let Some(l) = self.light.iter().find(|l| l.0 == s.path) { s.light = Some(l.1.clone()); } }
+        let mut all = plan(&self.project);
+        for r in all.runs.iter_mut() {
+            for s in Arc::make_mut(r).iter_mut() { if let Some(l) = self.light.iter().find(|l| l.0 == s.path) { s.light = Some(l.1.clone()); } }
+        }
         self.player.load(all, music(&self.project), to_100ns(time));
     }
     /// Those that aren't ready are asked for again when it is started again.
@@ -397,7 +404,15 @@ impl Editor {
             self.reload(t);
         } else { self.say("Đưa đầu phát vào giữa một clip để tách"); }
     }
+    fn chosen_join(&self) -> Option<(usize, Join)> {
+        let id = self.join?;
+        let at = self.project.track.clips.iter().position(|c| c.id == id)?;
+        if at == 0 { return None; }
+        Some((at, self.project.track.clips[at].join?))
+    }
     fn delete(&mut self) {
+        if let Some((at, _)) = self.chosen_join() { self.project.run(Edit::SetJoin { at, join: None }); }
+        self.join = None;
         if let Some(id) = self.title.take() { self.project.run(Edit::DeleteTitle { id }); }
         if let Some(id) = self.sound.take() { self.project.run(Edit::DeleteSound { id }); }
         if let Some(at) = self.selected {
@@ -418,7 +433,7 @@ impl Editor {
             None => self.say(if self.project.track.clips.is_empty() { "Thêm video trước, rồi đặt nhạc bên dưới" } else { "Không còn chỗ cho nhạc ở đây" }),
         }
     }
-    fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.sound = sound; self.title = title; }
+    fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.sound = sound; self.title = title; self.join = None; }
     fn chosen_title(&self) -> Option<Title> { Some(self.title_now(self.project.track.title(self.title?)?)) }
     /// A title as it is to be shown, with what is being done to it.
     fn title_now(&self, at: usize) -> Title {
@@ -637,7 +652,7 @@ impl Editor {
     pub fn export_to(&mut self, path: &str) {
         self.shape();
         self.stop_lights(); // there is only one encoder
-        self.export = Some(Export::start(segments(&self.project), music(&self.project), captions(&self.project), path, self.size));
+        self.export = Some(Export::start(plan(&self.project), music(&self.project), captions(&self.project), path, self.size));
         self.dialog = Dialog::Exporting;
     }
     pub fn exporting(&self) -> bool { self.export.is_some() }
@@ -708,7 +723,7 @@ impl Editor {
         self.preview(Rect::new(side, bar, w - side, h - bar - foot));
         self.field = Rect::new(0.0, 0.0, 0.0, 0.0);
         let panel = Rect::new(0.0, bar, side, h - bar - foot);
-        if self.title.is_some() { self.title_panel(panel); } else { self.media(panel); }
+        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else { self.media(panel); }
         self.timeline(Rect::new(0.0, h - foot, w, foot));
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
@@ -763,12 +778,7 @@ impl Editor {
             let stage = Rect::new((view.x + (view.w - fw * s) / 2.0).floor(), (view.y + (view.h - fh * s) / 2.0).floor(), (fw * s).floor(), (fh * s).floor());
             self.stage = stage;
             self.canvas.rect(stage, 0xFF00_0000, 0.0);
-            if let Some(p) = self.player.pic() {
-                match p.fit(stage.x, stage.y, stage.w, stage.h) {
-                    Some(q) => self.canvas.quads.push(q),
-                    None => self.canvas.centered("Thiếu file", 16.0, stage, WARN),
-                }
-            }
+            if !self.player.draw(&mut self.canvas.quads, stage.x, stage.y, stage.w, stage.h) { self.canvas.centered("Thiếu file", 16.0, stage, WARN); }
             self.stage_titles(r);
         }
         let y = r.y + r.h - foot + 6.0 * k;
@@ -896,6 +906,46 @@ impl Editor {
         if r.h > 244.0 * k { self.canvas.label("Kéo chữ trên video để đổi chỗ", 12.0, r.x + 12.0 * k, r.y + 226.0 * k, r.w - 24.0 * k, DIM); }
     }
 
+    /// In place of the files while a transition is selected.
+    fn join_panel(&mut self, r: Rect) {
+        let k = self.canvas.k;
+        let (at, j) = match self.chosen_join() { Some(j) => j, None => return };
+        self.canvas.rect(r, PANEL, 0.0);
+        self.canvas.label("Chuyển cảnh", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), "Xong", "Trở lại các file", true, true) { self.join = None; return; }
+        let half = (r.w - 32.0 * k) / 2.0;
+        for (i, (kind, name)) in [(Kind::Dissolve, "Hòa tan"), (Kind::Black, "Qua đen")].iter().enumerate() {
+            let b = Rect::new(r.x + 12.0 * k + i as f32 * (half + 8.0 * k), r.y + 56.0 * k, half, 34.0 * k);
+            if self.canvas.button(b, name, "", true, j.kind == *kind) { self.project.run(Edit::SetJoin { at, join: Some(Join { kind: *kind, len: j.len }) }); }
+        }
+        let y = r.y + 116.0 * k;
+        self.canvas.label("Dài", 12.0, r.x + 12.0 * k, y, 60.0 * k, DIM);
+        let now = match self.drag { Drag::Length { now } => now, _ => j.len };
+        let part = (now - MIN_JOIN) as f32 / (MAX_JOIN - MIN_JOIN) as f32;
+        let line = Rect::new(r.x + 72.0 * k, y - 2.0 * k, 144.0 * k, 4.0 * k);
+        self.canvas.rect(line, RAISED, 2.0 * k);
+        self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+        self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
+        self.canvas.label(&seconds(now), 12.0, line.x + line.w + 14.0 * k, y, 60.0 * k, TEXT);
+        let grip = Rect::new(line.x - 8.0 * k, y - 14.0 * k, line.w + 16.0 * k, 28.0 * k);
+        if self.canvas.over(grip) { self.canvas.cursor = 2; }
+        if self.canvas.click(grip) { self.drag = Drag::Length { now: j.len }; }
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 142.0 * k, r.w - 24.0 * k, 34.0 * k), "Xóa chuyển cảnh", "Xóa (Delete)", true, false) { self.delete(); return; }
+        // The clips may be too short for all of it.
+        if let Some((_, half)) = self.project.track.joined(at) {
+            if half * 2 < j.len { self.canvas.label(&format!("Clip ngắn nên chỉ dài được {}", seconds(half * 2)), 12.0, r.x + 12.0 * k, r.y + 196.0 * k, r.w - 24.0 * k, DIM); }
+        }
+    }
+    /// A click on the button between two clips: puts a transition there, or selects the one that is there.
+    fn press_join(&mut self, at: usize) {
+        let c = self.project.track.clips[at];
+        if c.join.is_none() { self.project.run(Edit::SetJoin { at, join: Some(Join { kind: Kind::Dissolve, len: TICKS / 2 }) }); }
+        self.end_typing();
+        self.pick(None, None, None);
+        self.join = Some(c.id);
+        self.player.set_playing(false);
+    }
+
     fn media(&mut self, r: Rect) {
         let k = self.canvas.k;
         let (tw, th, step) = (128.0 * k, 72.0 * k, 112.0 * k);
@@ -974,7 +1024,7 @@ impl Editor {
         let some = !self.project.track.clips.is_empty();
         let chosen = self.selected.is_some() || self.sound.is_some();
         if self.canvas.button(b(12.0, 56.0), "Tách", "Tách tại đầu phát (Ctrl+B)", some, false) { self.split(); }
-        if self.canvas.button(b(74.0, 52.0), "Xóa", "Xóa phần đã chọn (Delete)", chosen || self.title.is_some(), false) { self.delete(); }
+        if self.canvas.button(b(74.0, 52.0), "Xóa", "Xóa phần đã chọn (Delete)", chosen || self.title.is_some() || self.chosen_join().is_some(), false) { self.delete(); }
         let muted = match (self.selected, self.chosen_sound()) { (Some(i), _) => self.project.track.clips[i].muted, (_, Some(s)) => s.muted, _ => false };
         if self.canvas.button(b(132.0, 84.0), if muted { "Bật tiếng" } else { "Tắt tiếng" }, "Bật hoặc tắt tiếng của clip (M)", chosen, false) { self.mute(); }
         self.volume(r.y);
@@ -1230,7 +1280,24 @@ impl Editor {
         let shift = match self.drag { Drag::Trim { at, old, left: true, .. } => old.len - self.project.track.clips[at].len, _ => 0 };
         let mut t = shift;
         let mut hit = taken;
-        let over_track = self.canvas.over(r);
+        // The buttons between the clips lie over their edges, so they come first; they are drawn at the end.
+        let mut buttons: Vec<(usize, Rect)> = Vec::new();
+        let still = match self.drag { Drag::None | Drag::Length { .. } | Drag::Seek => true, _ => false };
+        if still {
+            let mut t = 0;
+            for i in 0..self.project.track.clips.len() {
+                let c = self.project.track.clips[i];
+                let x = self.x_of(t);
+                t += c.len;
+                if i == 0 || x < -20.0 * k || x > r.w + 20.0 * k { continue; }
+                let short = if c.len < self.project.track.clips[i - 1].len { c.len } else { self.project.track.clips[i - 1].len };
+                if (short as f64 / TICKS as f64) as f32 * self.zoom < 40.0 && self.join != Some(c.id) { continue; } // no room
+                buttons.push((i, Rect::new(x - 10.0 * k, r.y + 32.0 * k, 20.0 * k, 20.0 * k)));
+            }
+        }
+        let on_button = match buttons.iter().find(|b| self.canvas.over(b.1)) { Some(b) => Some(b.0), None => None };
+        if let Some(at) = on_button { if self.canvas.pressed { hit = true; self.press_join(at); } }
+        let over_track = self.canvas.over(r) && on_button.is_none();
         for i in 0..self.project.track.clips.len() {
             let c = self.project.track.clips[i];
             let (x0, x1) = (self.x_of(t), self.x_of(t + c.len));
@@ -1274,6 +1341,22 @@ impl Editor {
                 self.drag = if on_left || on_right { Drag::Trim { at: i, old: c, left: on_left, x: mx, mark } }
                     else { Drag::Clip { at: i, grab: mx - x0, x: mx, moved: false } };
             }
+        }
+        for (i, b) in buttons.iter() {
+            let c = self.project.track.clips[*i];
+            let over = on_button == Some(*i);
+            if let Some((_, half)) = self.project.track.joined(*i) {
+                let mid = b.x + b.w / 2.0;
+                let half = (half as f64 / TICKS as f64) as f32 * self.zoom * k;
+                self.canvas.rect(Rect::new(mid - half, r.y + 20.0 * k, half * 2.0, 45.0 * k), if self.join == Some(c.id) { 0x80E0_B43A } else { 0x6017_1513 }, 4.0 * k);
+            }
+            let on = c.join.is_some();
+            self.canvas.rect(b.inset(-1.5 * k), BACK, 8.0 * k);
+            self.canvas.rect(*b, if on { ACCENT } else if over { HOVER } else { RAISED }, 6.0 * k);
+            let name = match c.join { Some(Join { kind: Kind::Black, .. }) => "■", Some(_) => "◧", None => "+" };
+            self.canvas.centered(name, 12.0, *b, if on { 0xFF17_1513 } else { TEXT });
+            self.canvas.tip(*b, if on { "Đổi chuyển cảnh" } else { "Thêm chuyển cảnh" });
+            if over { self.canvas.cursor = 2; }
         }
         if self.canvas.click(body) && !hit {
             // On the ruler what is selected stays so, to split it where the playhead goes.
@@ -1389,6 +1472,12 @@ impl Editor {
                 self.drag = Drag::Size { now: MIN_SIZE + (part * ((MAX_SIZE - MIN_SIZE) / 5) as f32 + 0.5) as u32 * 5 };
                 self.canvas.cursor = 2;
             }
+            Drag::Length { .. } => {
+                let part = limit((mx / k - 72.0) / 144.0, 0.0, 1.0);
+                let steps = ((MAX_JOIN - MIN_JOIN) / (GRID * 6)) as f32;
+                self.drag = Drag::Length { now: MIN_JOIN + (part * steps + 0.5) as i64 * GRID * 6 };
+                self.canvas.cursor = 2;
+            }
             Drag::Clip { at, grab, x, moved } => {
                 let moved = moved || (mx - x).abs() > far;
                 self.drag = Drag::Clip { at, grab, x, moved };
@@ -1471,6 +1560,10 @@ impl Editor {
                     self.project.run(Edit::SetTitle { title: Title { x: now.0, y: now.1, ..t } });
                 } else if again { self.type_into(id); }
             }
+            Drag::Length { now } => {
+                if !keep { return; }
+                if let Some((at, j)) = self.chosen_join() { self.project.run(Edit::SetJoin { at, join: Some(Join { len: now, ..j }) }); }
+            }
             Drag::Size { now } => {
                 if !keep { return; }
                 if let Some(t) = self.chosen_title() { self.project.run(Edit::SetTitle { title: Title { size: now, ..t } }); }
@@ -1552,6 +1645,8 @@ fn times(speed: u32) -> String {
     if speed % 100 == 0 { format!("{}x", speed / 100) } else if speed % 10 == 0 { format!("{},{}x", speed / 100, speed % 100 / 10) }
     else { format!("{},{:02}x", speed / 100, speed % 100) }
 }
+/// 0,5 giây.
+fn seconds(t: i64) -> String { let d = (t * 10 + TICKS / 2) / TICKS; format!("{},{} giây", d / 10, d % 10) }
 fn limit(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
 
 /// Where a file is, with the `\\` at the end.
