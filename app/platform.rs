@@ -50,6 +50,8 @@ unsafe extern "C" {
     fn re_wait_events(out: *mut Event, cap: u32, timeout_ms: u32, count: *mut u32) -> i32;
     fn re_wake();
     fn re_only_copy() -> u32;
+    fn re_speaks_vietnamese() -> u32;
+    fn re_set_language(vietnamese: u32);
     fn re_keep_awake(on: u32) -> i32;
     fn re_take_drop(out: *mut u8, cap: usize) -> usize;
     fn re_open_dialog(kind: u32, out: *mut u8, cap: usize, len: *mut usize) -> i32;
@@ -97,7 +99,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { re_abi_version() == 9 } }
+pub fn version_ok() -> bool { unsafe { re_abi_version() == 10 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { re_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { re_restore() == 0 } }
@@ -140,6 +142,9 @@ pub fn wait_events(out: &mut Vec<Event>, timeout_ms: u32) {
 }
 pub fn keep_awake(on: bool) -> bool { unsafe { re_keep_awake(if on { 1 } else { 0 }) == 0 } }
 pub fn only_copy() -> bool { unsafe { re_only_copy() == 1 } }
+/// Whether Windows is in Vietnamese or seems to be in Vietnam.
+pub fn speaks_vietnamese() -> bool { unsafe { re_speaks_vietnamese() == 1 } }
+pub fn set_language(vietnamese: bool) { unsafe { re_set_language(if vietnamese { 1 } else { 0 }) } }
 pub fn wake() { unsafe { re_wake() } }
 pub fn take_drop() -> Option<String> {
     let mut b = vec![0u8; PATH_CAP];

@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define RE_API extern "C" __declspec(dllexport)
-#define RE_ABI 9
+#define RE_ABI 10
 
 enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6, RE_LOST = -7 };
 
@@ -35,6 +35,8 @@ RE_API int32_t re_wait_events(ReEvent* out, uint32_t cap, uint32_t timeout_ms, u
 RE_API void re_wake();
 // 1 if no other copy of the program is running.
 RE_API uint32_t re_only_copy();
+RE_API uint32_t re_speaks_vietnamese();                 // 1 if Windows is in Vietnamese or seems to be in Vietnam
+RE_API void re_set_language(uint32_t vietnamese);        // of the file dialogs
 // Keeps the display on, for the calling thread's playback. Called by the main thread only.
 RE_API int32_t re_keep_awake(uint32_t on);
 RE_API size_t re_take_drop(char* out, size_t cap);

@@ -127,7 +127,7 @@ Mỗi bộ đệm có giới hạn cứng trong code và một test chứng minh
 +----------------------------------------------------------------+
 ```
 
-- Giao diện tiếng Việt, nền tối, chữ rõ, hỗ trợ DPI cao.
+- Giao diện tiếng Việt và tiếng Anh (từ 2026-12-25), nền tối, chữ rõ, hỗ trợ DPI cao. Hai câu viết cạnh nhau trong mã, `tr("Lưu", "Save")`, nên không thể thiếu bản dịch. Lần đầu mở, app chọn tiếng Việt nếu Windows dùng tiếng Việt, vùng là Việt Nam, hoặc vùng còn để mặc định là Mỹ mà múi giờ là Bangkok, Hà Nội, Jakarta. Lựa chọn của người dùng nằm trong `%LOCALAPPDATA%\RattleEdit\language`.
 - Kéo file từ Explorer vào app. Project trống hiện đúng một lời mời: "Kéo video vào đây".
 - Kéo clip để đổi chỗ, kéo mép để cắt, có hít (snap) vào đầu phát và mép clip.
 - Phím tắt: `Space` phát/dừng, `Ctrl+B` tách, `Delete` xóa, `Ctrl+Z`/`Ctrl+Y`, `Ctrl+S`, mũi tên đi từng khung, `Ctrl`+lăn chuột để thu phóng.

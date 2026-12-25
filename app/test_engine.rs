@@ -4,6 +4,7 @@
 mod cache;
 mod export;
 mod json;
+mod lang;
 mod light;
 mod mixer;
 mod mp3;

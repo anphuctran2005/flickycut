@@ -1,6 +1,7 @@
 //! Writes the timeline to an MP4, on a thread of its own, from the same pictures and sound that playing uses.
 
 use crate::mixer::Mixer;
+use crate::lang::tr;
 use crate::platform;
 use crate::platform::Quad;
 use crate::player::{drop_pic, SECOND};
@@ -33,7 +34,7 @@ impl Export {
             let part = format!("{}.part", path);
             let mut outcome = write(all, Arc::new(music), &captions, &part, size, &p);
             if outcome == Outcome::Done {
-                if let Err(e) = std::fs::rename(&part, &path) { outcome = Outcome::Failed(format!("Không ghi được file: {}", e)); }
+                if let Err(e) = std::fs::rename(&part, &path) { outcome = Outcome::Failed(format!("{}: {}", tr("Không ghi được file", "Could not write the file"), e)); }
             }
             if outcome != Outcome::Done { let _ = std::fs::remove_file(&part); }
             p.lock().unwrap().outcome = outcome;

@@ -4,6 +4,8 @@
 use crate::cache::Cache;
 use crate::canvas::*;
 use crate::export::{Export, Outcome, Size};
+use crate::lang;
+use crate::lang::tr;
 use crate::light::Lights;
 use crate::loader::{Answer, Job, Loader, PEAKS};
 use crate::platform;
@@ -54,7 +56,7 @@ struct Typing {
 }
 const COLORS: [u32; 8] = [0xFF_FFFF, 0x10_1010, 0xFF_D60A, 0xFF_3B30, 0xFF_6FB5, 0x32_ADE6, 0x34_C759, 0xFF_9500];
 /// Ready-made colors.
-const FILTERS: [(&str, Look); 4] = [("Đen trắng", [0, 10, -100, 0]), ("Ấm", [5, 0, 10, 45]), ("Lạnh", [0, 5, 0, -45]), ("Rực", [5, 20, 45, 0])];
+const FILTERS: [(&str, &str, Look); 4] = [("Đen trắng", "B&W", [0, 10, -100, 0]), ("Ấm", "Warm", [5, 0, 10, 45]), ("Lạnh", "Cool", [0, 5, 0, -45]), ("Rực", "Vivid", [5, 20, 45, 0])];
 /// The speeds that the slider stops at, the usual one in the middle.
 const SPEEDS: [u32; 19] = [25, 30, 40, 50, 60, 70, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 350, 400];
 #[derive(Clone, Copy, PartialEq)]
@@ -126,6 +128,8 @@ pub struct Editor {
     export: Option<Export>,
     toast: Option<(String, Instant)>,
     recovery: Option<String>,
+    /// The file that holds the language: `en` or `vi`.
+    language: Option<String>,
     changed: Option<Instant>,
     recovered: u64,
     heading: String,
@@ -136,13 +140,16 @@ impl Editor {
     pub fn new() -> Editor {
         let dir = match std::env::var("LOCALAPPDATA") { Ok(d) => Some(format!("{}\\RattleEdit", d)), Err(_) => None };
         let cache = match &dir { Some(d) => Cache::open(&format!("{}\\cache", d)), None => None };
+        let language = match &dir { Some(d) => Some(format!("{}\\language", d)), None => None };
+        let chosen = match &language { Some(p) => std::fs::read_to_string(p).unwrap_or_default(), None => String::new() };
+        lang::choose(match chosen.trim() { "en" => true, "vi" => false, _ => !platform::speaks_vietnamese() });
         let recovery = match dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.rtedit", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
             loaded: 0, selected: None, sound: None, title: None, join: None, coloring: false, looks: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None,
-            toast: None, recovery, changed: None, recovered: 0, heading: String::new(), quit: false,
+            toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
         }
     }
     /// What the user may have there to recover is left alone, and nothing is done on the side.
@@ -150,7 +157,7 @@ impl Editor {
     pub fn offer_recovery(&mut self) {
         let path = match &self.recovery { Some(p) => p.clone(), None => return };
         if let Ok(text) = std::fs::read_to_string(&path) {
-            if platform::ask("Lần trước RattleEdit đóng đột ngột. Khôi phục phần chưa lưu?") {
+            if platform::ask(tr("Lần trước RattleEdit đóng đột ngột. Khôi phục phần chưa lưu?", "RattleEdit closed unexpectedly last time. Recover the unsaved work?")) {
                 match Project::read(&text) { Ok(p) => { self.take(p, None); self.saved = u64::MAX; } Err(e) => platform::tell(e) }
             } else { let _ = std::fs::remove_file(&path); }
         }
@@ -162,7 +169,7 @@ impl Editor {
     /// Asks about work that isn't saved. Returns whether to go on.
     fn may_leave(&mut self) -> bool {
         if !self.unsaved() { return true; }
-        match platform::ask_or_cancel("Lưu thay đổi của project trước khi đóng?") {
+        match platform::ask_or_cancel(tr("Lưu thay đổi của project trước khi đóng?", "Save the changes to the project before closing it?")) {
             Some(true) => self.save(false),
             Some(false) => true,
             None => false,
@@ -226,21 +233,21 @@ impl Editor {
         }
         if !there {
             if self.unsaved() { if let Some(p) = &self.recovery { let _ = write_whole(p, &self.project.write("")); } }
-            platform::tell("Mất kết nối với card đồ họa và không khôi phục được. RattleEdit sẽ đóng.");
+            platform::tell(tr("Mất kết nối với card đồ họa và không khôi phục được. RattleEdit sẽ đóng.", "The graphics card was lost and could not be used again. RattleEdit will close."));
             if self.may_leave() { self.clear_recovery(); }
             return false;
         }
         for i in 0..self.project.media.len() { self.ask_pictures(i); }
         self.reload(now);
         if playing { self.player.set_playing(true); }
-        self.say(if exporting { "Card đồ họa vừa khởi động lại nên việc xuất đã dừng. Hãy xuất lại" }
-            else if reading { "Card đồ họa vừa khởi động lại. Hãy thêm lại file đang đọc dở" } else { "Card đồ họa vừa khởi động lại. Project vẫn còn nguyên" });
+        self.say(if exporting { tr("Card đồ họa vừa khởi động lại nên việc xuất đã dừng. Hãy xuất lại", "The graphics card restarted, so the export stopped. Please export again") }
+            else if reading { tr("Card đồ họa vừa khởi động lại. Hãy thêm lại file đang đọc dở", "The graphics card restarted. Please add again the files that were being read") } else { tr("Card đồ họa vừa khởi động lại. Project vẫn còn nguyên", "The graphics card restarted. The project is unharmed") });
         true
     }
     pub fn open(&mut self, path: &str) {
         match std::fs::read_to_string(path) {
             Ok(text) => match Project::read(&text) { Ok(p) => self.take(p, Some(String::from(path))), Err(e) => platform::tell(e) },
-            Err(e) => platform::tell(&format!("Không mở được project: {}", e)),
+            Err(e) => platform::tell(&format!("{}: {}", tr("Không mở được project", "Could not open the project"), e)),
         }
     }
     fn save(&mut self, other: bool) -> bool {
@@ -249,13 +256,13 @@ impl Editor {
             _ => match platform::save_dialog(platform::PROJECT, &format!("{}.rtedit", self.name())) { Some(p) => p, None => return false },
         };
         if let Err(e) = write_whole(&path, &self.project.write(&folder(&path))) {
-            platform::tell(&format!("Không lưu được: {}", e));
+            platform::tell(&format!("{}: {}", tr("Không lưu được", "Could not save"), e));
             return false;
         }
         self.path = Some(path);
         self.saved = self.project.revision;
         self.clear_recovery();
-        self.say("Đã lưu");
+        self.say(tr("Đã lưu", "Saved"));
         true
     }
     fn clear_recovery(&mut self) {
@@ -263,7 +270,7 @@ impl Editor {
         if let Some(p) = &self.recovery { let _ = std::fs::remove_file(p); }
     }
     fn name(&self) -> String {
-        let p = match &self.path { Some(p) => p.as_str(), None => return String::from("Project mới") };
+        let p = match &self.path { Some(p) => p.as_str(), None => return String::from(tr("Project mới", "New project")) };
         let p = match p.rfind('\\') { Some(i) => &p[i + 1..], None => p };
         String::from(match p.rfind('.') { Some(i) => &p[..i], None => p })
     }
@@ -310,7 +317,7 @@ impl Editor {
                 }
                 Answer::Refused { path, tag, why } => {
                     self.waiting.retain(|w| w.0 != tag);
-                    platform::tell(&format!("Không thêm được {}:\n{}", path, why));
+                    platform::tell(&format!("{} {}:\n{}", tr("Không thêm được", "Could not add"), path, why));
                 }
                 Answer::Found { path, tag, duration, w, h, audio } => {
                     let mut after = After::Keep;
@@ -322,7 +329,7 @@ impl Editor {
                     if self.project.media.len() > count { self.ask_pictures(count); }
                     if w == 0 {
                         let into = match after { After::Insert { time, .. } if !self.project.track.clips.is_empty() => Some(time), _ => None };
-                        match into { Some(t) => self.add_music(id, t), None => self.say("Đã thêm nhạc vào Media. Bấm + để đặt tại đầu phát") }
+                        match into { Some(t) => self.add_music(id, t), None => self.say(tr("Đã thêm nhạc vào Media. Bấm + để đặt tại đầu phát", "The music is in Media. Press + to put it at the playhead")) }
                         continue;
                     }
                     if let After::Insert { at, .. } = after {
@@ -339,14 +346,14 @@ impl Editor {
     fn relink(&mut self, id: u32, path: &str, duration: i64, w: u32, h: u32, audio: bool) {
         for c in self.project.track.clips.iter() {
             if c.media == id && c.from + c.span() > duration {
-                platform::tell("File này ngắn hơn đoạn đang dùng trên timeline, nên không thay được.");
+                platform::tell(tr("File này ngắn hơn đoạn đang dùng trên timeline, nên không thay được.", "This file is shorter than the part used on the timeline, so it cannot take its place."));
                 return;
             }
-            if c.media == id && w == 0 { platform::tell("File này không có hình, nên không thay được."); return; }
+            if c.media == id && w == 0 { platform::tell(tr("File này không có hình, nên không thay được.", "This file has no picture, so it cannot take its place.")); return; }
         }
         for s in self.project.track.music.iter() {
             if s.media == id && (s.from + s.len > duration || !audio) {
-                platform::tell("File này không đủ tiếng cho đoạn nhạc đang dùng trên timeline, nên không thay được.");
+                platform::tell(tr("File này không đủ tiếng cho đoạn nhạc đang dùng trên timeline, nên không thay được.", "This file has too little sound for the music used on the timeline, so it cannot take its place."));
                 return;
             }
         }
@@ -422,11 +429,11 @@ impl Editor {
     fn split(&mut self) {
         let t = to_grid(self.playhead());
         if let Some(id) = self.sound {
-            match self.project.split_sound(id, t) { Some(new) => self.sound = Some(new), None => self.say("Đưa đầu phát vào giữa đoạn nhạc để tách") }
+            match self.project.split_sound(id, t) { Some(new) => self.sound = Some(new), None => self.say(tr("Đưa đầu phát vào giữa đoạn nhạc để tách", "Move the playhead inside the music to split it")) }
         } else if self.project.split(t) {
             if let Some((i, _)) = self.project.track.find(t) { self.selected = Some(i); }
             self.reload(t);
-        } else { self.say("Đưa đầu phát vào giữa một clip để tách"); }
+        } else { self.say(tr("Đưa đầu phát vào giữa một clip để tách", "Move the playhead inside a clip to split it")); }
     }
     fn chosen_join(&self) -> Option<(usize, Join)> {
         let id = self.join?;
@@ -454,7 +461,7 @@ impl Editor {
     fn add_music(&mut self, media: u32, time: i64) {
         match self.project.insert_music(media, to_grid(time)) {
             Some(id) => { self.pick(None, Some(id), None); }
-            None => self.say(if self.project.track.clips.is_empty() { "Thêm video trước, rồi đặt nhạc bên dưới" } else { "Không còn chỗ cho nhạc ở đây" }),
+            None => self.say(if self.project.track.clips.is_empty() { tr("Thêm video trước, rồi đặt nhạc bên dưới", "Add a video first, then put music below it") } else { tr("Không còn chỗ cho nhạc ở đây", "There is no room for the music here") }),
         }
     }
     fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.sound = sound; self.title = title; self.join = None; self.coloring = self.coloring && clip.is_some(); }
@@ -480,7 +487,7 @@ impl Editor {
     fn foot(&self) -> f32 { FOOT + (self.lanes() - 1) as f32 * LANE }
     fn add_title(&mut self) {
         let t = to_grid(self.playhead());
-        match self.project.insert_title("Nhập chữ", t) {
+        match self.project.insert_title(tr("Nhập chữ", "Your title"), t) {
             Some(id) => {
                 self.pick(None, None, Some(id));
                 self.player.set_playing(false);
@@ -490,7 +497,7 @@ impl Editor {
                 self.type_into(id);
                 if let Some(y) = &mut self.typing { y.all = true; }
             }
-            None => self.say(if self.project.track.clips.is_empty() { "Thêm video trước, rồi đặt chữ lên" } else { "Không còn chỗ cho chữ ở đây" }),
+            None => self.say(if self.project.track.clips.is_empty() { tr("Thêm video trước, rồi đặt chữ lên", "Add a video first, then put a title on it") } else { tr("Không còn chỗ cho chữ ở đây", "There is no room for a title here") }),
         }
     }
     fn type_into(&mut self, id: u32) {
@@ -567,7 +574,7 @@ impl Editor {
         let (now, start) = (self.playhead(), self.project.track.start(at));
         let old = self.project.track.clips[at];
         if old.speed == speed { return; }
-        if !self.project.set_speed(at, speed) { self.say("Clip này quá ngắn để chạy nhanh như vậy"); return; }
+        if !self.project.set_speed(at, speed) { self.say(tr("Clip này quá ngắn để chạy nhanh như vậy", "This clip is too short to run that fast")); return; }
         let len = self.project.track.clips[at].len;
         // The picture on the screen stays.
         self.reload(if now <= start { now } else if now >= start + old.len { now - old.len + len }
@@ -590,7 +597,7 @@ impl Editor {
     pub fn event(&mut self, e: &Event) {
         self.canvas.ctrl = e.mods & 1 == 1;
         if e.kind == platform::CLOSE {
-            if self.export.is_some() && !platform::ask("Đang xuất video. Dừng xuất và thoát?") { return; }
+            if self.export.is_some() && !platform::ask(tr("Đang xuất video. Dừng xuất và thoát?", "A video is being exported. Stop it and quit?")) { return; }
             self.export = None;
             self.end_typing();
             if self.may_leave() { self.clear_recovery(); self.quit = true; }
@@ -653,12 +660,12 @@ impl Editor {
     }
     fn choose_project(&mut self) { if self.may_leave() { if let Some(p) = platform::open_project() { self.open(&p); } } }
     fn options(&mut self) {
-        if self.project.track.clips.is_empty() { self.say("Timeline đang trống"); return; }
+        if self.project.track.clips.is_empty() { self.say(tr("Timeline đang trống", "The timeline is empty")); return; }
         for c in self.project.track.clips.iter() {
-            if let Some(m) = self.project.find(c.media) { if m.missing { self.say("Có clip bị thiếu file. Hãy tìm lại file trước khi xuất"); return; } }
+            if let Some(m) = self.project.find(c.media) { if m.missing { self.say(tr("Có clip bị thiếu file. Hãy tìm lại file trước khi xuất", "The file of a clip is missing. Find it before you export")); return; } }
         }
         for c in self.project.track.music.iter() {
-            if let Some(m) = self.project.find(c.media) { if m.missing { self.say("Có đoạn nhạc bị thiếu file. Hãy tìm lại file trước khi xuất"); return; } }
+            if let Some(m) = self.project.find(c.media) { if m.missing { self.say(tr("Có đoạn nhạc bị thiếu file. Hãy tìm lại file trước khi xuất", "The file of some music is missing. Find it before you export")); return; } }
         }
         self.player.set_playing(false);
         self.shape();
@@ -676,7 +683,7 @@ impl Editor {
     fn start_export(&mut self) {
         let path = match platform::save_dialog(platform::MP4, &format!("{}.mp4", self.name())) { Some(p) => p, None => return };
         for m in self.project.media.iter() {
-            if m.path.to_lowercase() == path.to_lowercase() { platform::tell("Đây là một video đang dùng trong project. Hãy chọn tên khác."); return; }
+            if m.path.to_lowercase() == path.to_lowercase() { platform::tell(tr("Đây là một video đang dùng trong project. Hãy chọn tên khác.", "This is a video that the project uses. Please choose another name.")); return; }
         }
         self.export_to(&path);
     }
@@ -726,9 +733,9 @@ impl Editor {
             self.export = None;
             self.dialog = Dialog::None;
             match outcome {
-                Outcome::Done => self.say("Đã xuất xong"),
-                Outcome::Cancelled => self.say("Đã hủy xuất"),
-                Outcome::Failed(why) => platform::tell(&format!("Xuất không thành công: {}", why)),
+                Outcome::Done => self.say(tr("Đã xuất xong", "The video is exported")),
+                Outcome::Cancelled => self.say(tr("Đã hủy xuất", "The export was cancelled")),
+                Outcome::Failed(why) => platform::tell(&format!("{}: {}", tr("Xuất không thành công", "The export failed"), why)),
                 Outcome::Running => {}
             }
         }
@@ -773,21 +780,26 @@ impl Editor {
         let k = self.canvas.k;
         self.canvas.rect(r, PANEL, 0.0);
         let b = |x: f32, w: f32| Rect::new(x * k, 8.0 * k, w * k, 28.0 * k);
-        if self.canvas.button(b(12.0, 52.0), "Mở", "Mở project (Ctrl+O)", true, false) { self.choose_project(); }
-        if self.canvas.button(b(70.0, 52.0), "Lưu", "Lưu project (Ctrl+S)", true, false) { self.save(false); }
+        if self.canvas.button(b(12.0, 52.0), tr("Mở", "Open"), tr("Mở project (Ctrl+O)", "Open a project (Ctrl+O)"), true, false) { self.choose_project(); }
+        if self.canvas.button(b(70.0, 52.0), tr("Lưu", "Save"), tr("Lưu project (Ctrl+S)", "Save the project (Ctrl+S)"), true, false) { self.save(false); }
         let name = format!("{}{}", self.name(), if self.unsaved() { " *" } else { "" });
-        let room = r.w - 420.0 * k;
+        let room = r.w - 464.0 * k;
         self.canvas.label(&name, 13.0, 136.0 * k, r.h / 2.0, room, DIM);
         if let Some(p) = self.percent {
             let used = self.canvas.width(&name, 13.0) + 24.0 * k;
-            self.canvas.label(&format!("Đang tạo bản xem nhẹ {}%", p), 12.0, 136.0 * k + used, r.h / 2.0, room - used, DIM);
+            self.canvas.label(&format!("{} {}%", tr("Đang tạo bản xem nhẹ", "Making a light copy"), p), 12.0, 136.0 * k + used, r.h / 2.0, room - used, DIM);
         }
         let right = r.w / k;
+        // Named in the other language, for who doesn't read this one.
+        if self.canvas.button(b(right - 316.0, 36.0), tr("EN", "VI"), tr("Switch to English", "Chuyển sang tiếng Việt"), true, false) {
+            lang::choose(!lang::is_english());
+            if let Some(p) = &self.language { let _ = write_whole(p, tr("vi", "en")); }
+        }
         let (undo, redo) = (self.project.history.can_undo(), self.project.history.can_redo());
-        if self.canvas.button(b(right - 272.0, 80.0), "Hoàn tác", "Hoàn tác (Ctrl+Z)", undo, false) { self.history(true); }
-        if self.canvas.button(b(right - 186.0, 74.0), "Làm lại", "Làm lại (Ctrl+Y)", redo, false) { self.history(false); }
+        if self.canvas.button(b(right - 272.0, 80.0), tr("Hoàn tác", "Undo"), tr("Hoàn tác (Ctrl+Z)", "Undo (Ctrl+Z)"), undo, false) { self.history(true); }
+        if self.canvas.button(b(right - 186.0, 74.0), tr("Làm lại", "Redo"), tr("Làm lại (Ctrl+Y)", "Redo (Ctrl+Y)"), redo, false) { self.history(false); }
         let some = !self.project.track.clips.is_empty();
-        if self.canvas.button(b(right - 96.0, 84.0), "Xuất", "Xuất video MP4 (Ctrl+E)", some, true) { self.options(); }
+        if self.canvas.button(b(right - 96.0, 84.0), tr("Xuất", "Export"), tr("Xuất video MP4 (Ctrl+E)", "Export to MP4 (Ctrl+E)"), some, true) { self.options(); }
     }
 
     fn preview(&mut self, r: Rect) {
@@ -800,8 +812,8 @@ impl Editor {
             self.canvas.rect(card, if over { RAISED } else { PANEL }, 12.0 * k);
             if over { self.canvas.cursor = 2; }
             let half = card.h / 2.0;
-            self.canvas.centered("Kéo video vào đây", 18.0, Rect::new(card.x, card.y + 12.0 * k, card.w, half - 8.0 * k), TEXT);
-            self.canvas.centered("hoặc bấm để chọn file", 13.0, Rect::new(card.x, card.y + half, card.w, half - 20.0 * k), DIM);
+            self.canvas.centered(tr("Kéo video vào đây", "Drag videos here"), 18.0, Rect::new(card.x, card.y + 12.0 * k, card.w, half - 8.0 * k), TEXT);
+            self.canvas.centered(tr("hoặc bấm để chọn file", "or click to choose files"), 13.0, Rect::new(card.x, card.y + half, card.w, half - 20.0 * k), DIM);
             if self.canvas.click(card) { let all = platform::open_videos(); self.add_files(all, None, 0); }
         } else {
             let (fw, fh) = if self.project.tall() { (9.0, 16.0) } else { (16.0, 9.0) };
@@ -814,22 +826,22 @@ impl Editor {
                 let all = self.plan();
                 self.player.recolor(all);
             }
-            if !self.player.draw(&mut self.canvas.quads, stage.x, stage.y, stage.w, stage.h) { self.canvas.centered("Thiếu file", 16.0, stage, WARN); }
+            if !self.player.draw(&mut self.canvas.quads, stage.x, stage.y, stage.w, stage.h) { self.canvas.centered(tr("Thiếu file", "Missing file"), 16.0, stage, WARN); }
             self.stage_titles(r);
         }
         let y = r.y + r.h - foot + 6.0 * k;
         if !self.project.track.clips.is_empty() {
             let tall = self.project.tall();
-            if self.canvas.button(Rect::new(r.x + 8.0 * k, y, 60.0 * k, 30.0 * k), if tall { "9:16" } else { "16:9" }, "Đổi khung ngang hoặc dọc", true, false) { self.project.set_tall(!tall); }
+            if self.canvas.button(Rect::new(r.x + 8.0 * k, y, 60.0 * k, 30.0 * k), if tall { "9:16" } else { "16:9" }, tr("Đổi khung ngang hoặc dọc", "Switch between wide and tall"), true, false) { self.project.set_tall(!tall); }
         }
         if let Some(at) = self.selected {
             let on = self.coloring || self.project.track.clips[at].look != PLAIN;
-            if self.canvas.button(Rect::new(r.x + 76.0 * k, y, 56.0 * k, 30.0 * k), "Màu", "Chỉnh màu của clip đã chọn", true, on) { self.coloring = !self.coloring; }
+            if self.canvas.button(Rect::new(r.x + 76.0 * k, y, 56.0 * k, 30.0 * k), tr("Màu", "Colors"), tr("Chỉnh màu của clip đã chọn", "Change the colors of the selected clip"), true, on) { self.coloring = !self.coloring; }
         }
         let playing = self.player.playing();
         let some = self.player.duration() > 0;
         let mid = r.x + r.w / 2.0;
-        if self.canvas.button(Rect::new(mid - 36.0 * k, y, 72.0 * k, 30.0 * k), if playing { "Dừng" } else { "Phát" }, "Phát hoặc dừng (Space)", some, false) { self.player.toggle(); }
+        if self.canvas.button(Rect::new(mid - 36.0 * k, y, 72.0 * k, 30.0 * k), if playing { tr("Dừng", "Pause") } else { tr("Phát", "Play") }, tr("Phát hoặc dừng (Space)", "Play or pause (Space)"), some, false) { self.player.toggle(); }
         let now = time(self.playhead());
         self.canvas.label(&now, 14.0, mid + 52.0 * k, y + 15.0 * k, 90.0 * k, TEXT);
         let all = format!("/ {}", time(self.project.track.duration()));
@@ -895,9 +907,9 @@ impl Editor {
         let k = self.canvas.k;
         let t = match self.chosen_title() { Some(t) => t, None => { self.title = None; return; } };
         self.canvas.rect(r, PANEL, 0.0);
-        self.canvas.label("Chữ", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 60.0 * k, TEXT);
-        if self.canvas.button(Rect::new(r.x + r.w - 160.0 * k, r.y + 10.0 * k, 72.0 * k, 28.0 * k), "+ Chữ", "Thêm chữ tại đầu phát", true, false) { self.add_title(); return; }
-        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), "Xong", "Trở lại các file", true, true) { self.title = None; return; }
+        self.canvas.label(tr("Chữ", "Title"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 60.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 160.0 * k, r.y + 10.0 * k, 72.0 * k, 28.0 * k), tr("+ Chữ", "+ Title"), tr("Thêm chữ tại đầu phát", "Add a title at the playhead"), true, false) { self.add_title(); return; }
+        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.title = None; return; }
 
         let field = Rect::new(r.x + 12.0 * k, r.y + 48.0 * k, r.w - 24.0 * k, 84.0 * k);
         self.field = field;
@@ -926,7 +938,7 @@ impl Editor {
         }
 
         let y = r.y + 154.0 * k;
-        self.canvas.label("Cỡ chữ", 12.0, r.x + 12.0 * k, y, 60.0 * k, DIM);
+        self.canvas.label(tr("Cỡ chữ", "Size"), 12.0, r.x + 12.0 * k, y, 60.0 * k, DIM);
         let part = (t.size - MIN_SIZE) as f32 / (MAX_SIZE - MIN_SIZE) as f32;
         let line = Rect::new(r.x + 72.0 * k, y - 2.0 * k, 160.0 * k, 4.0 * k);
         self.canvas.rect(line, RAISED, 2.0 * k);
@@ -945,7 +957,7 @@ impl Editor {
             if self.canvas.over(b) { self.canvas.cursor = 2; }
             if self.canvas.click(b) { let color = *c; self.project.run(Edit::SetTitle { title: Title { color, ..t.clone() } }); }
         }
-        if r.h > 244.0 * k { self.canvas.label("Kéo chữ trên video để đổi chỗ", 12.0, r.x + 12.0 * k, r.y + 226.0 * k, r.w - 24.0 * k, DIM); }
+        if r.h > 244.0 * k { self.canvas.label(tr("Kéo chữ trên video để đổi chỗ", "Drag the title on the video to move it"), 12.0, r.x + 12.0 * k, r.y + 226.0 * k, r.w - 24.0 * k, DIM); }
     }
 
     /// In place of the files while a transition is selected.
@@ -953,15 +965,15 @@ impl Editor {
         let k = self.canvas.k;
         let (at, j) = match self.chosen_join() { Some(j) => j, None => return };
         self.canvas.rect(r, PANEL, 0.0);
-        self.canvas.label("Chuyển cảnh", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
-        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), "Xong", "Trở lại các file", true, true) { self.join = None; return; }
+        self.canvas.label(tr("Chuyển cảnh", "Transition"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.join = None; return; }
         let half = (r.w - 32.0 * k) / 2.0;
-        for (i, (kind, name)) in [(Kind::Dissolve, "Hòa tan"), (Kind::Black, "Qua đen")].iter().enumerate() {
+        for (i, (kind, name)) in [(Kind::Dissolve, tr("Hòa tan", "Dissolve")), (Kind::Black, tr("Qua đen", "Through black"))].iter().enumerate() {
             let b = Rect::new(r.x + 12.0 * k + i as f32 * (half + 8.0 * k), r.y + 56.0 * k, half, 34.0 * k);
             if self.canvas.button(b, name, "", true, j.kind == *kind) { self.project.run(Edit::SetJoin { at, join: Some(Join { kind: *kind, len: j.len }) }); }
         }
         let y = r.y + 116.0 * k;
-        self.canvas.label("Dài", 12.0, r.x + 12.0 * k, y, 60.0 * k, DIM);
+        self.canvas.label(tr("Dài", "Length"), 12.0, r.x + 12.0 * k, y, 60.0 * k, DIM);
         let now = match self.drag { Drag::Length { now } => now, _ => j.len };
         let part = (now - MIN_JOIN) as f32 / (MAX_JOIN - MIN_JOIN) as f32;
         let line = Rect::new(r.x + 72.0 * k, y - 2.0 * k, 144.0 * k, 4.0 * k);
@@ -972,10 +984,10 @@ impl Editor {
         let grip = Rect::new(line.x - 8.0 * k, y - 14.0 * k, line.w + 16.0 * k, 28.0 * k);
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
         if self.canvas.click(grip) { self.drag = Drag::Length { now: j.len }; }
-        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 142.0 * k, r.w - 24.0 * k, 34.0 * k), "Xóa chuyển cảnh", "Xóa (Delete)", true, false) { self.delete(); return; }
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 142.0 * k, r.w - 24.0 * k, 34.0 * k), tr("Xóa chuyển cảnh", "Remove the transition"), tr("Xóa (Delete)", "Remove (Delete)"), true, false) { self.delete(); return; }
         // The clips may be too short for all of it.
         if let Some((_, half)) = self.project.track.joined(at) {
-            if half * 2 < j.len { self.canvas.label(&format!("Clip ngắn nên chỉ dài được {}", seconds(half * 2)), 12.0, r.x + 12.0 * k, r.y + 196.0 * k, r.w - 24.0 * k, DIM); }
+            if half * 2 < j.len { self.canvas.label(&format!("{} {}", tr("Clip ngắn nên chỉ dài được", "The clips are short, so it takes"), seconds(half * 2)), 12.0, r.x + 12.0 * k, r.y + 196.0 * k, r.w - 24.0 * k, DIM); }
         }
     }
     /// In place of the files: the colors of the clip that is selected.
@@ -984,9 +996,9 @@ impl Editor {
         let at = match self.selected { Some(i) => i, None => return };
         let now = self.look_now(at);
         self.canvas.rect(r, PANEL, 0.0);
-        self.canvas.label("Màu", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
-        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), "Xong", "Trở lại các file", true, true) { self.coloring = false; return; }
-        for (i, name) in ["Sáng", "Tương phản", "Đậm màu", "Ấm, lạnh"].iter().enumerate() {
+        self.canvas.label(tr("Màu", "Colors"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.coloring = false; return; }
+        for (i, name) in [tr("Sáng", "Brightness"), tr("Tương phản", "Contrast"), tr("Đậm màu", "Saturation"), tr("Ấm, lạnh", "Warmth")].iter().enumerate() {
             let y = r.y + (60.0 + i as f32 * 25.0) * k;
             self.canvas.label(name, 12.0, r.x + 12.0 * k, y, 74.0 * k, DIM);
             let line = Rect::new(r.x + 92.0 * k, y - 2.0 * k, 140.0 * k, 4.0 * k);
@@ -1002,16 +1014,16 @@ impl Editor {
             if self.canvas.click(grip) { self.drag = Drag::Look { which: i, now }; }
         }
         let wide = (r.w - 24.0 * k - 18.0 * k) / 4.0;
-        for (i, (name, look)) in FILTERS.iter().enumerate() {
+        for (i, (vietnamese, english, look)) in FILTERS.iter().enumerate() {
             let b = Rect::new(r.x + 12.0 * k + i as f32 * (wide + 6.0 * k), r.y + 156.0 * k, wide, 30.0 * k);
-            if self.canvas.button(b, name, "", true, now == *look) { self.set_look(at, *look); }
+            if self.canvas.button(b, tr(vietnamese, english), "", true, now == *look) { self.set_look(at, *look); }
         }
         let y = r.y + 194.0 * k;
         let half = (r.w - 30.0 * k) / 2.0;
-        if self.canvas.button(Rect::new(r.x + 12.0 * k, y, half, 30.0 * k), "Về mặc định", "", now != PLAIN, false) { self.set_look(at, PLAIN); }
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, y, half, 30.0 * k), tr("Về mặc định", "Reset"), "", now != PLAIN, false) { self.set_look(at, PLAIN); }
         let n = self.project.track.clips.len();
-        if self.canvas.button(Rect::new(r.x + 18.0 * k + half, y, half, 30.0 * k), "Cho mọi clip", "Dùng màu này cho mọi clip", n > 1, false) {
-            if self.project.run(Edit::SetLooks { at: 0, looks: vec![now; n] }) { self.say("Đã dùng cho mọi clip"); }
+        if self.canvas.button(Rect::new(r.x + 18.0 * k + half, y, half, 30.0 * k), tr("Cho mọi clip", "For all clips"), tr("Dùng màu này cho mọi clip", "Use these colors for every clip"), n > 1, false) {
+            if self.project.run(Edit::SetLooks { at: 0, looks: vec![now; n] }) { self.say(tr("Đã dùng cho mọi clip", "Used for every clip")); }
         }
     }
     fn set_look(&mut self, at: usize, look: Look) { self.project.run(Edit::SetLooks { at, looks: vec![look] }); }
@@ -1053,19 +1065,19 @@ impl Editor {
             self.canvas.label(&length, 11.0, badge.x + 4.0 * k, badge.y + badge.h / 2.0, badge.w, TEXT);
             let name = String::from(self.project.media[i].name());
             self.canvas.label(&name, 12.0, x, y + th + 12.0 * k, tw, DIM);
-            if missing { self.canvas.centered("Thiếu file", 13.0, card, WARN); }
+            if missing { self.canvas.centered(tr("Thiếu file", "Missing file"), 13.0, card, WARN); }
             let only_sound = self.project.media[i].w == 0;
             if only_sound && !missing { self.canvas.centered("♪", 28.0, card, DIM); }
             if clipped || !self.canvas.over(card) { continue; }
             self.canvas.cursor = 2;
             if missing {
-                self.canvas.tip(card, "Bấm để tìm lại file");
+                self.canvas.tip(card, tr("Bấm để tìm lại file", "Click to find the file"));
                 if self.canvas.click(card) { if let Some(p) = platform::open_videos().first() { let p = p.clone(); self.look(&p, After::Relink { id }); } }
                 continue;
             }
             let plus = Rect::new(x + tw - 30.0 * k, y + 6.0 * k, 24.0 * k, 24.0 * k);
             let at = self.project.track.clips.len();
-            if self.canvas.button(plus, "+", if only_sound { "Đặt nhạc tại đầu phát" } else { "Thêm vào cuối timeline" }, true, true) {
+            if self.canvas.button(plus, "+", if only_sound { tr("Đặt nhạc tại đầu phát", "Put the music at the playhead") } else { tr("Thêm vào cuối timeline", "Add to the end of the timeline") }, true, true) {
                 if only_sound { let t = self.playhead(); self.add_music(id, t); }
                 else if self.project.insert_media(id, at) { self.pick(Some(at), None, None); }
             } else if self.canvas.click(card) {
@@ -1074,13 +1086,13 @@ impl Editor {
         }
         // Over what scrolled under it.
         self.canvas.rect(Rect::new(r.x, r.y, r.w, 48.0 * k), PANEL, 0.0);
-        self.canvas.label(if self.waiting.is_empty() { "Media" } else { "Đang đọc…" }, 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 90.0 * k, TEXT);
-        if self.canvas.button(Rect::new(r.x + r.w - 184.0 * k, r.y + 10.0 * k, 72.0 * k, 28.0 * k), "+ Chữ", "Thêm chữ tại đầu phát", !self.project.track.clips.is_empty(), false) { self.add_title(); }
-        if self.canvas.button(Rect::new(r.x + r.w - 104.0 * k, r.y + 10.0 * k, 92.0 * k, 28.0 * k), "+ Thêm", "Thêm video (Ctrl+I)", true, false) {
+        self.canvas.label(if self.waiting.is_empty() { "Media" } else { tr("Đang đọc…", "Reading…") }, 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 90.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 184.0 * k, r.y + 10.0 * k, 72.0 * k, 28.0 * k), tr("+ Chữ", "+ Title"), tr("Thêm chữ tại đầu phát", "Add a title at the playhead"), !self.project.track.clips.is_empty(), false) { self.add_title(); }
+        if self.canvas.button(Rect::new(r.x + r.w - 104.0 * k, r.y + 10.0 * k, 92.0 * k, 28.0 * k), tr("+ Thêm", "+ Add"), tr("Thêm video (Ctrl+I)", "Add videos (Ctrl+I)"), true, false) {
             let all = platform::open_videos();
             self.add_files(all, None, 0);
         }
-        if count == 0 && self.waiting.is_empty() { self.canvas.label("Chưa có video nào", 13.0, r.x + 12.0 * k, top + 16.0 * k, r.w, DIM); }
+        if count == 0 && self.waiting.is_empty() { self.canvas.label(tr("Chưa có video nào", "No videos yet"), 13.0, r.x + 12.0 * k, top + 16.0 * k, r.w, DIM); }
     }
     /// The picture nearest to `time` of `duration`, or 0.
     fn picture(&self, media: u32, time: i64, duration: i64) -> u64 {
@@ -1102,16 +1114,16 @@ impl Editor {
         let b = |x: f32, w: f32| Rect::new(x * k, r.y + 6.0 * k, w * k, 28.0 * k);
         let some = !self.project.track.clips.is_empty();
         let chosen = self.selected.is_some() || self.sound.is_some();
-        if self.canvas.button(b(12.0, 56.0), "Tách", "Tách tại đầu phát (Ctrl+B)", some, false) { self.split(); }
-        if self.canvas.button(b(74.0, 52.0), "Xóa", "Xóa phần đã chọn (Delete)", chosen || self.title.is_some() || self.chosen_join().is_some(), false) { self.delete(); }
+        if self.canvas.button(b(12.0, 56.0), tr("Tách", "Split"), tr("Tách tại đầu phát (Ctrl+B)", "Split at the playhead (Ctrl+B)"), some, false) { self.split(); }
+        if self.canvas.button(b(74.0, 52.0), tr("Xóa", "Delete"), tr("Xóa phần đã chọn (Delete)", "Delete the selection (Delete)"), chosen || self.title.is_some() || self.chosen_join().is_some(), false) { self.delete(); }
         let muted = match (self.selected, self.chosen_sound()) { (Some(i), _) => self.project.track.clips[i].muted, (_, Some(s)) => s.muted, _ => false };
-        if self.canvas.button(b(132.0, 84.0), if muted { "Bật tiếng" } else { "Tắt tiếng" }, "Bật hoặc tắt tiếng của clip (M)", chosen, false) { self.mute(); }
+        if self.canvas.button(b(132.0, 84.0), if muted { tr("Bật tiếng", "Unmute") } else { tr("Tắt tiếng", "Mute") }, tr("Bật hoặc tắt tiếng của clip (M)", "Mute or unmute the clip (M)"), chosen, false) { self.mute(); }
         self.volume(r.y);
         self.speed(r.y, r.w / k);
         let right = r.w / k;
-        if self.canvas.button(b(right - 176.0, 36.0), "−", "Thu nhỏ (Ctrl+lăn chuột)", some, false) { self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4); }
-        if self.canvas.button(b(right - 134.0, 36.0), "+", "Phóng to (Ctrl+lăn chuột)", some, false) { self.zoom_at(self.canvas.w / 2.0, 1.4); }
-        if self.canvas.button(b(right - 92.0, 80.0), "Vừa khung", "Xem cả timeline", some, false) { self.fit(); }
+        if self.canvas.button(b(right - 176.0, 36.0), "−", tr("Thu nhỏ (Ctrl+lăn chuột)", "Zoom out (Ctrl+mouse wheel)"), some, false) { self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4); }
+        if self.canvas.button(b(right - 134.0, 36.0), "+", tr("Phóng to (Ctrl+lăn chuột)", "Zoom in (Ctrl+mouse wheel)"), some, false) { self.zoom_at(self.canvas.w / 2.0, 1.4); }
+        if self.canvas.button(b(right - 92.0, 80.0), tr("Vừa khung", "Fit"), tr("Xem cả timeline", "Show the whole timeline"), some, false) { self.fit(); }
 
         let body = Rect::new(r.x, r.y + 40.0 * k, r.w, r.h - 40.0 * k);
         if self.canvas.over(body) && self.canvas.wheel != 0.0 {
@@ -1142,7 +1154,7 @@ impl Editor {
         let set = match (self.selected, self.chosen_sound()) { (Some(i), _) => self.project.track.clips[i].volume, (_, Some(s)) => s.volume, _ => return };
         let now = match self.drag { Drag::Volume { now } => now, _ => set };
         let y = top + 20.0 * k;
-        self.canvas.label("Âm lượng", 12.0, 230.0 * k, y, 60.0 * k, DIM);
+        self.canvas.label(tr("Âm lượng", "Volume"), 12.0, 230.0 * k, y, 60.0 * k, DIM);
         let line = Rect::new(292.0 * k, y - 2.0 * k, 110.0 * k, 4.0 * k);
         let part = now as f32 / MAX_VOLUME as f32;
         self.canvas.rect(line, RAISED, 2.0 * k);
@@ -1151,12 +1163,12 @@ impl Editor {
         self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
         self.canvas.label(&format!("{}%", now), 12.0, line.x + line.w + 14.0 * k, y, 44.0 * k, TEXT);
         let grip = Rect::new(line.x - 8.0 * k, top + 6.0 * k, line.w + 16.0 * k, 28.0 * k);
-        self.canvas.tip(grip, "Kéo để đổi âm lượng");
+        self.canvas.tip(grip, tr("Kéo để đổi âm lượng", "Drag to change the volume"));
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
         if self.canvas.click(grip) { self.drag = Drag::Volume { now: set }; }
         if let Some(s) = self.chosen_sound() {
             let fades = s.fade > 0;
-            if self.canvas.button(Rect::new(462.0 * k, top + 6.0 * k, 76.0 * k, 28.0 * k), "Nhỏ dần", "Nhạc nhỏ dần trong 2 giây cuối", true, fades) {
+            if self.canvas.button(Rect::new(462.0 * k, top + 6.0 * k, 76.0 * k, 28.0 * k), tr("Nhỏ dần", "Fade out"), tr("Nhạc nhỏ dần trong 2 giây cuối", "Fade the music out over its last 2 seconds"), true, fades) {
                 self.project.run(Edit::SetSound { sound: Sound { fade: if fades { 0 } else { FADE }, ..s } });
             }
         }
@@ -1168,7 +1180,7 @@ impl Editor {
         let now = match self.drag { Drag::Speed { now, .. } => now, _ => set };
         let y = top + 20.0 * k;
         let place = if wide >= 860.0 { (520.0, 110.0) } else { (470.0, 60.0) };
-        if wide >= 860.0 { self.canvas.label("Tốc độ", 12.0, 466.0 * k, y, 50.0 * k, DIM); }
+        if wide >= 860.0 { self.canvas.label(tr("Tốc độ", "Speed"), 12.0, 466.0 * k, y, 50.0 * k, DIM); }
         let line = Rect::new(place.0 * k, y - 2.0 * k, place.1 * k, 4.0 * k);
         let part = SPEEDS.iter().take_while(|s| **s < now).count() as f32 / (SPEEDS.len() - 1) as f32;
         self.canvas.rect(line, RAISED, 2.0 * k);
@@ -1177,7 +1189,7 @@ impl Editor {
         self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
         self.canvas.label(&times(now), 12.0, line.x + line.w + 12.0 * k, y, 40.0 * k, TEXT);
         let grip = Rect::new(line.x - 8.0 * k, top + 6.0 * k, line.w + 16.0 * k, 28.0 * k);
-        self.canvas.tip(grip, "Kéo để đổi tốc độ. Giọng nói giữ nguyên cao độ");
+        self.canvas.tip(grip, tr("Kéo để đổi tốc độ. Giọng nói giữ nguyên cao độ", "Drag to change the speed. Voices keep their pitch"));
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
         if self.canvas.click(grip) { self.drag = Drag::Speed { now: set, line: place }; }
     }
@@ -1250,7 +1262,7 @@ impl Editor {
         self.canvas.rect(r, 0xFF1D_1A18, 0.0);
         if self.project.track.music.is_empty() {
             let x = self.x_of(0) + 8.0 * k;
-            self.canvas.label("Kéo nhạc vào đây", 12.0, if x < 8.0 * k { 8.0 * k } else { x }, r.y + r.h / 2.0, r.w, 0xFF70_6A66);
+            self.canvas.label(tr("Kéo nhạc vào đây", "Drag music here"), 12.0, if x < 8.0 * k { 8.0 * k } else { x }, r.y + r.h / 2.0, r.w, 0xFF70_6A66);
         }
         let end = self.project.track.duration();
         let mut hit = false;
@@ -1283,7 +1295,7 @@ impl Editor {
                 x += step;
             }
             let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
-            let label = if missing { format!("Thiếu file: {}", name) } else if s.muted { format!("(tắt tiếng) {}", name) }
+            let label = if missing { format!("{}: {}", tr("Thiếu file", "Missing file"), name) } else if s.muted { format!("({}) {}", tr("tắt tiếng", "muted"), name) }
                 else if s.volume != 100 { format!("{}%  {}", s.volume, name) } else { name };
             self.canvas.label(&label, 11.0, left, box_.y + 8.0 * k, box_.x + box_.w - left - 4.0 * k, TEXT);
             if s.end() > end { // not heard
@@ -1403,7 +1415,7 @@ impl Editor {
                 x += tile;
             }
             let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
-            let label = if missing { format!("Thiếu file: {}", name) } else if c.muted { format!("(tắt tiếng) {}", name) }
+            let label = if missing { format!("{}: {}", tr("Thiếu file", "Missing file"), name) } else if c.muted { format!("({}) {}", tr("tắt tiếng", "muted"), name) }
                 else if c.volume != 100 { format!("{}%  {}", c.volume, name) } else { name };
             let label = if c.speed != 100 { format!("{}  {}", times(c.speed), label) } else { label };
             self.canvas.label(&label, 11.0, left, r.y + 10.0 * k, box_.x + box_.w - left - 4.0 * k, TEXT);
@@ -1437,7 +1449,7 @@ impl Editor {
             self.canvas.rect(*b, if on { ACCENT } else if over { HOVER } else { RAISED }, 6.0 * k);
             let name = match c.join { Some(Join { kind: Kind::Black, .. }) => "■", Some(_) => "◧", None => "+" };
             self.canvas.centered(name, 12.0, *b, if on { 0xFF17_1513 } else { TEXT });
-            self.canvas.tip(*b, if on { "Đổi chuyển cảnh" } else { "Thêm chuyển cảnh" });
+            self.canvas.tip(*b, if on { tr("Đổi chuyển cảnh", "Change the transition") } else { tr("Thêm chuyển cảnh", "Add a transition") });
             if over { self.canvas.cursor = 2; }
         }
         if self.canvas.click(body) && !hit {
@@ -1518,7 +1530,7 @@ impl Editor {
                 let now = if (mx - x).abs() > far { self.dragged_sound(old, part, by) } else { old };
                 self.drag = Drag::Sound { old, now, part, x };
                 if now != old {
-                    let s = if part == Part::Middle { format!("Bắt đầu {}", time(now.start)) } else { format!("Dài {}", time(now.len)) };
+                    let s = if part == Part::Middle { format!("{} {}", tr("Bắt đầu", "Start"), time(now.start)) } else { format!("{} {}", tr("Dài", "Length"), time(now.len)) };
                     let w = self.canvas.width(&s, 12.0) + 16.0 * k;
                     let b = Rect::new(mx - w / 2.0, self.canvas.h - (FOOT - MUSIC + 30.0) * k, w, 24.0 * k);
                     self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
@@ -1536,7 +1548,7 @@ impl Editor {
                 let now = if by != 0 || lane != old { self.dragged_title(id, was, part, by, lane) } else { was };
                 self.drag = Drag::Title { id, was, now, part, x, y, lane, sideways };
                 if now != was {
-                    let s = if part == Part::Middle { format!("Bắt đầu {}", time(now.0)) } else { format!("Dài {}", time(now.1)) };
+                    let s = if part == Part::Middle { format!("{} {}", tr("Bắt đầu", "Start"), time(now.0)) } else { format!("{} {}", tr("Dài", "Length"), time(now.1)) };
                     let w = self.canvas.width(&s, 12.0) + 16.0 * k;
                     let b = Rect::new(mx - w / 2.0, self.canvas.h - (FOOT - TITLES + 28.0 + lane as f32 * LANE) * k, w, 24.0 * k);
                     self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
@@ -1702,30 +1714,30 @@ impl Editor {
         self.canvas.rect(r, PANEL, 12.0 * k);
         let at = |x: f32, y: f32, w: f32| Rect::new(r.x + x * k, r.y + y * k, w * k, 34.0 * k);
         if self.dialog == Dialog::Options {
-            self.canvas.label("Xuất video", 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
-            self.canvas.label("Độ phân giải", 13.0, r.x + 24.0 * k, r.y + 83.0 * k, 110.0 * k, DIM);
+            self.canvas.label(tr("Xuất video", "Export the video"), 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
+            self.canvas.label(tr("Độ phân giải", "Resolution"), 13.0, r.x + 24.0 * k, r.y + 83.0 * k, 110.0 * k, DIM);
             let (tall, fast) = (self.size.h > self.size.w, self.size.fps == 60);
             let hd = self.size.w + self.size.h == 3000;
             if self.canvas.button(at(136.0, 66.0, 104.0), "1080p", "", true, hd) { self.size.w = 1920; self.size.h = 1080; self.turn(tall); }
             if self.canvas.button(at(248.0, 66.0, 104.0), "720p", "", true, !hd) { self.size.w = 1280; self.size.h = 720; self.turn(tall); }
-            self.canvas.label("Khung/giây", 13.0, r.x + 24.0 * k, r.y + 127.0 * k, 110.0 * k, DIM);
+            self.canvas.label(tr("Khung/giây", "Frames/s"), 13.0, r.x + 24.0 * k, r.y + 127.0 * k, 110.0 * k, DIM);
             if self.canvas.button(at(136.0, 110.0, 104.0), "30", "", true, !fast) { self.size.fps = 30; }
             if self.canvas.button(at(248.0, 110.0, 104.0), "60", "", true, fast) { self.size.fps = 60; }
-            self.canvas.label("Khung hình", 13.0, r.x + 24.0 * k, r.y + 171.0 * k, 110.0 * k, DIM);
-            if self.canvas.button(at(136.0, 154.0, 104.0), "Ngang 16:9", "", true, !tall) { self.project.set_tall(false); self.turn(false); }
-            if self.canvas.button(at(248.0, 154.0, 104.0), "Dọc 9:16", "", true, tall) { self.project.set_tall(true); self.turn(true); }
-            if self.canvas.button(at(136.0, 226.0, 104.0), "Hủy", "", true, false) { self.dialog = Dialog::None; }
-            if self.canvas.button(at(248.0, 226.0, 104.0), "Xuất…", "", true, true) { self.start_export(); }
+            self.canvas.label(tr("Khung hình", "Shape"), 13.0, r.x + 24.0 * k, r.y + 171.0 * k, 110.0 * k, DIM);
+            if self.canvas.button(at(136.0, 154.0, 104.0), tr("Ngang 16:9", "Wide 16:9"), "", true, !tall) { self.project.set_tall(false); self.turn(false); }
+            if self.canvas.button(at(248.0, 154.0, 104.0), tr("Dọc 9:16", "Tall 9:16"), "", true, tall) { self.project.set_tall(true); self.turn(true); }
+            if self.canvas.button(at(136.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) { self.dialog = Dialog::None; }
+            if self.canvas.button(at(248.0, 226.0, 104.0), tr("Xuất…", "Export…"), "", true, true) { self.start_export(); }
         } else {
             let (part, hardware) = match &self.export { Some(e) => (e.part(), e.hardware()), None => (1.0, true) };
-            self.canvas.label("Đang xuất video", 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
+            self.canvas.label(tr("Đang xuất video", "Exporting the video"), 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
             let line = Rect::new(r.x + 24.0 * k, r.y + 90.0 * k, r.w - 48.0 * k, 10.0 * k);
             self.canvas.rect(line, RAISED, 5.0 * k);
             self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 5.0 * k);
             let s = format!("{}%", (part * 100.0) as i32);
             self.canvas.label(&s, 14.0, r.x + 24.0 * k, r.y + 122.0 * k, 80.0 * k, TEXT);
-            if !hardware { self.canvas.label("Không dùng được GPU để nén, nên sẽ chậm hơn", 12.0, r.x + 24.0 * k, r.y + 148.0 * k, r.w - 48.0 * k, DIM); }
-            if self.canvas.button(at(248.0, 226.0, 104.0), "Hủy", "", true, false) { if let Some(e) = &self.export { e.cancel(); } }
+            if !hardware { self.canvas.label(tr("Không dùng được GPU để nén, nên sẽ chậm hơn", "The GPU can't encode this, so it will be slower"), 12.0, r.x + 24.0 * k, r.y + 148.0 * k, r.w - 48.0 * k, DIM); }
+            if self.canvas.button(at(248.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) { if let Some(e) = &self.export { e.cancel(); } }
         }
     }
 }
@@ -1735,13 +1747,14 @@ fn part_at(b: Rect, mx: f32, k: f32) -> Part {
     let edge = if b.w > 30.0 * k { 8.0 * k } else { b.w / 4.0 };
     if mx < b.x + edge { Part::Left } else if mx >= b.x + b.w - edge { Part::Right } else { Part::Middle }
 }
-/// A speed as it is written: 1,5x.
+/// A speed as it is written: 1,5x, and 1.5x in English.
 fn times(speed: u32) -> String {
-    if speed % 100 == 0 { format!("{}x", speed / 100) } else if speed % 10 == 0 { format!("{},{}x", speed / 100, speed % 100 / 10) }
-    else { format!("{},{:02}x", speed / 100, speed % 100) }
+    let point = tr(",", ".");
+    if speed % 100 == 0 { format!("{}x", speed / 100) } else if speed % 10 == 0 { format!("{}{}{}x", speed / 100, point, speed % 100 / 10) }
+    else { format!("{}{}{:02}x", speed / 100, point, speed % 100) }
 }
-/// 0,5 giây.
-fn seconds(t: i64) -> String { let d = (t * 10 + TICKS / 2) / TICKS; format!("{},{} giây", d / 10, d % 10) }
+/// 0,5 giây, or 0.5 s.
+fn seconds(t: i64) -> String { let d = (t * 10 + TICKS / 2) / TICKS; format!("{}{}{} {}", d / 10, tr(",", "."), d % 10, tr("giây", "s")) }
 fn limit(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
 
 /// Where a file is, with the `\\` at the end.

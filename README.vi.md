@@ -4,7 +4,7 @@
 
 Trình sửa video nhẹ cho Windows 11, viết bằng [Rust](https://www.rust-lang.org). Mục tiêu: ít RAM, nhanh, dễ dùng.
 
-**Trạng thái:** ghép, cắt, tách, sắp xếp video, đổi tốc độ, âm lượng và màu, thêm chuyển cảnh, nhạc nền và chữ, xuất MP4 được. Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện chỉ có tiếng Việt.
+**Trạng thái:** ghép, cắt, tách, sắp xếp video, đổi tốc độ, âm lượng và màu, thêm chuyển cảnh, nhạc nền và chữ, xuất MP4 được. Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện có tiếng Việt và tiếng Anh: app tự chọn theo Windows, và nút **EN / VI** ở thanh trên cùng để đổi.
 
 **Nhẹ tới đâu:** mở cùng một video 1080p60 dài một phút trên máy đó, app dùng khoảng 80 MB RAM; CapCut khoảng 1.940 MB, Concat 372 MB, Cutlass 321 MB. Ba app kia có nhiều tính năng hơn hẳn, và chưa đo trên máy yếu. Xem [bảng so sánh](docs/comparison.md).
 

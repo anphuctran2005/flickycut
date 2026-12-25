@@ -6,6 +6,7 @@ mod canvas;
 mod editor;
 mod export;
 mod json;
+mod lang;
 mod light;
 mod loader;
 mod mixer;

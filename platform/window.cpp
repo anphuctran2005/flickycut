@@ -206,9 +206,24 @@ RE_API size_t re_take_drop(char* out, size_t cap) {
     g_drops.pop_front();
     return n;
 }
-static const wchar_t VIDEOS[] = L"Video v\u00e0 nh\u1ea1c\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv;*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma\0T\u1ea5t c\u1ea3\0*.*\0";
-static const wchar_t PROJECTS[] = L"Project RattleEdit\0*.rtedit\0";
-static const wchar_t MP4[] = L"Video MP4\0*.mp4\0";
+// Many people in Vietnam use an English Windows, so the region counts too. Often even that was left as it comes, the
+// United States, and only the clock is right.
+RE_API uint32_t re_speaks_vietnamese() {
+    wchar_t s[LOCALE_NAME_MAX_LENGTH]{};
+    if (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_VIETNAMESE) return 1;
+    if (GetUserDefaultLocaleName(s, LOCALE_NAME_MAX_LENGTH) && !wcsncmp(s, L"vi", 2)) return 1;
+    if (!GetUserDefaultGeoName(s, LOCALE_NAME_MAX_LENGTH)) return 0;
+    DYNAMIC_TIME_ZONE_INFORMATION z{};
+    GetDynamicTimeZoneInformation(&z);
+    return !wcscmp(s, L"VN") || (!wcscmp(s, L"US") && !wcscmp(z.TimeZoneKeyName, L"SE Asia Standard Time"));
+}
+static bool g_vietnamese = true;
+RE_API void re_set_language(uint32_t vietnamese) { g_vietnamese = vietnamese != 0; }
+
+#define FILES L"\0*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.wmv;*.mp3;*.m4a;*.aac;*.wav;*.flac;*.wma\0"
+static const wchar_t* videos() { return g_vietnamese ? L"Video v\u00e0 nh\u1ea1c" FILES L"T\u1ea5t c\u1ea3\0*.*\0" : L"Videos and music" FILES L"All files\0*.*\0"; }
+static const wchar_t* projects() { return g_vietnamese ? L"Project RattleEdit\0*.rtedit\0" : L"RattleEdit project\0*.rtedit\0"; }
+static const wchar_t* mp4() { return g_vietnamese ? L"Video MP4\0*.mp4\0" : L"MP4 video\0*.mp4\0"; }
 static wchar_t g_path[32768];
 
 RE_API int32_t re_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len) {
@@ -217,7 +232,7 @@ RE_API int32_t re_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len)
     OPENFILENAMEW o{};
     o.lStructSize = sizeof o;
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter = kind ? PROJECTS : VIDEOS;
+    o.lpstrFilter = kind ? projects() : videos();
     o.lpstrFile = g_path;
     o.nMaxFile = 32768;
     o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | (kind ? 0 : OFN_ALLOWMULTISELECT);
@@ -240,7 +255,7 @@ RE_API int32_t re_save_dialog(uint32_t kind, const char* name, size_t name_len, 
     OPENFILENAMEW o{};
     o.lStructSize = sizeof o;
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter = kind == 2 ? MP4 : PROJECTS;
+    o.lpstrFilter = kind == 2 ? mp4() : projects();
     o.lpstrDefExt = kind == 2 ? L"mp4" : L"rtedit";
     o.lpstrFile = g_path;
     o.nMaxFile = 32768;

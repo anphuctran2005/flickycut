@@ -4,6 +4,7 @@ CHẠY
 1. Giải nén cả thư mục ra một chỗ, ví dụ Desktop. Đừng chạy thẳng trong file zip.
 2. Mở rattleedit.exe. Không cần cài đặt, không cần mạng.
 3. Kéo video vào cửa sổ để bắt đầu.
+4. Nút EN / VI ở thanh trên cùng đổi giữa tiếng Việt và tiếng Anh.
 
 App chưa có chữ ký số nên lần đầu Windows có thể hiện "Windows protected your PC". Nếu bạn nhận file này từ người bạn tin, bấm "More info" rồi "Run anyway".
 
@@ -19,3 +20,7 @@ GỠ BỎ
 Xóa thư mục này. Bản nhẹ của video và ảnh thu nhỏ nằm trong %LOCALAPPDATA%\RattleEdit, xóa được.
 
 Mã nguồn: https://github.com/anphuctran2005/rattle-edit (giấy phép MIT, xem thư mục giay-phep)
+
+IN ENGLISH
+Unzip the whole folder, then open rattleedit.exe and drag videos into the window. Nothing to install. The VI / EN button in the top bar switches the language.
+To measure the app on your PC, drop a video of about a minute on do-may.cmd, wait a few minutes without minimizing the window, and send back ket-qua.txt. It holds only your CPU, graphics card, memory, Windows version, the video's size and the measurements.

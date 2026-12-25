@@ -2,6 +2,7 @@
 //! Tests of the parts that need no window: the track, its history, times and project files.
 
 mod json;
+mod lang;
 mod mp3;
 mod mp4;
 mod platform;

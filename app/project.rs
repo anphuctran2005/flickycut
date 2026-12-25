@@ -2,6 +2,7 @@
 
 use crate::json;
 use crate::json::Json;
+use crate::lang::tr;
 use crate::timeline::{gap, lasting, Clip, Edit, History, Join, Kind, Look, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, PLAIN, TICKS, WHOLE};
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
@@ -188,13 +189,13 @@ impl Project {
 
     /// Everything in the file is checked, since anything may have written it.
     pub fn read(text: &str) -> Result<Project, &'static str> {
-        let root = match json::parse(text) { Some(j) => j, None => return Err("File project bị hỏng") };
+        let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
             Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) => {}
-            Some(_) => return Err("File project thuộc phiên bản mới hơn của RattleEdit"),
-            None => return Err("Đây không phải file project của RattleEdit"),
+            Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của RattleEdit", "The project file is from a newer version of RattleEdit")),
+            None => return Err(tr("Đây không phải file project của RattleEdit", "This is not a RattleEdit project file")),
         }
-        match Project::build(&root) { Some(p) => Ok(p), None => Err("File project có dữ liệu không hợp lệ") }
+        match Project::build(&root) { Some(p) => Ok(p), None => Err(tr("File project có dữ liệu không hợp lệ", "The project file has data that is not valid")) }
     }
     fn build(root: &Json) -> Option<Project> {
         let mut p = Project::new();

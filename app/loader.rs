@@ -2,6 +2,7 @@
 
 use crate::cache;
 use crate::cache::Cache;
+use crate::lang::tr;
 use crate::platform;
 use crate::platform::{Media, Quad};
 use crate::sequence::Pic;
@@ -134,14 +135,15 @@ fn look(path: String, tag: u64) -> Answer {
                 let duration = from_100ns(m.info().duration);
                 if duration >= crate::timeline::MIN_LEN { return Answer::Found { path, tag, duration, w: 0, h: 0, audio: true }; }
             }
-            let why = if std::fs::metadata(&path).is_err() { String::from("không tìm thấy file") }
-                else if code == platform::NO_STREAM { String::from("file không có hình hay tiếng mà Windows đọc được") }
-                else { format!("Windows không giải mã được định dạng này. Nếu là HEVC, hãy cài \"HEVC Video Extensions\" từ Microsoft Store ({})", platform::last_error()) };
+            let why = if std::fs::metadata(&path).is_err() { String::from(tr("không tìm thấy file", "the file was not found")) }
+                else if code == platform::NO_STREAM { String::from(tr("file không có hình hay tiếng mà Windows đọc được", "the file has no picture or sound that Windows can read")) }
+                else { format!("{} ({})", tr("Windows không giải mã được định dạng này. Nếu là HEVC, hãy cài \"HEVC Video Extensions\" từ Microsoft Store",
+                    "Windows cannot decode this format. If it is HEVC, install \"HEVC Video Extensions\" from the Microsoft Store"), platform::last_error()) };
             return Answer::Refused { path, tag, why };
         }
     };
     let duration = from_100ns(info.duration);
-    if duration < crate::timeline::MIN_LEN { return Answer::Refused { path, tag, why: String::from("video quá ngắn") }; }
+    if duration < crate::timeline::MIN_LEN { return Answer::Refused { path, tag, why: String::from(tr("video quá ngắn", "the video is too short")) }; }
     let audio = Media::open(&path, 2).is_ok();
     // As it is seen: a phone writes a tall video as a wide one with a note to turn it.
     let (w, h) = if info.turns % 2 == 1 { (info.h, info.w) } else { (info.w, info.h) };
