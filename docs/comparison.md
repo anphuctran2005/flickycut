@@ -16,6 +16,24 @@ Cùng một video H.264 1080p60 dài 60 giây (tạo bằng FFmpeg, 12 Mbps), ti
 | RAM cao nhất khi xuất | 159-175 MB | ~2.450 MB | ~660 MB | ~575 MB |
 | File xuất | 130 MB | 105 MB | 178 MB | 87 MB |
 
+## Ba lớp hình
+
+Đo cùng ngày, sau [giai đoạn 5](phase5-results.md): video trên làm nền, cộng hai bản của chính nó thu còn 41% ở góc trên trái và góc dưới phải. Cửa sổ 1400x900, mỗi số đo hai lượt.
+
+| | FlickyCut (`8464306`) | CapCut 9.8.0 |
+|---|---|---|
+| RAM khi đứng yên | 92-138 MB | 1.817-1.891 MB |
+| RAM khi phát | 150-168 MB | ~1.890 MB |
+| CPU khi phát (100% là một nhân) | 16-19% | 39-41% |
+| Bộ nhớ card đồ họa khi phát | 191 MB | 622 MB |
+| Xuất 1080p30 | 16,0-16,3 giây | **15,2 giây** |
+| RAM cao nhất khi xuất | 341-343 MB | 2.397-2.435 MB |
+| File xuất | 88 MB | 70 MB |
+
+- Timeline của CapCut ở đây là 30 hình/giây (mặc định của nó), không phải 60 như bảng trên: tôi không đổi được bằng script. FlickyCut phát ở 60, tức là làm nhiều việc hơn mà vẫn tốn ít CPU hơn.
+- Thời gian xuất của CapCut tính từ lúc bấm Export ở cửa sổ chính, gồm khoảng 1 giây mở hộp thoại; của FlickyCut là cả lần chạy `--export`, gồm lúc khởi động. Cả hai file đủ 1.800 khung. Bitrate khác nhau (12 và 9,8 Mbps).
+- CapCut đo trong một phiên, FlickyCut mở lại cho mỗi lượt. Không đo số khung bị rớt của CapCut.
+
 ## Cách đo
 
 - RAM là phần bộ nhớ riêng đang nằm trong RAM (private working set), cộng mọi tiến trình của app. Mỗi app đo hai lượt, sau khi CPU đã lắng.
@@ -33,4 +51,4 @@ Cùng một video H.264 1080p60 dài 60 giây (tạo bằng FFmpeg, 12 Mbps), ti
 
 ## Kết luận
 
-Khác biệt rõ nhất là RAM: trên máy này FlickyCut dùng ít hơn CapCut khoảng 25 lần, ít hơn Concat và Cutlass khoảng 4-5 lần khi đứng yên. Tốc độ xuất chỉ hơn CapCut 1-2 giây, không đủ để coi là ưu điểm.
+Khác biệt rõ nhất là RAM: trên máy này FlickyCut dùng ít hơn CapCut khoảng 25 lần, ít hơn Concat và Cutlass khoảng 4-5 lần khi đứng yên. Tốc độ xuất chỉ hơn CapCut 1-2 giây, không đủ để coi là ưu điểm; với ba lớp hình thì CapCut còn nhanh hơn khoảng 1 giây.

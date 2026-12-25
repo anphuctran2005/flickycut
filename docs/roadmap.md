@@ -24,7 +24,7 @@ Phần nào nhiều phần khác cần tới thì làm trước. Mỗi giai đo�
 
 | Giai đoạn | Làm gì | Vì sao ở đây |
 |---|---|---|
-| 5, [đã làm, chưa so với CapCut](phase5-results.md) | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
+| 5, [xong](phase5-results.md) | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
 | 6 | Chép/dán, chọn nhiều, nhiều đường tiếng, to dần đầu, ghi âm, dừng hình, tua ngược, 1:1 và 4:5 | Việc hằng ngày của mọi người dùng |
 | 7 | Phông, viền, bóng, nền và chữ động; keyframe; thêm chuyển cảnh; SRT | Video trông "có nghề" |
 | 8 | Tốc độ đường cong, phông xanh, mặt nạ, trộn lớp, đường cong màu, LUT, lớp chỉnh màu, 4K, HEVC, bitrate | Cho dân chuyên |
@@ -38,7 +38,7 @@ Mục tiêu cho mọi giai đoạn sau; giai đoạn nào vượt thì sửa r�
 |---|---|---|
 | App sau khi giải nén, không tính bộ tải riêng | 20 MB | 1.822 MB |
 | RAM khi mở một video 1080p60 | 150 MB | ~1.940 MB |
-| RAM khi phát ba lớp hình 1080p | 400 MB (đo được 137-142 MB) | chưa đo |
+| RAM khi phát ba lớp hình 1080p | 400 MB (đo được 137-168 MB) | [~1.890 MB](comparison.md#ba-lớp-hình) |
 | Mở app | 1 giây | 4-11 giây |
 
 - Không dùng thì không tốn: tính năng nào không có trong project thì không giữ bộ nhớ và không chạy.

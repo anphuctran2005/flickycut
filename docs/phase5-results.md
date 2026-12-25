@@ -36,6 +36,8 @@ RAM ở trên là phần riêng đang nằm trong RAM (private working set), nh�
 
 **Hạn chế:** lớp đè không có chuyển cảnh, và chưa kéo được clip từ đường chính lên thành lớp. Kéo mép lớp thì thấy ngay khung ở mép, còn kéo cả lớp sang chỗ khác thì hình chỉ đổi khi thả. Tua với ba video chậm khoảng gấp đôi một video. Cửa sổ nhỏ nhất cao hơn trước (672 thay vì 640) và các đường thấp lại khi thiếu chỗ. Ba video 1080p60 cùng lúc chưa thử trên máy yếu.
 
-## Còn thiếu
+## So với CapCut
 
-Chưa dựng cùng một video mẫu trong FlickyCut và CapCut để so số bước, RAM khi có ba lớp hình và thời gian xuất, như [lộ trình](roadmap.md#chấm-điểm-thế-nào) yêu cầu.
+Cùng một video mẫu ba lớp dựng được ở cả hai app, và hình xuất ra khớp nhau khi so bằng mắt ở một khung. FlickyCut dùng ít RAM hơn khoảng 11 lần khi phát, nhưng xuất chậm hơn CapCut khoảng 1 giây. Số liệu ở [bảng so sánh](comparison.md#ba-lớp-hình).
+
+Chưa đếm số bước: project mẫu của FlickyCut được ghi thẳng ra file, không dựng bằng chuột. Chưa so việc cắt khung, xoay, độ mờ và ảnh.
