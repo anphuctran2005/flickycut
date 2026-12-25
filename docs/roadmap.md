@@ -24,7 +24,7 @@ Phần nào nhiều phần khác cần tới thì làm trước. Mỗi giai đo�
 
 | Giai đoạn | Làm gì | Vì sao ở đây |
 |---|---|---|
-| 5, [xong](phase5-results.md) | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
+| 5, [đã làm, chưa so với CapCut](phase5-results.md) | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
 | 6 | Chép/dán, chọn nhiều, nhiều đường tiếng, to dần đầu, ghi âm, dừng hình, tua ngược, 1:1 và 4:5 | Việc hằng ngày của mọi người dùng |
 | 7 | Phông, viền, bóng, nền và chữ động; keyframe; thêm chuyển cảnh; SRT | Video trông "có nghề" |
 | 8 | Tốc độ đường cong, phông xanh, mặt nạ, trộn lớp, đường cong màu, LUT, lớp chỉnh màu, 4K, HEVC, bitrate | Cho dân chuyên |

@@ -35,3 +35,7 @@ RAM ở trên là phần riêng đang nằm trong RAM (private working set), nh�
 **Cách làm:** mỗi đường lớp là một làn đọc nữa trong `Plan` (`app/sequence.rs`), nên hình, tiếng, xem trước và xuất dùng chung mã với clip. Luồng giải mã của lớp chỉ được tạo khi project có lớp. Đường lớp chỉ hiện trên timeline khi có lớp, hoặc trong lúc đang kéo một file. File project lên version 9.
 
 **Hạn chế:** lớp đè không có chuyển cảnh, và chưa kéo được clip từ đường chính lên thành lớp. Kéo mép lớp thì thấy ngay khung ở mép, còn kéo cả lớp sang chỗ khác thì hình chỉ đổi khi thả. Tua với ba video chậm khoảng gấp đôi một video. Cửa sổ nhỏ nhất cao hơn trước (672 thay vì 640) và các đường thấp lại khi thiếu chỗ. Ba video 1080p60 cùng lúc chưa thử trên máy yếu.
+
+## Còn thiếu
+
+Chưa dựng cùng một video mẫu trong FlickyCut và CapCut để so số bước, RAM khi có ba lớp hình và thời gian xuất, như [lộ trình](roadmap.md#chấm-điểm-thế-nào) yêu cầu.
