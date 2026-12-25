@@ -25,3 +25,12 @@ Theo [thiết kế giai đoạn 4](superpowers/specs/2026-12-25-phase4-design.md
 | File xuất hai clip, clip sau đen trắng | clip sau không còn màu, clip trước giữ nguyên |
 
 **Cách làm:** bốn số nằm trong `ReQuad` và được tính trong pixel shader, nên đổi màu không phải đọc lại video. Sáng là đường cong gamma, giữ nguyên điểm đen và điểm trắng. File project lên version 6.
+
+## 3. Nhiều dải chữ (2026-12-25)
+
+| | Kết quả |
+|---|---|
+| Ba chữ chồng nhau trong file xuất, 60 khung | đúng thứ tự đè và đúng khung bắt đầu, kết thúc ở mọi khung đã xét (45 khung có chữ) |
+| Cửa sổ nhỏ nhất với đủ 3 dải | bảng bên trái, video và timeline đều còn đủ chỗ |
+
+**Cách làm:** danh sách chữ xếp theo dải rồi theo thời gian, cũng là thứ tự vẽ. Dải mới mọc lên phía trên, nên clip và nhạc không nhảy chỗ khi kéo. File project lên version 7. Cửa sổ nhỏ nhất tăng từ 760x520 lên 760x640, nhân theo tỉ lệ màn hình.

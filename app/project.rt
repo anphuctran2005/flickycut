@@ -2,7 +2,7 @@
 
 use crate::json;
 use crate::json::Json;
-use crate::timeline::{gap, lasting, Clip, Edit, History, Join, Kind, Look, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, PLAIN, TICKS, WHOLE};
+use crate::timeline::{gap, lasting, Clip, Edit, History, Join, Kind, Look, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, PLAIN, TICKS, WHOLE};
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
 const LONGEST: i64 = 22_251_801_600_000_000;
@@ -108,12 +108,19 @@ impl Project {
         let id = self.id();
         if self.run(Edit::AddSound { sound: Sound { id, media, start, from: 0, len, muted: false, volume: 100, fade: 0 } }) { Some(id) } else { None }
     }
-    /// A title of 3 s, or as long as there is room for.
+    /// A title of 3 s, or as long as there is room for, on the first lane that is free at `time` for a second or to the
+    /// end; if none is, after what is on then.
     pub fn insert_title(&mut self, text: &str, time: i64) -> Option<u32> {
-        let (start, end) = gap(&self.track.titles, time, self.track.duration());
+        let last = self.track.duration();
+        let mut to = (0, gap(&self.track.lane(0), time, last));
+        for lane in (0..LANES).rev() {
+            let (start, end) = gap(&self.track.lane(lane), time, last);
+            if start == time && end - start >= TICKS.min(last - time) { to = (lane, (start, end)); }
+        }
+        let (lane, (start, end)) = to;
         let len = if end - start < TICKS * 3 { end - start } else { TICKS * 3 };
         let id = self.id();
-        let title = Title { id, start, len, text: String::from(text), size: 90, color: 0xFF_FFFF, x: WHOLE / 2, y: WHOLE * 8 / 10 };
+        let title = Title { id, start, len, text: String::from(text), size: 90, color: 0xFF_FFFF, x: WHOLE / 2, y: WHOLE * 8 / 10, lane };
         if self.run(Edit::AddTitle { title }) { Some(id) } else { None }
     }
     pub fn split_sound(&mut self, id: u32, time: i64) -> Option<u32> {
@@ -146,7 +153,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 6,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 7,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -173,7 +180,7 @@ impl Project {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"start\": {}, \"length\": {}, \"text\": ", c.id, c.start, c.len));
             json::quote(&c.text, &mut s);
-            s.push_str(&format!(", \"size\": {}, \"color\": {}, \"x\": {}, \"y\": {}}}", c.size, c.color, c.x, c.y));
+            s.push_str(&format!(", \"size\": {}, \"color\": {}, \"x\": {}, \"y\": {}, \"lane\": {}}}", c.size, c.color, c.x, c.y, c.lane));
         }
         s.push_str("\n  ]\n}\n");
         s
@@ -183,7 +190,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err("File project bị hỏng") };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) => {}
+            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) => {}
             Some(_) => return Err("File project thuộc phiên bản mới hơn của RattleEdit"),
             None => return Err("Đây không phải file project của RattleEdit"),
         }
@@ -241,6 +248,7 @@ impl Project {
                 let title = Title {
                     id: small(c.get("id"))?, start: c.get("start").int()?, len: c.get("length").int()?, text: String::from(c.get("text").text()?),
                     size: small(c.get("size"))?, color: small(c.get("color"))?, x: small(c.get("x"))? as i32, y: small(c.get("y"))? as i32,
+                    lane: if version >= 7 { small(c.get("lane"))? } else { 0 },
                 };
                 if title.start > LONGEST || title.len > LONGEST { return None; }
                 if title.id > top { top = title.id; }

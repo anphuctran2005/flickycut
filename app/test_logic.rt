@@ -16,7 +16,7 @@ use timeline::*;
 fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN } }
 fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
 fn title(id: u32, start: i64, len: i64) -> Title {
-    Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000 }
+    Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000, lane: 0 }
 }
 /// Sounds and titles at 1..3 and 5..6 s.
 fn three() -> Track { Track { clips: vec![clip(1, 2), clip(2, 3), clip(3, 4)], music: vec![sound(11, 1, 2), sound(12, 5, 1)], titles: vec![title(21, 1, 2), title(22, 5, 1)] } }
@@ -123,7 +123,7 @@ fn each_title_edit() {
     p.run(Edit::DeleteTitle { id: p.track.titles[0].id });
     let played = p.played;
     let a = p.insert_title("Một", 0).unwrap();
-    let b = p.insert_title("Hai", TICKS).unwrap(); // after the first, which is on then
+    let b = p.insert_title("Hai", 3 * TICKS).unwrap();
     assert!(p.track.titles[0].id == a && p.track.titles[1].id == b && p.track.titles[1].start == 3 * TICKS);
     assert!(p.insert_title("Ba", p.track.duration()).is_none() && p.insert_title("", 9 * TICKS).is_none());
     assert!(p.undo() && p.redo() && p.played == played); // nothing for the player to load again
@@ -261,7 +261,7 @@ fn random_edits() {
                         let old = p.track.titles[i].clone();
                         let t = r.below(20 * TICKS) - TICKS;
                         if r.below(3) == 0 { p.run(Edit::DeleteTitle { id: old.id }) }
-                        else { p.run(Edit::SetTitle { title: Title { start: t, len: r.below(6 * TICKS), size: r.below(320) as u32, x: r.below(10_100) as i32, ..old } }) }
+                        else { p.run(Edit::SetTitle { title: Title { start: t, len: r.below(6 * TICKS), size: r.below(320) as u32, lane: r.below(4) as u32, x: r.below(10_100) as i32, ..old } }) }
                     }
                 }
                 k => {
@@ -292,8 +292,8 @@ fn random_edits() {
                 assert!(p.track.music.iter().filter(|o| o.id == s.id).count() == 1);
                 free = s.end();
             }
-            let mut free = 0;
-            for s in p.track.titles.iter() { assert!(s.start >= free && s.len >= MIN_LEN); free = s.end(); }
+            let mut free = (0, 0);
+            for s in p.track.titles.iter() { assert!(s.lane < LANES && (s.lane, s.start) >= free && s.len >= MIN_LEN); free = (s.lane, s.end()); }
         }
         assert!(done > 100 && done < MAX_UNDO);
         let last = p.track.clone();
@@ -424,7 +424,33 @@ fn looks() {
     assert!(p.undo() && p.undo() && p.track.clips[0].look == PLAIN && p.track.clips[1].look == warm && p.undo() && p.track.clips[1].look == PLAIN);
 }
 
+/// Titles on several lanes: where new ones go, moving between lanes, and the file.
+fn lanes() {
+    let mut p = Project::new();
+    let m = p.add_media("a", 10 * TICKS, 2, 2, true);
+    assert!(p.insert_media(m, 0));
+    let put = |p: &mut Project, t: i64| { let id = p.insert_title("x", t).unwrap(); let t = &p.track.titles[p.track.title(id).unwrap()]; (t.lane, t.start, t.len) };
+    let s = TICKS;
+    assert!(put(&mut p, 2 * s) == (0, 2 * s, 3 * s) && put(&mut p, 2 * s) == (1, 2 * s, 3 * s) && put(&mut p, 3 * s) == (2, 3 * s, 3 * s));
+    assert!(put(&mut p, 4 * s) == (0, 5 * s, 3 * s)); // all three are taken: after the first
+    assert!(put(&mut p, 3 * s / 2) == (2, 3 * s / 2, 3 * s / 2)); // half a second is too short on the others
+    assert!(put(&mut p, 19 * s / 2) == (0, 19 * s / 2, s / 2)); // but not at the end
+    let first = p.track.titles[0].clone();
+    assert!(!p.run(Edit::SetTitle { title: Title { lane: 1, ..first.clone() } }) && !p.run(Edit::SetTitle { title: Title { lane: LANES, ..first.clone() } }));
+    assert!(!p.run(Edit::AddTitle { title: Title { id: 999, lane: LANES, ..first.clone() } }));
+    let was = p.track.clone();
+    assert!(p.run(Edit::SetTitle { title: Title { lane: 1, start: 6 * s, ..first.clone() } }) && p.track.titles.iter().map(|t| t.lane).collect::<Vec<_>>() == vec![0, 0, 1, 1, 2, 2]);
+    let text = p.write("");
+    assert!(Project::read(&text).unwrap().track == p.track && p.undo() && p.track == was);
+    for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
+    // Before version 7 all of them were on one lane, and the file didn't say so.
+    while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
+    let old = p.write("").replace("\"version\": 7", "\"version\": 6").replace(", \"lane\": 0", "");
+    assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
+}
+
 fn main() {
+    lanes();
     looks();
     joins();
     paths();

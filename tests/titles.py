@@ -21,4 +21,11 @@ for kind, w, h in [('wide', 1920, 1080), ('small', 1280, 720), ('tall', 1080, 19
     ok = ok and abs(size[0] - first[0]) < 8 and abs(size[1] - first[1]) < 8
     print(f'{kind}: on in frames {on[0]}..{on[-1]}, middle {x:.4f} {y:.4f}, size {size[0]:.0f}x{size[1]:.0f}: {"ok" if ok else "WRONG"}')
     bad |= not ok
+# Red from 0.5 to 2 s, green over it from 0.5 to 1.5 s, and blue over both from 1 to 1.5 s: the pixel in the middle.
+r = subprocess.run(['ffmpeg', '-v', 'error', '-i', 'title_lanes.mp4', '-frames:v', '60', '-vf', 'crop=8:8', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True, check=True)
+mid = np.frombuffer(r.stdout, 'u1').reshape(-1, 64, 3).mean(1)
+want = [None] * 15 + [(0, 255, 0)] * 15 + [(0, 0, 255)] * 15 + [(255, 0, 0)] * 15
+wrong = [i for i in range(15, 60) if np.abs(mid[i] - want[i]).max() > 40]
+print(f'three lanes: {len(mid)} frames, {len(wrong)} in the wrong order: {"ok" if len(mid) == 60 and not wrong else "WRONG"}')
+bad |= bool(wrong) or len(mid) != 60
 sys.exit(bad)

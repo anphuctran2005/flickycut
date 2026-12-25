@@ -240,6 +240,21 @@ fn with_titles() {
         assert!(e.outcome() == Outcome::Done);
     }
 }
+/// Three titles in one place at once, in the order of their lanes and not in the one that they were made in. `tests/titles.py` looks at it.
+fn over_each_other() {
+    let mut p = Project::new();
+    let v = add(&mut p, "media/vfr_silent.mp4");
+    assert!(p.insert_media(v, 0));
+    // By lane: color, size, start and length in half seconds.
+    for (lane, color, size, start, len) in [(2u32, 0x00_00FF, 80u32, 2i64, 1i64), (0, 0xFF_0000, 300, 1, 3), (1, 0x00_FF00, 180, 1, 2)] {
+        let id = p.insert_title("█", 0).unwrap();
+        let t = p.track.titles[p.track.title(id).unwrap()].clone();
+        assert!(p.run(Edit::SetTitle { title: Title { lane, color, size, start: start * TICKS / 2, len: len * TICKS / 2, x: 5000, y: 5000, ..t } }));
+    }
+    let e = Export::start(plan(&p), music(&p), captions(&p), "title_lanes.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
+}
 /// 150 s that take several parts: the tone that begins each second is where it should be, read through or after a seek.
 fn long_mp3() {
     let m = platform::Media::open("media/ticks.mp3", 2).ok().unwrap();
@@ -801,7 +816,7 @@ fn main() {
     let mut p = sample();
     if on("pictures") { pictures(&p); samples(&p); together(); damaged(); caching(); missing(&mut p); speed_pictures(); }
     if on("music") { with_music(); fading(); long_mp3(); }
-    if on("titles") { with_titles(); }
+    if on("titles") { with_titles(); over_each_other(); }
     if on("sync") { with_speeds("sync"); }
     if on("voice") { with_speeds("voice"); }
     if on("joins") { joins(); joined_sound(); looks(); }

@@ -23,6 +23,8 @@ pub const MIN_SIZE: u32 = 30;
 pub const MAX_SIZE: u32 = 300;
 /// In bytes.
 pub const MAX_TITLE: usize = 1000;
+/// Titles on different lanes may be on at once.
+pub const LANES: u32 = 3;
 /// Titles are placed in units of a 10,000th of the frame.
 pub const WHOLE: i32 = 10_000;
 
@@ -95,13 +97,15 @@ pub struct Title {
     /// The middle.
     pub x: i32,
     pub y: i32,
+    /// From 0. Those on higher lanes lie over the others.
+    pub lane: u32,
 }
 impl Title {
     pub fn end(&self) -> i64 { self.start + self.len }
     fn valid(&self) -> bool {
         self.start >= 0 && self.len >= MIN_LEN && !self.text.is_empty() && self.text.len() <= MAX_TITLE
             && self.size >= MIN_SIZE && self.size <= MAX_SIZE && self.color <= 0xFF_FFFF
-            && self.x >= 0 && self.x <= WHOLE && self.y >= 0 && self.y <= WHOLE
+            && self.x >= 0 && self.x <= WHOLE && self.y >= 0 && self.y <= WHOLE && self.lane < LANES
     }
 }
 
@@ -197,6 +201,7 @@ pub struct Track {
     /// In order of time, and none over another.
     pub music: Vec<Sound>,
     /// The same.
+    /// By lane, then by time, which is also the order to draw them in.
     pub titles: Vec<Title>,
 }
 
@@ -240,6 +245,11 @@ impl Track {
 
     pub fn sound(&self, id: u32) -> Option<usize> { self.music.iter().position(|s| s.id == id) }
     pub fn title(&self, id: u32) -> Option<usize> { self.titles.iter().position(|s| s.id == id) }
+    pub fn lane(&self, lane: u32) -> Vec<Title> { self.titles.iter().filter(|t| t.lane == lane).cloned().collect() }
+    fn place_title(&self, title: &Title) -> Option<usize> {
+        let below = self.titles.iter().take_while(|t| t.lane < title.lane).count();
+        Some(below + place(&self.lane(title.lane), title)?)
+    }
     fn put(&mut self, sound: Sound) -> bool {
         if !sound.valid() { return false; }
         match place(&self.music, &sound) { Some(at) => { self.music.insert(at, sound); true } None => false }
@@ -358,7 +368,7 @@ impl Track {
             }
             Edit::AddTitle { title } => {
                 if self.title(title.id).is_some() || !title.valid() { return None; }
-                let (at, id) = (place(&self.titles, &title)?, title.id);
+                let (at, id) = (self.place_title(&title)?, title.id);
                 self.titles.insert(at, title);
                 Some(Edit::DeleteTitle { id })
             }
@@ -370,7 +380,7 @@ impl Track {
                 let at = self.title(title.id)?;
                 if self.titles[at] == title || !title.valid() { return None; }
                 let old = self.titles.remove(at);
-                match place(&self.titles, &title) {
+                match self.place_title(&title) {
                     Some(to) => { self.titles.insert(to, title); Some(Edit::SetTitle { title: old }) }
                     None => { self.titles.insert(at, old); None }
                 }

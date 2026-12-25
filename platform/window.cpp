@@ -57,7 +57,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (LOWORD(l) != HTCLIENT) break;
         SetCursor(g_cursor);
         return TRUE;
-    case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = {760, 520}; return 0;
+    case WM_GETMINMAXINFO: {  // room for the panel on the left over three lanes of titles, if the display has it
+        int dpi = GetDpiForWindow(h), high = MulDiv(640, dpi, 96), wide = MulDiv(760, dpi, 96);
+        ((MINMAXINFO*)l)->ptMinTrackSize = {std::min(wide, GetSystemMetrics(SM_CXFULLSCREEN)), std::min(high, GetSystemMetrics(SM_CYFULLSCREEN))};
+        return 0;
+    }
     case WM_MOUSEMOVE: push(RE_EV_MOVE, x, y); return 0;
     case WM_LBUTTONDOWN: SetFocus(h); SetCapture(h); push(RE_EV_DOWN, x, y, 0); return 0;
     case WM_LBUTTONUP: ReleaseCapture(); push(RE_EV_UP, x, y, 0); return 0;

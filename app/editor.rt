@@ -31,8 +31,8 @@ enum Drag {
     Volume { now: u32 },
     /// `line` is where the slider begins and how long it is, before the display's scale.
     Speed { now: u32, line: (f32, f32) },
-    /// A title on its lane: when it was, and when it would be.
-    Title { id: u32, was: (i64, i64), now: (i64, i64), part: Part, x: f32 },
+    /// A title on its lane: when it was, and when and on which lane it would be. `sideways` until it has gone up or down.
+    Title { id: u32, was: (i64, i64), now: (i64, i64), part: Part, x: f32, y: f32, lane: u32, sideways: bool },
     /// A title on the picture: `now` is its middle, and `dx`, `dy` are from the mouse to it.
     Place { id: u32, now: (i32, i32), dx: f32, dy: f32, x: f32, y: f32, moved: bool, again: bool },
     Size { now: u32 },
@@ -69,10 +69,12 @@ enum After { Keep, Insert { at: usize, time: i64 }, Relink { id: u32 } }
 struct Pictures { media: u32, all: Vec<u64> }
 struct Wave { media: u32, peaks: Vec<u8> }
 const MAX_PICTURES: usize = 400;
-/// The timeline's parts, from its top: the titles, the clips, and the music.
+/// The timeline's parts, from its top while it has one lane of titles: that lane, the clips, and the music. More lanes go
+/// on top of the first and make it higher, so that nothing else moves: see `foot`.
 const FOOT: f32 = 238.0;
 const TITLES: f32 = 72.0;
 const TITLES_H: f32 = 28.0;
+const LANE: f32 = 30.0;
 const CLIPS: f32 = 106.0;
 const MUSIC: f32 = 180.0;
 const MUSIC_H: f32 = 44.0;
@@ -462,13 +464,20 @@ impl Editor {
         let mut t = self.project.track.titles[at].clone();
         if let Some(y) = &self.typing { if y.id == t.id { t.text = y.text.clone(); } }
         match self.drag {
-            Drag::Title { id, now, .. } if id == t.id => { t.start = now.0; t.len = now.1; }
+            Drag::Title { id, now, lane, .. } if id == t.id => { t.start = now.0; t.len = now.1; t.lane = lane; }
             Drag::Place { id, now, .. } if id == t.id => { t.x = now.0; t.y = now.1; }
             Drag::Size { now } if self.title == Some(t.id) => t.size = now,
             _ => {}
         }
         t
     }
+    /// How many lanes of titles are shown: those in use, and one more while a title goes up or down.
+    fn lanes(&self) -> u32 {
+        let used = match self.project.track.titles.last() { Some(t) => t.lane + 1, None => 1 };
+        match self.drag { Drag::Title { sideways: false, .. } if used < LANES => used + 1, _ => used }
+    }
+    /// How high the timeline is, before the display's scale.
+    fn foot(&self) -> f32 { FOOT + (self.lanes() - 1) as f32 * LANE }
     fn add_title(&mut self) {
         let t = to_grid(self.playhead());
         match self.project.insert_title("Nhập chữ", t) {
@@ -596,7 +605,7 @@ impl Editor {
             while let Some(p) = platform::take_drop() { all.push(p); }
             if self.dialog == Dialog::None {
                 let time = self.time_at(self.canvas.mx);
-                let at = if self.canvas.my > self.canvas.h - FOOT * self.canvas.k { Some(self.project.track.slot(time)) } else { None };
+                let at = if self.canvas.my > self.canvas.h - self.foot() * self.canvas.k { Some(self.project.track.slot(time)) } else { None };
                 self.add_files(all, at, time);
             }
         }
@@ -740,7 +749,7 @@ impl Editor {
         self.canvas.live = self.dialog == Dialog::None;
         self.canvas.quiet = self.typing.is_some();
         let bar = 44.0 * k;
-        let foot = FOOT * k;
+        let foot = self.foot() * k;
         let side = 292.0 * k;
         self.preview(Rect::new(side, bar, w - side, h - bar - foot));
         self.field = Rect::new(0.0, 0.0, 0.0, 0.0);
@@ -836,8 +845,10 @@ impl Editor {
         let now = self.player.now();
         let now = if now > last { last } else { now };
         let mut on = None;
-        for i in 0..self.project.track.titles.len() {
-            let t = self.title_now(i);
+        for i in 0..self.project.track.titles.len() * LANES as usize {
+            let n = self.project.track.titles.len();
+            let t = self.title_now(i % n);
+            if t.lane as usize != i / n { continue; } // the one being dragged may be on another by now
             if now < to_100ns(t.start) || now >= to_100ns(t.end()) { continue; }
             if let Some(b) = self.titles.draw(&mut self.canvas.quads, &t, stage.x, stage.y, stage.w, stage.h) { on = Some((t, Rect::new(b.0, b.1, b.2, b.3))); }
         }
@@ -1115,9 +1126,10 @@ impl Editor {
             if x > r.w / k - 20.0 || x < 0.0 { self.scroll += x - 60.0; if self.scroll < 0.0 { self.scroll = 0.0; } }
         }
         self.ruler(Rect::new(body.x, body.y, body.w, 26.0 * k));
-        let mut hit = self.sounds(Rect::new(r.x, r.y + MUSIC * k, r.w, MUSIC_H * k));
-        if self.lane(Rect::new(r.x, r.y + TITLES * k, r.w, TITLES_H * k)) { hit = true; }
-        self.clips(Rect::new(r.x, r.y + CLIPS * k, r.w, 68.0 * k), body, hit);
+        let base = r.y + r.h - FOOT * k;
+        let mut hit = self.sounds(Rect::new(r.x, base + MUSIC * k, r.w, MUSIC_H * k));
+        if self.title_lanes(Rect::new(r.x, base + TITLES * k, r.w, TITLES_H * k)) { hit = true; }
+        self.clips(Rect::new(r.x, base + CLIPS * k, r.w, 68.0 * k), body, hit);
         if some {
             let x = self.x_of(self.playhead()).floor();
             self.canvas.rect(Rect::new(x - 5.0 * k, body.y + 12.0 * k, 11.0 * k, 11.0 * k), TEXT, 5.0 * k);
@@ -1191,15 +1203,17 @@ impl Editor {
         }
     }
 
-    /// The titles' lane. Returns whether the mouse went down on one.
-    fn lane(&mut self, r: Rect) -> bool {
+    /// The titles' lanes, the first of them at `first`. Returns whether the mouse went down on a title.
+    fn title_lanes(&mut self, first: Rect) -> bool {
         let k = self.canvas.k;
         if self.project.track.clips.is_empty() { return false; }
-        self.canvas.rect(r, 0xFF1D_1A18, 0.0);
+        let row = |lane: u32| Rect::new(first.x, first.y - lane as f32 * LANE * k, first.w, first.h);
+        for l in 0..self.lanes() { self.canvas.rect(row(l), 0xFF1D_1A18, 0.0); }
         let end = self.project.track.duration();
         let mut hit = false;
         for i in 0..self.project.track.titles.len() {
             let t = self.title_now(i);
+            let r = row(t.lane);
             let (x0, x1) = (self.x_of(t.start), self.x_of(t.end()));
             if x1 < 0.0 || x0 > r.w { continue; }
             let box_ = Rect::new(x0 + 1.0, r.y + 2.0 * k, x1 - x0 - 2.0, r.h - 4.0 * k);
@@ -1224,7 +1238,7 @@ impl Editor {
                 hit = true;
                 self.pick(None, None, Some(t.id));
                 self.player.set_playing(false);
-                self.drag = Drag::Title { id: t.id, was: (t.start, t.len), now: (t.start, t.len), part, x: mx };
+                self.drag = Drag::Title { id: t.id, was: (t.start, t.len), now: (t.start, t.len), part, x: mx, y: self.canvas.my, lane: t.lane, sideways: true };
             }
         }
         hit
@@ -1334,12 +1348,12 @@ impl Editor {
             _ => Sound { start, len, from: old.from + start - old.start, ..old },
         }
     }
-    fn dragged_title(&self, id: u32, was: (i64, i64), part: Part, by: i64) -> (i64, i64) {
-        let all = &self.project.track.titles;
-        let at = match self.project.track.title(id) { Some(i) => i, None => return was };
-        let (low, high) = around(all, at);
-        let (start, len) = self.stretched(was, part, by, low, high);
-        if part == Part::Middle { (room(all, start, len, id), len) } else { (start, len) }
+    fn dragged_title(&self, id: u32, was: (i64, i64), part: Part, by: i64, lane: u32) -> (i64, i64) {
+        let all = self.project.track.lane(lane);
+        if part == Part::Middle { return (room(&all, if by == 0 { was.0 } else { self.stretched(was, part, by, 0, 0).0 }, was.1, id), was.1); }
+        let at = match all.iter().position(|t| t.id == id) { Some(i) => i, None => return was };
+        let (low, high) = around(&all, at);
+        self.stretched(was, part, by, low, high)
     }
 
     fn clips(&mut self, r: Rect, body: Rect, taken: bool) {
@@ -1437,7 +1451,7 @@ impl Editor {
     fn dragged(&mut self) {
         let (mx, my, k) = (self.canvas.mx, self.canvas.my, self.canvas.k);
         let far = 4.0 * k;
-        let on_timeline = my > self.canvas.h - FOOT * k;
+        let on_timeline = my > self.canvas.h - self.foot() * k;
         match self.drag {
             Drag::None => return,
             Drag::Seek => {
@@ -1482,7 +1496,7 @@ impl Editor {
                 }
                 let s = format!("{}  ({}{})", time(now.len), if now.len < old.len { "−" } else { "+" }, time((now.len - old.len).abs()));
                 let w = self.canvas.width(&s, 12.0) + 16.0 * k;
-                let b = Rect::new(mx - w / 2.0, self.canvas.h - FOOT * k + 44.0 * k, w, 24.0 * k);
+                let b = Rect::new(mx - w / 2.0, self.canvas.h - self.foot() * k + 44.0 * k, w, 24.0 * k);
                 self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
                 self.canvas.centered(&s, 12.0, b, TEXT);
             }
@@ -1511,15 +1525,20 @@ impl Editor {
                     self.canvas.centered(&s, 12.0, b, TEXT);
                 }
             }
-            Drag::Title { id, was, part, x, .. } => {
+            Drag::Title { id, was, part, x, y, sideways, .. } => {
                 self.canvas.cursor = if part == Part::Middle { 2 } else { 1 };
                 let by = (((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64;
-                let now = if (mx - x).abs() > far { self.dragged_title(id, was, part, by) } else { was };
-                self.drag = Drag::Title { id, was, now, part, x };
+                let old = match self.project.track.title(id) { Some(i) => self.project.track.titles[i].lane, None => 0 };
+                let sideways = sideways && (part != Part::Middle || (my - y).abs() < 10.0 * k);
+                let up = if sideways { 0 } else { ((y - my) / (LANE * k)).round() as i32 };
+                let lane = (old as i32 + up).max(0).min(self.lanes() as i32 - 1) as u32;
+                let by = if (mx - x).abs() > far { by } else { 0 };
+                let now = if by != 0 || lane != old { self.dragged_title(id, was, part, by, lane) } else { was };
+                self.drag = Drag::Title { id, was, now, part, x, y, lane, sideways };
                 if now != was {
                     let s = if part == Part::Middle { format!("Bắt đầu {}", time(now.0)) } else { format!("Dài {}", time(now.1)) };
                     let w = self.canvas.width(&s, 12.0) + 16.0 * k;
-                    let b = Rect::new(mx - w / 2.0, self.canvas.h - (FOOT - TITLES + 28.0) * k, w, 24.0 * k);
+                    let b = Rect::new(mx - w / 2.0, self.canvas.h - (FOOT - TITLES + 28.0 + lane as f32 * LANE) * k, w, 24.0 * k);
                     self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
                     self.canvas.centered(&s, 12.0, b, TEXT);
                 }
@@ -1618,12 +1637,12 @@ impl Editor {
                 if let Some(s) = self.chosen_sound() { self.project.run(Edit::SetSound { sound: Sound { volume: now, ..s } }); }
             }
             Drag::Speed { now, .. } => { if keep { if let Some(at) = self.selected { self.set_speed(at, now); } } }
-            Drag::Title { id, was, now, x, .. } => {
+            Drag::Title { id, was, now, x, lane, sideways, .. } => {
                 if !keep { return; }
-                if now != was {
-                    let t = self.project.track.titles[self.project.track.title(id).unwrap()].clone();
-                    self.project.run(Edit::SetTitle { title: Title { start: now.0, len: now.1, ..t } });
-                } else if (mx - x).abs() <= 4.0 * self.canvas.k {
+                let t = self.project.track.titles[self.project.track.title(id).unwrap()].clone();
+                if now != was || lane != t.lane {
+                    self.project.run(Edit::SetTitle { title: Title { start: now.0, len: now.1, lane, ..t } });
+                } else if sideways && (mx - x).abs() <= 4.0 * self.canvas.k {
                     let t = self.time_at(mx);
                     self.player.seek(to_100ns(if t < was.0 { was.0 } else if t >= was.0 + was.1 { was.0 + was.1 - GRID } else { t }));
                 }
@@ -1664,7 +1683,7 @@ impl Editor {
                 }
             }
             Drag::Media { id, moved: true, .. } => {
-                if keep && self.canvas.my > self.canvas.h - FOOT * self.canvas.k {
+                if keep && self.canvas.my > self.canvas.h - self.foot() * self.canvas.k {
                     if self.as_music(id) { let t = self.time_at(mx); self.add_music(id, if t < 0 { 0 } else { t }); return; }
                     let slot = self.project.track.slot(self.time_at(mx));
                     if self.project.insert_media(id, slot) { self.pick(Some(slot), None, None); }
