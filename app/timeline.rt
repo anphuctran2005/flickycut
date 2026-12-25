@@ -33,6 +33,10 @@ pub enum Kind { Dissolve, Black }
 pub struct Join { pub kind: Kind, pub len: i64 }
 impl Join { pub fn valid(&self) -> bool { self.len >= MIN_JOIN && self.len <= MAX_JOIN } }
 
+/// How a clip's colors are changed, from -100 to 100 each: brightness, contrast, how colorful, how warm.
+pub type Look = [i32; 4];
+pub const PLAIN: Look = [0; 4];
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Clip {
     pub id: u32,
@@ -46,6 +50,7 @@ pub struct Clip {
     pub speed: u32,
     /// Means nothing for the first clip.
     pub join: Option<Join>,
+    pub look: Look,
 }
 impl Clip {
     /// How much of the media it shows.
@@ -163,6 +168,8 @@ pub enum Edit {
     SetVolume { at: usize, volume: u32 },
     /// `len` is the length that it has then.
     SetSpeed { at: usize, speed: u32, len: i64 },
+    /// For as many clips as there are looks, from `at` on.
+    SetLooks { at: usize, looks: Vec<Look> },
     SetJoin { at: usize, join: Option<Join> },
     AddSound { sound: Sound },
     DeleteSound { id: u32 },
@@ -178,9 +185,9 @@ pub enum Edit {
     SetTitle { title: Title },
 }
 impl Edit {
-    /// Whether it changes neither the pictures of the files nor the sound.
-    pub fn only_titles(&self) -> bool {
-        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } => true, _ => false }
+    /// Whether the player can go on as it is: no picture or sound comes from elsewhere in a file.
+    pub fn light(&self) -> bool {
+        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SetLooks { .. } => true, _ => false }
     }
 }
 
@@ -299,6 +306,13 @@ impl Track {
                 self.clips[at].speed = speed;
                 self.clips[at].len = len;
                 Some(Edit::SetSpeed { at, speed: old.speed, len: old.len })
+            }
+            Edit::SetLooks { at, looks } => {
+                if looks.is_empty() || at > n || looks.len() > n - at || looks.iter().any(|l| l.iter().any(|x| *x < -100 || *x > 100)) { return None; }
+                let old: Vec<Look> = self.clips[at..at + looks.len()].iter().map(|c| c.look).collect();
+                if old == looks { return None; }
+                for (i, l) in looks.iter().enumerate() { self.clips[at + i].look = *l; }
+                Some(Edit::SetLooks { at, looks: old })
             }
             Edit::SetJoin { at, join } => {
                 if at >= n || self.clips[at].join == join { return None; }

@@ -2,7 +2,7 @@
 
 use crate::json;
 use crate::json::Json;
-use crate::timeline::{gap, lasting, Clip, Edit, History, Join, Kind, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, TICKS, WHOLE};
+use crate::timeline::{gap, lasting, Clip, Edit, History, Join, Kind, Look, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, PLAIN, TICKS, WHOLE};
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
 const LONGEST: i64 = 22_251_801_600_000_000;
@@ -59,7 +59,7 @@ impl Project {
     /// Runs an edit that stays inside its media.
     pub fn run(&mut self, edit: Edit) -> bool {
         if !self.fits(&edit) { return false; }
-        let titles = edit.only_titles();
+        let titles = edit.light();
         let done = self.history.run(&mut self.track, edit);
         self.changed(done, titles)
     }
@@ -96,7 +96,7 @@ impl Project {
     /// The whole of a file, put in at `at`.
     pub fn insert_media(&mut self, id: u32, at: usize) -> bool {
         let len = match self.find(id) { Some(m) => m.duration, None => return false };
-        let clip = Clip { id: self.id(), media: id, from: 0, len, muted: false, volume: 100, speed: 100, join: None };
+        let clip = Clip { id: self.id(), media: id, from: 0, len, muted: false, volume: 100, speed: 100, join: None, look: PLAIN };
         self.run(Edit::Insert { at, clip })
     }
     /// As much of a file's sound as there is room for, from `time` or the end of the sound that is on then, to the end
@@ -134,19 +134,19 @@ impl Project {
         self.run(Edit::SetSpeed { at, speed, len })
     }
     pub fn undo(&mut self) -> bool {
-        let titles = match self.history.next(true) { Some(e) => e.only_titles(), None => false };
+        let titles = match self.history.next(true) { Some(e) => e.light(), None => false };
         let done = self.history.undo(&mut self.track);
         self.changed(done, titles)
     }
     pub fn redo(&mut self) -> bool {
-        let titles = match self.history.next(false) { Some(e) => e.only_titles(), None => false };
+        let titles = match self.history.next(false) { Some(e) => e.light(), None => false };
         let done = self.history.redo(&mut self.track);
         self.changed(done, titles)
     }
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 5,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 6,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -159,6 +159,7 @@ impl Project {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"speed\": {}", c.id, c.media, c.from, c.len, c.muted, c.volume, c.speed));
             if let Some(j) = c.join { s.push_str(&format!(", \"join\": \"{}\", \"join_length\": {}", match j.kind { Kind::Dissolve => "dissolve", Kind::Black => "black" }, j.len)); }
+            if c.look != PLAIN { s.push_str(&format!(", \"look\": [{}, {}, {}, {}]", c.look[0], c.look[1], c.look[2], c.look[3])); }
             s.push('}');
         }
         s.push_str("\n  ],\n  \"music\": [");
@@ -182,7 +183,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err("File project bị hỏng") };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) => {}
+            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) => {}
             Some(_) => return Err("File project thuộc phiên bản mới hơn của RattleEdit"),
             None => return Err("Đây không phải file project của RattleEdit"),
         }
@@ -209,7 +210,7 @@ impl Project {
             let clip = Clip {
                 id: small(c.get("id"))?, media: small(c.get("media"))?,
                 from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
-                volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?,
+                volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?, look: look(c.get("look"))?,
             };
             if !p.shown(&clip) { return None; }
             if clip.id > top { top = clip.id; }
@@ -273,6 +274,15 @@ pub fn joined(folder: &str, relative: &str) -> Option<String> {
         if part == ".." { if all.len() <= least { return None; } all.pop(); } else { all.push(part); }
     }
     Some(all.join("\\"))
+}
+/// None from before version 6.
+fn look(j: &Json) -> Option<Look> {
+    if let Json::Null = j { return Some(PLAIN); }
+    let all = j.list()?;
+    if all.len() != 4 { return None; }
+    let mut look = PLAIN;
+    for i in 0..4 { let x = all[i].int()?; if x < -100 || x > 100 { return None; } look[i] = x as i32; }
+    Some(look)
 }
 /// None from before version 5.
 fn join(c: &Json) -> Option<Option<Join>> {

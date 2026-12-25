@@ -86,6 +86,11 @@ impl Player {
         }
         self.seek(time);
     }
+    /// The same timeline with other colors: nothing is read again.
+    pub fn recolor(&mut self, all: Plan) {
+        self.shared.state.lock().unwrap().all = all.clone();
+        if self.settled() { self.plan = all; }
+    }
     pub fn duration(&self) -> i64 { self.duration }
     /// The one that is on top.
     pub fn pic(&self) -> Option<Pic> {

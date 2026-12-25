@@ -15,3 +15,13 @@ Theo [thiết kế giai đoạn 4](superpowers/specs/2026-12-25-phase4-design.md
 **Cách làm:** hai clip hòa tan vào nhau nằm trên hai làn đọc riêng (`Plan` trong `app/sequence.rt`), mỗi clip vẫn chỉ được giải mã một lượt. Project không có hòa tan chỉ dùng một làn như trước. Tiếng hòa tan theo một phần tư đường tròn, nên hai tiếng khác nhau cộng lại vẫn to như một. File project lên version 5.
 
 **Hạn chế:** trong đoạn hòa tan có hai bộ giải mã chạy cùng lúc. Hai clip vốn là một đoạn liền (vừa tách ra) thì tiếng hơi to lên khi hòa tan.
+
+## 2. Màu (2026-12-25)
+
+| | Kết quả |
+|---|---|
+| Màu GPU vẽ ra so với công thức, 9 cách chỉnh trên 14.400 điểm màu | lệch tối đa 0,56/255 |
+| Bốn thanh ở 0 | giống hệt từng điểm ảnh |
+| File xuất hai clip, clip sau đen trắng | clip sau không còn màu, clip trước giữ nguyên |
+
+**Cách làm:** bốn số nằm trong `ReQuad` và được tính trong pixel shader, nên đổi màu không phải đọc lại video. Sáng là đường cong gamma, giữ nguyên điểm đen và điểm trắng. File project lên version 6.

@@ -13,7 +13,7 @@ use project::{joined, relative, Project};
 use sequence::plan;
 use timeline::*;
 
-fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None } }
+fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN } }
 fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
 fn title(id: u32, start: i64, len: i64) -> Title {
     Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000 }
@@ -67,7 +67,7 @@ fn each_edit() {
     }
     let mut t = three();
     t.apply(Edit::Split { at: 1, offset: TICKS, id: 7 });
-    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false, volume: 100, speed: 100, join: None });
+    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN });
     assert_eq!(t.duration(), three().duration());
 }
 
@@ -115,7 +115,7 @@ fn each_title_edit() {
         let mut t = three();
         let back = t.apply(e.clone()).unwrap();
         assert_eq!(t.titles.iter().map(|c| c.id).collect::<Vec<u32>>(), *want);
-        assert!(e.only_titles() && back.only_titles() && t != three() && t.clips == three().clips && t.music == three().music);
+        assert!(e.light() && back.light() && t != three() && t.clips == three().clips && t.music == three().music);
         assert_eq!(t.apply(back), Some(e.clone()));
         assert_eq!(t, three());
     }
@@ -407,7 +407,25 @@ fn joins() {
     assert!(p.track.clips.is_empty());
 }
 
+/// Colors: one step for however many clips, and the file.
+fn looks() {
+    let mut p = Project::new();
+    let m = p.add_media("a", 20 * TICKS, 2, 2, true);
+    for i in 0..3 { assert!(p.insert_media(m, i)); }
+    let played = p.played;
+    let warm = [10, -20, 100, -100];
+    assert!(p.run(Edit::SetLooks { at: 1, looks: vec![warm] }) && !p.run(Edit::SetLooks { at: 1, looks: vec![warm] }));
+    for (at, looks) in [(3, vec![warm]), (2, vec![warm, warm]), (0, Vec::new()), (0, vec![[0, 101, 0, 0]]), (0, vec![[-101, 0, 0, 0]]), (usize::MAX, vec![warm])] { assert!(!p.run(Edit::SetLooks { at, looks })); }
+    assert!(p.run(Edit::SetLooks { at: 0, looks: vec![warm; 3] }) && p.played == played && p.track.clips[2].look == warm);
+    assert!(p.split(TICKS) && p.track.clips[1].look == warm);
+    let text = p.write("");
+    assert!(Project::read(&text).unwrap().track == p.track);
+    for bad in ["[10, -20, 100]", "[10, -20, 101, 0]", "7", "[1, 2, 3, null]"] { assert!(Project::read(&text.replacen("[10, -20, 100, -100]", bad, 1)).is_err()); }
+    assert!(p.undo() && p.undo() && p.track.clips[0].look == PLAIN && p.track.clips[1].look == warm && p.undo() && p.track.clips[1].look == PLAIN);
+}
+
 fn main() {
+    looks();
     joins();
     paths();
     times();

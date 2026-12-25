@@ -22,6 +22,8 @@ pub struct Event { pub kind: u32, pub x: i32, pub y: i32, pub code: u32, pub mod
 pub struct Quad {
     pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub u: f32, pub v: f32, pub uw: f32, pub vh: f32,
     pub color: u32, pub radius: f32, pub kind: u32, pub turns: u32, pub tex: u64,
+    /// Of -127 to 127 each: brighter, richer in contrast, more colorful, warmer.
+    pub look: [i8; 4], pub none: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -94,7 +96,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { re_abi_version() == 8 } }
+pub fn version_ok() -> bool { unsafe { re_abi_version() == 9 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { re_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { re_restore() == 0 } }

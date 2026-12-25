@@ -70,9 +70,9 @@ RE_API int32_t re_texture_free(uint64_t h) { return tex_remove(h) ? RE_OK : RE_B
 
 static const char SHADER[] = R"(
 cbuffer C : register(b0) { float2 screen; float2 pad; };
-struct I { float4 r : R; float4 uv : U; float4 col : C; float rad : D; uint kind : K; uint turns : T; uint id : SV_VertexID; };
+struct I { float4 r : R; float4 uv : U; float4 col : C; float rad : D; uint kind : K; uint turns : T; float4 look : L; uint id : SV_VertexID; };
 struct O { float4 p : SV_Position; float2 uv : U; float2 q : Q; nointerpolation float2 half_ : H;
-           nointerpolation float4 col : C; nointerpolation float rad : D; nointerpolation uint kind : K; };
+           nointerpolation float4 col : C; nointerpolation float rad : D; nointerpolation uint kind : K; nointerpolation float4 look : L; };
 O vs(I i) {
     float2 c = float2(i.id & 1, i.id >> 1);
     O o;
@@ -85,7 +85,7 @@ O vs(I i) {
     o.uv = i.uv.xy + t * i.uv.zw;
     o.half_ = i.r.zw / 2;
     o.q = (c - 0.5) * i.r.zw;
-    o.col = i.col; o.rad = i.rad; o.kind = i.kind;
+    o.col = i.col; o.rad = i.rad; o.kind = i.kind; o.look = i.look;
     return o;
 }
 Texture2D a : register(t0); Texture2D b : register(t1); SamplerState s : register(s0);
@@ -100,6 +100,12 @@ float4 ps(O i) : SV_Target {
         float2 q = b.Sample(s, i.uv).rg - 0.501961;
         c.rgb = i.kind == 2 ? float3(y + 1.792741 * q.y, y - 0.213249 * q.x - 0.532909 * q.y, y + 2.112402 * q.x)
                             : float3(y + 1.596027 * q.y, y - 0.391762 * q.x - 0.812968 * q.y, y + 2.017232 * q.x);
+    }
+    if (i.kind >= 2 && any(i.look)) {
+        c.rgb = saturate(c.rgb * float3(1 + 0.25 * i.look.w, 1, 1 - 0.25 * i.look.w));
+        c.rgb = pow(c.rgb, exp2(-i.look.x));
+        c.rgb = saturate((c.rgb - 0.5) * (1 + 0.75 * i.look.y) + 0.5);
+        c.rgb = lerp(dot(c.rgb, float3(0.2126, 0.7152, 0.0722)).xxx, c.rgb, 1 + i.look.z);
     }
     c.a *= cover;
     return float4(saturate(c.rgb) * c.a, c.a);
@@ -123,8 +129,9 @@ static int32_t make_shaders() {
             {"C", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(ReQuad, color), PI, 1},
             {"D", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(ReQuad, radius), PI, 1},
             {"K", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(ReQuad, kind), PI, 1},
-            {"T", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(ReQuad, turns), PI, 1}};
-        if (SUCCEEDED(hr)) hr = g_dev->CreateInputLayout(el, 6, v->GetBufferPointer(), v->GetBufferSize(), g_layout.put());
+            {"T", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(ReQuad, turns), PI, 1},
+            {"L", 0, DXGI_FORMAT_R8G8B8A8_SNORM, 0, offsetof(ReQuad, look), PI, 1}};
+        if (SUCCEEDED(hr)) hr = g_dev->CreateInputLayout(el, 7, v->GetBufferPointer(), v->GetBufferSize(), g_layout.put());
     }
     FreeLibrary(lib);  // the compiler is large and is not needed again
     return SUCCEEDED(hr) ? RE_OK : fail("shader", hr);

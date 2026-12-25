@@ -13,4 +13,10 @@ for name in ("dissolve", "black"):
     ok = len(level) == 120 and off <= 3
     bad += not ok
     print(f"{name}: {len(level)} frames, brightness at most {off:.1f} of 255 off: {'ok' if ok else 'WRONG'}")
+# look.mp4 is in color for one second, then gray.
+raw = subprocess.run(["ffmpeg", "-v", "error", "-i", "look.mp4", "-vf", "extractplanes=u", "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+color = np.abs(np.frombuffer(raw, np.uint8).reshape(-1, 640 * 360).astype(float) - 128).mean(axis=1)
+ok = len(color) == 60 and color[:30].min() > 20 and color[30:].max() < 1.5
+bad += not ok
+print(f"gray from the second clip on: {color[:30].min():.1f}, then {color[30:].max():.1f}: {'ok' if ok else 'WRONG'}")
 sys.exit(bad)

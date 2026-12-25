@@ -10,7 +10,7 @@ use crate::platform;
 use crate::platform::{Event, Lines, Quad};
 use crate::player::Player;
 use crate::project::{joined, Project};
-use crate::sequence::{captions, music, plan};
+use crate::sequence::{captions, look, music, plan, Plan};
 use crate::timeline::*;
 use crate::title::Titles;
 use std::io::Write;
@@ -36,6 +36,8 @@ enum Drag {
     /// A title on the picture: `now` is its middle, and `dx`, `dy` are from the mouse to it.
     Place { id: u32, now: (i32, i32), dx: f32, dy: f32, x: f32, y: f32, moved: bool, again: bool },
     Size { now: u32 },
+    /// One of the four numbers of a clip's colors, and all of them as they would be.
+    Look { which: usize, now: Look },
     /// How long a transition takes.
     Length { now: i64 },
 }
@@ -51,6 +53,8 @@ struct Typing {
     half: u32,
 }
 const COLORS: [u32; 8] = [0xFF_FFFF, 0x10_1010, 0xFF_D60A, 0xFF_3B30, 0xFF_6FB5, 0x32_ADE6, 0x34_C759, 0xFF_9500];
+/// Ready-made colors.
+const FILTERS: [(&str, Look); 4] = [("Đen trắng", [0, 10, -100, 0]), ("Ấm", [5, 0, 10, 45]), ("Lạnh", [0, 5, 0, -45]), ("Rực", [5, 20, 45, 0])];
 /// The speeds that the slider stops at, the usual one in the middle.
 const SPEEDS: [u32; 19] = [25, 30, 40, 50, 60, 70, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 350, 400];
 #[derive(Clone, Copy, PartialEq)]
@@ -97,6 +101,10 @@ pub struct Editor {
     title: Option<u32>,
     /// The id of the clip whose transition is selected, alone too.
     join: Option<u32>,
+    /// The colors of the clip that is selected are in place of the files.
+    coloring: bool,
+    /// Those that the player has.
+    looks: Vec<Look>,
     typing: Option<Typing>,
     titles: Titles,
     /// Where the frame and the text field are in the window.
@@ -129,7 +137,7 @@ impl Editor {
         let recovery = match dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.rtedit", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
-            loaded: 0, selected: None, sound: None, title: None, join: None, typing: None, titles: Titles::new(),
+            loaded: 0, selected: None, sound: None, title: None, join: None, coloring: false, looks: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None,
             toast: None, recovery, changed: None, recovered: 0, heading: String::new(), quit: false,
@@ -360,11 +368,25 @@ impl Editor {
         self.play(time);
     }
     fn play(&mut self, time: i64) {
+        self.looks = self.looks_now();
+        let all = self.plan();
+        self.player.load(all, music(&self.project), to_100ns(time));
+    }
+    /// A clip's colors, with what is being done to them.
+    fn look_now(&self, at: usize) -> Look {
+        match self.drag { Drag::Look { now, .. } if self.selected == Some(at) => now, _ => self.project.track.clips[at].look }
+    }
+    fn looks_now(&self) -> Vec<Look> { (0..self.project.track.clips.len()).map(|i| self.look_now(i)).collect() }
+    fn plan(&self) -> Plan {
         let mut all = plan(&self.project);
+        if let Drag::Look { now, .. } = self.drag { if let Some(at) = self.selected {
+            let id = self.project.track.clips[at].id;
+            for r in all.runs.iter_mut() { for s in Arc::make_mut(r).iter_mut() { if s.clip == id { s.look = look(&now); } } }
+        } }
         for r in all.runs.iter_mut() {
             for s in Arc::make_mut(r).iter_mut() { if let Some(l) = self.light.iter().find(|l| l.0 == s.path) { s.light = Some(l.1.clone()); } }
         }
-        self.player.load(all, music(&self.project), to_100ns(time));
+        all
     }
     /// Those that aren't ready are asked for again when it is started again.
     fn stop_lights(&mut self) {
@@ -433,7 +455,7 @@ impl Editor {
             None => self.say(if self.project.track.clips.is_empty() { "Thêm video trước, rồi đặt nhạc bên dưới" } else { "Không còn chỗ cho nhạc ở đây" }),
         }
     }
-    fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.sound = sound; self.title = title; self.join = None; }
+    fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.sound = sound; self.title = title; self.join = None; self.coloring = self.coloring && clip.is_some(); }
     fn chosen_title(&self) -> Option<Title> { Some(self.title_now(self.project.track.title(self.title?)?)) }
     /// A title as it is to be shown, with what is being done to it.
     fn title_now(&self, at: usize) -> Title {
@@ -723,7 +745,7 @@ impl Editor {
         self.preview(Rect::new(side, bar, w - side, h - bar - foot));
         self.field = Rect::new(0.0, 0.0, 0.0, 0.0);
         let panel = Rect::new(0.0, bar, side, h - bar - foot);
-        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else { self.media(panel); }
+        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else if self.coloring && self.selected.is_some() { self.color_panel(panel); } else { self.media(panel); }
         self.timeline(Rect::new(0.0, h - foot, w, foot));
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
@@ -778,6 +800,11 @@ impl Editor {
             let stage = Rect::new((view.x + (view.w - fw * s) / 2.0).floor(), (view.y + (view.h - fh * s) / 2.0).floor(), (fw * s).floor(), (fh * s).floor());
             self.stage = stage;
             self.canvas.rect(stage, 0xFF00_0000, 0.0);
+            if self.project.played == self.loaded && self.looks != self.looks_now() { // no more than the colors
+                self.looks = self.looks_now();
+                let all = self.plan();
+                self.player.recolor(all);
+            }
             if !self.player.draw(&mut self.canvas.quads, stage.x, stage.y, stage.w, stage.h) { self.canvas.centered("Thiếu file", 16.0, stage, WARN); }
             self.stage_titles(r);
         }
@@ -785,6 +812,10 @@ impl Editor {
         if !self.project.track.clips.is_empty() {
             let tall = self.project.tall();
             if self.canvas.button(Rect::new(r.x + 8.0 * k, y, 60.0 * k, 30.0 * k), if tall { "9:16" } else { "16:9" }, "Đổi khung ngang hoặc dọc", true, false) { self.project.set_tall(!tall); }
+        }
+        if let Some(at) = self.selected {
+            let on = self.coloring || self.project.track.clips[at].look != PLAIN;
+            if self.canvas.button(Rect::new(r.x + 76.0 * k, y, 56.0 * k, 30.0 * k), "Màu", "Chỉnh màu của clip đã chọn", true, on) { self.coloring = !self.coloring; }
         }
         let playing = self.player.playing();
         let some = self.player.duration() > 0;
@@ -872,7 +903,7 @@ impl Editor {
             if all { self.canvas.rect(Rect::new(inner.x, inner.y, w, shown), 0x80E0_B43A, 2.0 * k); }
             if shown > 0.0 {
                 self.canvas.quads.push(Quad { x: inner.x.floor(), y: inner.y.floor(), w, h: shown, u: 0.0, v: scroll / h, uw: 1.0, vh: shown / h,
-                    color: TEXT, radius: 0.0, kind: 1, turns: 0, tex });
+                    color: TEXT, radius: 0.0, kind: 1, turns: 0, tex, look: [0; 4], none: 0 });
             }
         }
         if writing && !all { self.canvas.rect(Rect::new((inner.x + cx).floor(), inner.y + cy - scroll, if k > 1.5 { 2.0 } else { 1.0 }, ch), TEXT, 0.0); }
@@ -936,6 +967,43 @@ impl Editor {
             if half * 2 < j.len { self.canvas.label(&format!("Clip ngắn nên chỉ dài được {}", seconds(half * 2)), 12.0, r.x + 12.0 * k, r.y + 196.0 * k, r.w - 24.0 * k, DIM); }
         }
     }
+    /// In place of the files: the colors of the clip that is selected.
+    fn color_panel(&mut self, r: Rect) {
+        let k = self.canvas.k;
+        let at = match self.selected { Some(i) => i, None => return };
+        let now = self.look_now(at);
+        self.canvas.rect(r, PANEL, 0.0);
+        self.canvas.label("Màu", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), "Xong", "Trở lại các file", true, true) { self.coloring = false; return; }
+        for (i, name) in ["Sáng", "Tương phản", "Đậm màu", "Ấm, lạnh"].iter().enumerate() {
+            let y = r.y + (60.0 + i as f32 * 25.0) * k;
+            self.canvas.label(name, 12.0, r.x + 12.0 * k, y, 74.0 * k, DIM);
+            let line = Rect::new(r.x + 92.0 * k, y - 2.0 * k, 140.0 * k, 4.0 * k);
+            let mid = line.x + line.w / 2.0;
+            let x = mid + line.w / 2.0 * now[i] as f32 / 100.0;
+            self.canvas.rect(line, RAISED, 2.0 * k);
+            self.canvas.rect(Rect::new(if x < mid { x } else { mid }, line.y, (x - mid).abs(), line.h), ACCENT, 0.0);
+            self.canvas.rect(Rect::new(mid, line.y - 3.0 * k, k, 10.0 * k), RAISED, 0.0);
+            self.canvas.rect(Rect::new(x - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
+            self.canvas.label(&format!("{}{}", if now[i] > 0 { "+" } else if now[i] < 0 { "−" } else { "" }, now[i].abs()), 12.0, line.x + line.w + 14.0 * k, y, 40.0 * k, TEXT);
+            let grip = Rect::new(line.x - 8.0 * k, y - 12.0 * k, line.w + 16.0 * k, 24.0 * k);
+            if self.canvas.over(grip) { self.canvas.cursor = 2; }
+            if self.canvas.click(grip) { self.drag = Drag::Look { which: i, now }; }
+        }
+        let wide = (r.w - 24.0 * k - 18.0 * k) / 4.0;
+        for (i, (name, look)) in FILTERS.iter().enumerate() {
+            let b = Rect::new(r.x + 12.0 * k + i as f32 * (wide + 6.0 * k), r.y + 156.0 * k, wide, 30.0 * k);
+            if self.canvas.button(b, name, "", true, now == *look) { self.set_look(at, *look); }
+        }
+        let y = r.y + 194.0 * k;
+        let half = (r.w - 30.0 * k) / 2.0;
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, y, half, 30.0 * k), "Về mặc định", "", now != PLAIN, false) { self.set_look(at, PLAIN); }
+        let n = self.project.track.clips.len();
+        if self.canvas.button(Rect::new(r.x + 18.0 * k + half, y, half, 30.0 * k), "Cho mọi clip", "Dùng màu này cho mọi clip", n > 1, false) {
+            if self.project.run(Edit::SetLooks { at: 0, looks: vec![now; n] }) { self.say("Đã dùng cho mọi clip"); }
+        }
+    }
+    fn set_look(&mut self, at: usize, look: Look) { self.project.run(Edit::SetLooks { at, looks: vec![look] }); }
     /// A click on the button between two clips: puts a transition there, or selects the one that is there.
     fn press_join(&mut self, at: usize) {
         let c = self.project.track.clips[at];
@@ -966,7 +1034,7 @@ impl Editor {
             let clipped = self.canvas.my < top || self.canvas.my >= r.y + r.h;
             self.canvas.rect(card, 0xFF00_0000, 6.0 * k);
             let tex = self.picture(id, 0, 1);
-            if tex != 0 { self.canvas.picture(tex, card, 0.0, 1.0, 6.0 * k); }
+            if tex != 0 { self.canvas.picture(tex, card, 0.0, 1.0, 6.0 * k, [0; 4]); }
             let length = time(self.project.media[i].duration);
             let lw = self.canvas.width(&length, 11.0);
             let badge = Rect::new(x + tw - lw - 12.0 * k, y + th - 20.0 * k, lw + 8.0 * k, 16.0 * k);
@@ -1317,7 +1385,7 @@ impl Editor {
                 let w = if room < tile { room } else { tile };
                 let into = ((x - x0) / k / self.zoom) as f64 * TICKS as f64;
                 let tex = self.picture(c.media, c.from + span(into as i64, c.speed), duration);
-                if tex != 0 && w >= 1.0 { self.canvas.picture(tex, Rect::new(x, strip.y, w, strip.h), 0.0, w / tile, 0.0); }
+                if tex != 0 && w >= 1.0 { self.canvas.picture(tex, Rect::new(x, strip.y, w, strip.h), 0.0, w / tile, 0.0, look(&self.look_now(i))); }
                 x += tile;
             }
             let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
@@ -1472,6 +1540,13 @@ impl Editor {
                 self.drag = Drag::Size { now: MIN_SIZE + (part * ((MAX_SIZE - MIN_SIZE) / 5) as f32 + 0.5) as u32 * 5 };
                 self.canvas.cursor = 2;
             }
+            Drag::Look { which, now } => {
+                let mut now = now;
+                let x = (limit((mx / k - 92.0) / 140.0, 0.0, 1.0) * 200.0).round() as i32 - 100;
+                now[which] = if x.abs() < 4 { 0 } else { x };
+                self.drag = Drag::Look { which, now };
+                self.canvas.cursor = 2;
+            }
             Drag::Length { .. } => {
                 let part = limit((mx / k - 72.0) / 144.0, 0.0, 1.0);
                 let steps = ((MAX_JOIN - MIN_JOIN) / (GRID * 6)) as f32;
@@ -1497,7 +1572,7 @@ impl Editor {
                     let r = Rect::new(mx - 64.0 * k, my - 36.0 * k, 128.0 * k, 72.0 * k);
                     let tex = self.picture(id, 0, 1);
                     self.canvas.rect(r.inset(-2.0 * k), ACCENT, 7.0 * k);
-                    if tex != 0 { self.canvas.picture(tex, r, 0.0, 1.0, 5.0 * k); }
+                    if tex != 0 { self.canvas.picture(tex, r, 0.0, 1.0, 5.0 * k, [0; 4]); }
                     if on_timeline { if as_music { self.mark_music(mx); } else { self.mark(mx); } }
                 }
             }
@@ -1560,6 +1635,7 @@ impl Editor {
                     self.project.run(Edit::SetTitle { title: Title { x: now.0, y: now.1, ..t } });
                 } else if again { self.type_into(id); }
             }
+            Drag::Look { now, .. } => { if keep { if let Some(at) = self.selected { self.set_look(at, now); } } }
             Drag::Length { now } => {
                 if !keep { return; }
                 if let Some((at, j)) = self.chosen_join() { self.project.run(Edit::SetJoin { at, join: Some(Join { len: now, ..j }) }); }

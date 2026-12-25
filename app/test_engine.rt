@@ -453,7 +453,7 @@ fn caching() {
     let c = cache::Cache::open("cache_test").unwrap();
     std::fs::write("cache_test\\v.mp4", "one").unwrap();
     let mut quads = Vec::new();
-    quads.push(platform::Quad { x: 0.0, y: 0.0, w: 80.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFF10_2030, radius: 0.0, kind: 0, turns: 0, tex: 0 });
+    quads.push(platform::Quad { x: 0.0, y: 0.0, w: 80.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFF10_2030, radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], none: 0 });
     let tex = platform::render(&quads, cache::W, cache::H, 0xFF00_0000).unwrap();
     let p = platform::pixels(tex, cache::W, cache::H).unwrap();
     assert!(p.len() == cache::BYTES && p[..4] == [0x10, 0x20, 0x30, 255] && p[100 * 4..100 * 4 + 4] == [0, 0, 0, 255]);
@@ -651,6 +651,39 @@ fn joins() {
         }
     }
 }
+/// The GPU changes colors by the formula, and leaves them alone when there is nothing to change.
+fn looks() {
+    let mut data = vec![255u8; cache::BYTES];
+    for i in 0..cache::BYTES / 4 { data[i * 4] = (i * 7 % 256) as u8; data[i * 4 + 1] = (i / 3 % 256) as u8; data[i * 4 + 2] = (i * 31 / 5 % 256) as u8; }
+    let tex = platform::texture(&data, cache::W, cache::H).unwrap();
+    let mut worst = 0.0f64;
+    for l in [[0, 0, 0, 0], [60, 0, 0, 0], [-60, 0, 0, 0], [0, 80, 0, 0], [0, -80, 0, 0], [0, 0, 100, 0], [0, 0, -100, 0], [0, 0, 0, 100], [0, 0, 0, -100], [30, -40, 50, -60]] {
+        let mut quads = Vec::new();
+        quads.push(platform::Quad { x: 0.0, y: 0.0, w: 160.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 4, turns: 0, tex, look: sequence::look(&l), none: 0 });
+        let t = platform::render(&quads, 160, 90, 0xFF00_0000).unwrap();
+        let got = platform::pixels(t, 160, 90).unwrap();
+        platform::free_texture(t);
+        if l == [0, 0, 0, 0] { assert!(got == data); continue; }
+        let f = |i: usize| sequence::look(&l)[i] as f64 / 127.0;
+        for i in 0..data.len() / 4 {
+            let mut c = [data[i * 4 + 2] as f64 / 255.0 * (1.0 + 0.25 * f(3)), data[i * 4 + 1] as f64 / 255.0, data[i * 4] as f64 / 255.0 * (1.0 - 0.25 * f(3))];
+            for x in c.iter_mut() { *x = ((x.min(1.0).powf((-f(0)).exp2()) - 0.5) * (1.0 + 0.75 * f(1)) + 0.5).max(0.0).min(1.0); }
+            let gray = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+            for k in 0..3 { let want = (gray + (c[k] - gray) * (1.0 + f(2))).max(0.0).min(1.0) * 255.0; worst = worst.max((got[i * 4 + 2 - k] as f64 - want).abs()); }
+        }
+    }
+    platform::free_texture(tex);
+    println!("colors at most {:.2} of 255 from the formula", worst);
+    assert!(worst <= 1.5);
+    // Each clip has its own, in the preview's drawing and in an export.
+    let mut p = Project::new();
+    let n = add(&mut p, "media/ntsc.mp4");
+    for i in 0..2 { assert!(p.insert_media(n, i) && p.run(Edit::Trim { at: i, from: 0, len: TICKS })); }
+    assert!(p.run(Edit::SetLooks { at: 1, looks: vec![[0, 0, -100, 0]] }));
+    let e = Export::start(plan(&p), music(&p), captions(&p), "look.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
+}
 /// A tone that dissolves goes away along a quarter of a circle, so that two would stay as loud together.
 fn joined_sound() {
     for kind in [Kind::Dissolve, Kind::Black] {
@@ -771,7 +804,7 @@ fn main() {
     if on("titles") { with_titles(); }
     if on("sync") { with_speeds("sync"); }
     if on("voice") { with_speeds("voice"); }
-    if on("joins") { joins(); joined_sound(); }
+    if on("joins") { joins(); joined_sound(); looks(); }
     if on("joined") { joins_played(); }
     if on("losing") { losing(); }
     if on("light") { light_copies(); }

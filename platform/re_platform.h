@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define RE_API extern "C" __declspec(dllexport)
-#define RE_ABI 8
+#define RE_ABI 9
 
 enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6, RE_LOST = -7 };
 
@@ -15,8 +15,10 @@ enum {
 };
 struct ReEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; float wheel; };
 
+// look, for videos and pictures: how much brighter, richer in contrast, more colorful and warmer, each from -127 to 127.
 // kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601, 4 picture. color is 0xAABBGGRR; of a video only the alpha counts.
-struct ReQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex; };
+struct ReQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex;
+    int8_t look[4]; uint32_t none; };
 
 struct ReFrame { uint64_t tex; int64_t pts, dur; uint32_t w, h, tex_w, tex_h; };
 struct ReMediaInfo { int64_t duration; uint32_t w, h, fps_num, fps_den, turns, hardware; };
