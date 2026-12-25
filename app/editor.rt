@@ -4,6 +4,7 @@
 use crate::cache::Cache;
 use crate::canvas::*;
 use crate::export::{Export, Outcome, Size};
+use crate::light::Lights;
 use crate::loader::{Answer, Job, Loader, PEAKS};
 use crate::platform;
 use crate::platform::{Event, Lines, Quad};
@@ -75,6 +76,13 @@ pub struct Editor {
     pub player: Player,
     loader: Loader,
     cache: Option<Cache>,
+    /// Makes light copies, but not while exporting or measuring.
+    lights: Option<Lights>,
+    measuring: bool,
+    /// The paths that were asked for, and those of the copies that are there.
+    asked: Vec<String>,
+    light: Vec<(String, String)>,
+    percent: Option<u32>,
     path: Option<String>,
     saved: u64,
     /// The revision that the player has.
@@ -115,15 +123,15 @@ impl Editor {
         let cache = match &dir { Some(d) => Cache::open(&format!("{}\\cache", d)), None => None };
         let recovery = match dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.rtedit", d)), _ => None };
         Editor {
-            canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, path: None, saved: 0,
+            canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
             loaded: 0, selected: None, sound: None, title: None, typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None,
             toast: None, recovery, changed: None, recovered: 0, heading: String::new(), quit: false,
         }
     }
-    /// While measuring, what the user may have there to recover is left alone.
-    pub fn no_recovery(&mut self) { self.recovery = None; }
+    /// What the user may have there to recover is left alone, and nothing is done on the side.
+    pub fn measure(&mut self) { self.recovery = None; self.measuring = true; }
     pub fn offer_recovery(&mut self) {
         let path = match &self.recovery { Some(p) => p.clone(), None => return };
         if let Ok(text) = std::fs::read_to_string(&path) {
@@ -151,6 +159,8 @@ impl Editor {
         // What was asked for the other project would come back with ids that mean something else in this one.
         self.waiting.clear();
         self.loader = Loader::new(self.cache.clone());
+        self.stop_lights();
+        self.light.clear();
         self.saved = self.project.revision;
         self.pick(None, None, None);
         self.typing = None;
@@ -185,6 +195,7 @@ impl Editor {
         let (now, playing) = (self.playhead(), self.player.playing());
         let exporting = self.export.take().is_some();
         let reading = !self.waiting.is_empty();
+        self.stop_lights();
         self.dialog = Dialog::None;
         self.player = Player::new();
         self.waiting.clear();
@@ -341,7 +352,41 @@ impl Editor {
     fn playhead(&self) -> i64 { from_100ns(self.player.now()) }
     fn reload(&mut self, time: i64) {
         self.loaded = self.project.played;
-        self.player.load(segments(&self.project), music(&self.project), to_100ns(time));
+        self.play(time);
+    }
+    fn play(&mut self, time: i64) {
+        let mut all = segments(&self.project);
+        for s in all.iter_mut() { if let Some(l) = self.light.iter().find(|l| l.0 == s.path) { s.light = Some(l.1.clone()); } }
+        self.player.load(all, music(&self.project), to_100ns(time));
+    }
+    /// Those that aren't ready are asked for again when it is started again.
+    fn stop_lights(&mut self) {
+        self.lights = None;
+        self.asked.clear();
+        self.percent = None;
+    }
+    /// Has light copies made, and shows those that are ready. Returns whether the picture is out of date.
+    fn lighten(&mut self) -> bool {
+        if self.measuring || self.export.is_some() { return false; }
+        if self.lights.is_none() { if let Some(c) = &self.cache { self.lights = Some(Lights::new(c.clone())); } }
+        let l = match &self.lights { Some(l) => l, None => return false };
+        for m in self.project.media.iter() {
+            if m.missing || m.w == 0 || self.asked.contains(&m.path) || self.light.iter().any(|l| l.0 == m.path) { continue; }
+            self.asked.push(m.path.clone());
+            l.want(&m.path);
+        }
+        let idle = if let Drag::None = self.drag { !self.player.playing() } else { false };
+        l.hold(!idle);
+        let percent = l.percent();
+        let dirty = percent != self.percent;
+        self.percent = percent;
+        if !idle { return dirty; }
+        let ready = l.ready();
+        if ready.is_empty() { return dirty; }
+        for r in ready { self.light.push(r); }
+        let t = self.playhead();
+        self.play(t);
+        true
     }
     fn split(&mut self) {
         let t = to_grid(self.playhead());
@@ -591,6 +636,7 @@ impl Editor {
     }
     pub fn export_to(&mut self, path: &str) {
         self.shape();
+        self.stop_lights(); // there is only one encoder
         self.export = Some(Export::start(segments(&self.project), music(&self.project), captions(&self.project), path, self.size));
         self.dialog = Dialog::Exporting;
     }
@@ -606,6 +652,7 @@ impl Editor {
         if self.project.played != self.loaded {
             if let Drag::Trim { .. } = self.drag {} else { let t = self.playhead(); self.reload(t); dirty = true; }
         }
+        if self.lighten() { dirty = true; }
         for s in self.project.track.music.iter() {
             let id = s.media;
             if self.waves.iter().any(|w| w.media == id) { continue; }
@@ -683,7 +730,12 @@ impl Editor {
         if self.canvas.button(b(12.0, 52.0), "Mở", "Mở project (Ctrl+O)", true, false) { self.choose_project(); }
         if self.canvas.button(b(70.0, 52.0), "Lưu", "Lưu project (Ctrl+S)", true, false) { self.save(false); }
         let name = format!("{}{}", self.name(), if self.unsaved() { " *" } else { "" });
-        self.canvas.label(&name, 13.0, 136.0 * k, r.h / 2.0, r.w - 420.0 * k, DIM);
+        let room = r.w - 420.0 * k;
+        self.canvas.label(&name, 13.0, 136.0 * k, r.h / 2.0, room, DIM);
+        if let Some(p) = self.percent {
+            let used = self.canvas.width(&name, 13.0) + 24.0 * k;
+            self.canvas.label(&format!("Đang tạo bản xem nhẹ {}%", p), 12.0, 136.0 * k + used, r.h / 2.0, room - used, DIM);
+        }
         let right = r.w / k;
         let (undo, redo) = (self.project.history.can_undo(), self.project.history.can_redo());
         if self.canvas.button(b(right - 272.0, 80.0), "Hoàn tác", "Hoàn tác (Ctrl+Z)", undo, false) { self.history(true); }
@@ -1275,7 +1327,7 @@ impl Editor {
                 let now = *c;
                 if (mx - x).abs() > 1.0 && !self.canvas.released {
                     let t = if left { start } else { start + now.len - GRID };
-                    self.player.load(segments(&self.project), music(&self.project), to_100ns(t));
+                    self.play(t);
                 }
                 let s = format!("{}  ({}{})", time(now.len), if now.len < old.len { "−" } else { "+" }, time((now.len - old.len).abs()));
                 let w = self.canvas.width(&s, 12.0) + 16.0 * k;

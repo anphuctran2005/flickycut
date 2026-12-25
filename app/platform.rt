@@ -11,6 +11,7 @@ pub const KEY: u32 = 7;
 pub const CHAR: u32 = 8;
 pub const DROP: u32 = 9;
 
+pub const END: i32 = -4;
 pub const NO_STREAM: i32 = -5;
 
 #[repr(C)]
@@ -54,6 +55,8 @@ unsafe extern "C" {
     fn re_set_title(text: *const u8, len: usize);
     fn re_set_cursor(kind: u32);
     fn re_texture_render(quads: *const Quad, n: usize, w: u32, h: u32, clear: u32, tex: *mut u64) -> i32;
+    fn re_media_key_gap(media: u64, time: i64, gap: *mut i64) -> i32;
+    fn re_light_begin(path: *const u8, len: usize, w: u32, h: u32, fps: u32, bitrate: u32, keys: u32) -> i32;
     fn re_export_begin(path: *const u8, len: usize, w: u32, h: u32, fps: u32, bitrate: u32, hardware: *mut u32) -> i32;
     fn re_export_video(quads: *const Quad, n: usize, time: i64, duration: i64) -> i32;
     fn re_export_audio(data: *const f32, frames: u32, time: i64) -> i32;
@@ -91,7 +94,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { re_abi_version() == 7 } }
+pub fn version_ok() -> bool { unsafe { re_abi_version() == 8 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { re_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { re_restore() == 0 } }
@@ -182,6 +185,10 @@ pub fn export_begin(path: &str, w: u32, h: u32, fps: u32, bitrate: u32) -> Optio
     let mut hw = 0u32;
     let r = unsafe { re_export_begin(path.as_ptr(), path.len(), w, h, fps, bitrate, &mut hw) };
     if r == 0 { Some(hw == 1) } else { None }
+}
+/// Begins a video without sound that has a key frame every `keys` frames. The rest is as for an export.
+pub fn light_begin(path: &str, w: u32, h: u32, fps: u32, bitrate: u32, keys: u32) -> bool {
+    unsafe { re_light_begin(path.as_ptr(), path.len(), w, h, fps, bitrate, keys) == 0 }
 }
 pub fn export_video(quads: &Vec<Quad>, time: i64, duration: i64) -> bool {
     unsafe { re_export_video(quads.as_ptr(), quads.len(), time, duration) == 0 }
@@ -302,6 +309,12 @@ impl Media {
         unsafe { re_media_info(self.handle.get(), &mut i); }
         if let Some(p) = &self.mp3 { i.duration = p.index.duration(); }
         i
+    }
+    /// How far the key frames around a time are from each other. 0 if that isn't known.
+    pub fn key_gap(&self, time: i64) -> i64 {
+        let mut g = 0i64;
+        unsafe { re_media_key_gap(self.handle.get(), time + self.shift.get(), &mut g); }
+        g
     }
     pub fn seek(&self, time: i64) -> bool {
         if self.mp3.is_some() { return self.open_part(time) == 0; }

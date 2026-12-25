@@ -151,6 +151,27 @@ RE_API int32_t re_media_info(uint64_t h, ReMediaInfo* out) {
     *out = m->info;
     return RE_OK;
 }
+RE_API int32_t re_media_key_gap(uint64_t h, int64_t time, int64_t* gap) {
+    *gap = 0;
+    Media* m = find(h);
+    if (!m) return RE_BAD_HANDLE;
+    if (!m->keys) return RE_OK;
+    PROPVARIANT v, before, after;
+    PropVariantInit(&v);
+    PropVariantInit(&before);
+    PropVariantInit(&after);
+    v.vt = VT_I8;
+    v.hVal.QuadPart = time;
+    if (SUCCEEDED(m->keys->GetNearestKeyFrames(&GUID_NULL, &v, &before, &after)) && before.vt == VT_I8) {
+        // On a key frame both are that one, which says nothing. After the last there is no other
+        int64_t end = after.vt == VT_I8 ? after.hVal.QuadPart : m->info.duration;
+        if (end <= before.hVal.QuadPart && time > end + 1000000) end = m->info.duration;  // or the last one twice
+        *gap = end > before.hVal.QuadPart ? end - before.hVal.QuadPart : 0;
+    }
+    PropVariantClear(&before);
+    PropVariantClear(&after);
+    return RE_OK;
+}
 RE_API int32_t re_media_seek(uint64_t h, int64_t time) {
     Media* m = find(h);
     if (!m) return RE_BAD_HANDLE;

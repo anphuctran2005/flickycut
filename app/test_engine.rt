@@ -4,6 +4,7 @@
 mod cache;
 mod export;
 mod json;
+mod light;
 mod mixer;
 mod mp3;
 mod mp4;
@@ -484,6 +485,107 @@ fn caching() {
     assert!(c.load("cache_test\\v.mp4", 2).is_none() && std::fs::metadata("cache_test\\v.mp4").is_ok());
     let _ = std::fs::remove_dir_all("cache_test");
 }
+/// Every frame of a copy is there, at its time.
+fn alike(path: &str, copy: &str) {
+    let (a, b) = (platform::Media::open(path, 1).ok().unwrap(), platform::Media::open(copy, 1).ok().unwrap());
+    let small = |f: platform::Frame, turns: u32| {
+        let mut quads = Vec::new();
+        quads.push(sequence::Pic { frame: f, since: 0, at: 0, until: 1, turns }.fit(0.0, 0.0, 160.0, 90.0).unwrap());
+        let t = platform::render(&quads, 160, 90, 0xFF00_0000).unwrap();
+        let p = platform::pixels(t, 160, 90).unwrap();
+        platform::free_texture(t);
+        p
+    };
+    let (ia, ib) = (a.info(), b.info());
+    let (mut count, mut off, mut differ) = (0, 0, 0.0f64);
+    loop {
+        let (x, y) = match (a.read_video(i64::MIN / 2), b.read_video(i64::MIN / 2)) { (Ok(x), Ok(y)) => (x, y), (Err(_), Err(_)) => break, _ => panic!("one has more frames after {}", count) };
+        off = off.max((x.pts - y.pts).abs());
+        if count % 10 == 0 {
+            let (p, q) = (small(x, ia.turns), small(y, ib.turns));
+            let mut sum = 0u64;
+            for i in 0..p.len() { sum += (p[i] as i64 - q[i] as i64).abs() as u64; }
+            differ = differ.max(sum as f64 / p.len() as f64);
+        }
+        platform::release(x.tex);
+        platform::release(y.tex);
+        count += 1;
+    }
+    let mut gap = 0;
+    for i in 0..40 { gap = gap.max(b.key_gap(ib.duration / 40 * i + SECOND / 7)); }
+    println!("{} frames, times at most {} us apart, colors {:.2} of 255, key frames {} ms apart, {}x{}", count, off / 10, differ, gap / 10_000, ib.w, ib.h);
+    assert!(count > 300 && off <= 10_000 && differ < 6.0 && gap <= SECOND / 2);
+}
+/// A light copy has the same pictures at the same times, and a seek in it is quick.
+fn light_copies() {
+    let _ = std::fs::remove_dir_all("light_test");
+    let c = cache::Cache::open("light_test").unwrap();
+    std::fs::write("light_test\\0.light.part", "left").unwrap();
+    for (path, want) in [("media/bench60.mp4", false), ("media/ntsc.mp4", false), ("media/sparse.mp4", true), ("media/uneven.mp4", true)] {
+        let m = platform::Media::open(path, 1).ok().unwrap();
+        let i = m.info();
+        println!("{}: {}x{} at {}/{}, key frames {} ms apart", path, i.w, i.h, i.fps_num, i.fps_den, m.key_gap(i.duration / 2 + SECOND / 7) / 10_000);
+        assert!(light::slow(&m) == want);
+    }
+    let path = "media/sparse.mp4";
+    let copy = c.light(path).unwrap();
+    // Held back it makes nothing, and when it ends early it leaves nothing.
+    let l = light::Lights::new(c.clone());
+    l.hold(true);
+    l.want(path);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(l.percent().is_none());
+    l.hold(false);
+    let start = Instant::now();
+    while l.percent().unwrap_or(0) < 5 { assert!(start.elapsed().as_secs() < 10); std::thread::sleep(std::time::Duration::from_millis(1)); }
+    let quit = Instant::now();
+    drop(l);
+    println!("stopped halfway in {} ms", quit.elapsed().as_millis());
+    assert!(std::fs::read_dir("light_test").unwrap().count() == 0);
+    let l = light::Lights::new(c.clone());
+    let start = Instant::now();
+    l.want("media/none.mp4");
+    l.want("media/bench60.mp4");
+    l.want(path);
+    let ready = loop {
+        let r = l.ready();
+        if !r.is_empty() { break r; }
+        assert!(start.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(ready.len() == 1 && ready[0].0.as_str() == path && ready[0].1 == copy && l.percent().is_none());
+    println!("a light copy of 11 s in {} ms, {} KB", start.elapsed().as_millis(), std::fs::metadata(&copy).unwrap().len() / 1000);
+    alike(path, &copy);
+    l.want("media/uneven.mp4");
+    let start = Instant::now();
+    while l.ready().is_empty() { assert!(start.elapsed().as_secs() < 30); std::thread::sleep(std::time::Duration::from_millis(5)); }
+    alike("media/uneven.mp4", &c.light("media/uneven.mp4").unwrap());
+    // In the player: a copy that is there, one that isn't, and one that comes while the file is open.
+    let mut p = Project::new();
+    let m = add(&mut p, path);
+    assert!(p.insert_media(m, 0));
+    let mut v = Player::new();
+    for light in [None, Some(copy.clone()), Some(String::from("light_test\\none"))] {
+        let mut all = segments(&p);
+        for s in all.iter_mut() { s.light = light.clone(); }
+        v.load(all, music(&p), 0);
+        let mut took = Vec::new();
+        for i in 0..30i64 {
+            let t = v.duration() / 31 * (i * 17 % 31);
+            let begin = Instant::now();
+            v.seek(t);
+            while !v.settled() { std::thread::sleep(std::time::Duration::from_micros(200)); v.advance(false); assert!(begin.elapsed().as_secs() < 5); }
+            took.push(begin.elapsed().as_millis());
+            let x = v.pic().unwrap();
+            assert!(x.frame.tex != 0 && x.at <= t + 1000 && t < x.until + 1000);
+        }
+        took.sort();
+        println!("seeks with {:?}: {} ms in the middle, {} at most", light, took[15], took[29]);
+    }
+    drop(v);
+    drop(l);
+    let _ = std::fs::remove_dir_all("light_test");
+}
 /// The sound device goes away while it plays, then all of them do, then one is back: the playhead goes on at its speed.
 fn losing() {
     let mut p = Project::new();
@@ -515,7 +617,7 @@ fn losing() {
     assert!(v.playing() && behind < 1_000);
 }
 
-/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing`, `scrubbing` and `losing`, which measure.
+/// With no name, everything. `tests/run.ps1` runs the parts next to each other, but for `playing`, `scrubbing`, `losing` and `light`, which measure.
 fn main() {
     let part = std::env::args().nth(1);
     let on = |name: &str| match &part { Some(p) => p.as_str() == name, None => true };
@@ -527,6 +629,7 @@ fn main() {
     if on("sync") { with_speeds("sync"); }
     if on("voice") { with_speeds("voice"); }
     if on("losing") { losing(); }
+    if on("light") { light_copies(); }
     if on("scrubbing") { scrubbing(); }
     if on("exporting") { exporting(&p); }
     if on("playing") { playing(&mut p); }

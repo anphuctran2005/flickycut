@@ -10,6 +10,7 @@
 static Com<IMFSinkWriter> g_writer;
 static Com<IMFVideoSampleAllocatorEx> g_pool;  // its size bounds the frames waiting for the encoder
 static DWORD g_video, g_audio;
+static const GUID NO_RATE = {0x2c0afa19, 0x7a97, 0x4d5a, {0x9e, 0xe8, 0x16, 0xd4, 0xfc, 0x51, 0x8d, 0x8c}};  // MF_XVP_DISABLE_FRC
 static uint32_t g_w, g_h;
 
 static HRESULT video_type(const GUID& format, uint32_t w, uint32_t h, uint32_t fps, Com<IMFMediaType>& t) {
@@ -33,7 +34,7 @@ static HRESULT audio_type(const GUID& format, uint32_t rate, Com<IMFMediaType>& 
     t->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, format == MFAudioFormat_PCM ? 4 : 1);
     return t->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate);
 }
-static HRESULT begin(const wchar_t* path, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, const char** step) {
+static HRESULT begin(const wchar_t* path, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t keys, const char** step) {
     Com<IMFAttributes> at, sa;
     Com<IMFMediaType> vo, vi, ao, ai;
     HRESULT hr;
@@ -51,13 +52,29 @@ static HRESULT begin(const wchar_t* path, uint32_t w, uint32_t h, uint32_t fps, 
     vo->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
     vo->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
     vo->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+    if (keys) vo->SetUINT32(MF_MT_MAX_KEYFRAME_SPACING, keys);
     if (FAILED(hr = g_writer->AddStream(vo.p, &g_video))) return hr;
     if (FAILED(hr = video_type(MFVideoFormat_ARGB32, w, h, fps, vi))) return hr;
     vi->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255);
-    if (FAILED(hr = g_writer->SetInputMediaType(g_video, vi.p, nullptr))) return hr;
+    Com<IMFAttributes> how;
+    if (keys) {
+        if (FAILED(hr = MFCreateAttributes(how.put(), 2))) return hr;
+        how->SetUINT32(CODECAPI_AVEncMPVGOPSize, keys);
+        how->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+    }
+    if (FAILED(hr = g_writer->SetInputMediaType(g_video, vi.p, how.p))) return hr;
+    // What turns the colors into the encoder's would also leave out and double frames until they come evenly.
+    Com<IMFSinkWriterEx> ex;
+    if (keys && SUCCEEDED(g_writer.as(ex))) for (DWORD i = 0; i < 4; i++) {
+        GUID kind;
+        Com<IMFTransform> t;
+        Com<IMFAttributes> a;
+        if (FAILED(ex->GetTransformForStream(g_video, i, &kind, t.put()))) break;
+        if (kind == MFT_CATEGORY_VIDEO_PROCESSOR && SUCCEEDED(t->GetAttributes(a.put()))) a->SetUINT32(NO_RATE, TRUE);
+    }
     *step = "AAC encoder";
-    if (FAILED(hr = audio_type(MFAudioFormat_AAC, 24000, ao)) || FAILED(hr = g_writer->AddStream(ao.p, &g_audio))) return hr;
-    if (FAILED(hr = audio_type(MFAudioFormat_PCM, 192000, ai)) || FAILED(hr = g_writer->SetInputMediaType(g_audio, ai.p, nullptr))) return hr;
+    if (!keys && (FAILED(hr = audio_type(MFAudioFormat_AAC, 24000, ao)) || FAILED(hr = g_writer->AddStream(ao.p, &g_audio)))) return hr;
+    if (!keys && (FAILED(hr = audio_type(MFAudioFormat_PCM, 192000, ai)) || FAILED(hr = g_writer->SetInputMediaType(g_audio, ai.p, nullptr)))) return hr;
     *step = "frames for the encoder";
     if (FAILED(hr = MFCreateVideoSampleAllocatorEx(__uuidof(IMFVideoSampleAllocatorEx), (void**)g_pool.put()))) return hr;
     if (FAILED(hr = g_pool->SetDirectXManager(media_manager())) || FAILED(hr = MFCreateAttributes(sa.put(), 2))) return hr;
@@ -68,13 +85,22 @@ static HRESULT begin(const wchar_t* path, uint32_t w, uint32_t h, uint32_t fps, 
     return g_writer->BeginWriting();
 }
 
+RE_API int32_t re_light_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t keys) {
+    com_thread();
+    re_export_abort();
+    const char* step = "";
+    g_w = w; g_h = h;
+    HRESULT hr = begin(widen(path, len).c_str(), w, h, fps, bitrate, keys ? keys : 1, &step);
+    if (FAILED(hr)) { re_export_abort(); return fail(step, hr); }
+    return RE_OK;
+}
 RE_API int32_t re_export_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t* hardware) {
     com_thread();
     re_export_abort();
     *hardware = 0;
     const char* step = "";
     g_w = w; g_h = h;
-    HRESULT hr = begin(widen(path, len).c_str(), w, h, fps, bitrate, &step);
+    HRESULT hr = begin(widen(path, len).c_str(), w, h, fps, bitrate, 0, &step);
     if (FAILED(hr)) { re_export_abort(); return fail(step, hr); }
     Com<IMFSinkWriterEx> ex;
     if (SUCCEEDED(g_writer.as(ex))) for (DWORD i = 0; i < 4; i++) {

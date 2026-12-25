@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define RE_API extern "C" __declspec(dllexport)
-#define RE_ABI 7
+#define RE_ABI 8
 
 enum { RE_OK = 0, RE_FAIL = -1, RE_BAD_HANDLE = -2, RE_BUSY = -3, RE_EOS = -4, RE_NO_STREAM = -5, RE_UNSUPPORTED = -6, RE_LOST = -7 };
 
@@ -73,6 +73,8 @@ RE_API int32_t re_media_open(const char* path, size_t len, uint32_t want, uint64
 // Opens the sound of an MP3 given as whole frames, which are copied. Its times begin at 0 with the first of them.
 RE_API int32_t re_media_open_mp3(const uint8_t* data, size_t len, uint64_t* out);
 RE_API int32_t re_media_info(uint64_t media, ReMediaInfo* out);
+// How far the key frames before and after a time are from each other. 0 if that isn't known.
+RE_API int32_t re_media_key_gap(uint64_t media, int64_t time, int64_t* gap);
 // The frames read next may begin anywhere before `time`: give re_media_read_video the time too.
 RE_API int32_t re_media_seek(uint64_t media, int64_t time);
 // Skips, without copying, the frames that end at or before min_time.
@@ -93,6 +95,8 @@ RE_API int32_t re_audio_position(int64_t* time);
 RE_API void re_audio_close();
 
 // Writes an MP4 (H.264, AAC). One export at a time, all calls from one thread. Times are in 100 ns units.
+// The same without sound, and with a key frame every `keys` frames, so that seeking in it is quick.
+RE_API int32_t re_light_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t keys);
 RE_API int32_t re_export_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t* hardware);
 RE_API int32_t re_export_video(const ReQuad* quads, size_t n, int64_t time, int64_t duration);
 RE_API int32_t re_export_audio(const float* data, uint32_t frames, int64_t time);

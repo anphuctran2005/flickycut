@@ -6,6 +6,7 @@ mod canvas;
 mod editor;
 mod export;
 mod json;
+mod light;
 mod loader;
 mod mixer;
 mod mp3;
@@ -63,7 +64,7 @@ fn main() {
 fn run(o: &Options, started: Instant) -> i32 {
     let measuring = o.bench > 0 || o.seeks > 0 || o.idle > 0 || o.export.is_some();
     let mut e = Editor::new();
-    if measuring { e.no_recovery(); }
+    if measuring { e.measure(); }
     e.frame();
     platform::draw(&e.canvas.quads, canvas::BACK, false);
     println!("adapter: {}", platform::adapter_name());

@@ -13,12 +13,19 @@ const AHEAD: i64 = 20_000_000;
 const MOST: i64 = 60;
 const SECOND: i64 = 10_000_000;
 
-struct Reader { media: Media, path: String, turns: u32, held: Option<Frame>, reach: i64 }
+struct Reader { media: Media, path: String, light: bool, turns: u32, held: Option<Frame>, reach: i64 }
 impl Reader {
+    /// From the light copy, unless that is gone.
+    fn of(s: &Segment) -> Option<Reader> {
+        if let Some(l) = &s.light {
+            if let Some(mut r) = Reader::open(l) { r.path = s.path.clone(); r.light = true; return Some(r); }
+        }
+        Reader::open(&s.path)
+    }
     fn open(path: &str) -> Option<Reader> {
         let media = match Media::open(path, 1) { Ok(m) => m, Err(_) => return None };
         let turns = media.info().turns;
-        Some(Reader { media, path: String::from(path), turns, held: None, reach: 0 })
+        Some(Reader { media, path: String::from(path), light: false, turns, held: None, reach: 0 })
     }
     /// The next frame will be the one that is on at `time`.
     fn seek(&mut self, time: i64) -> bool {
@@ -51,11 +58,13 @@ pub struct Source {
     near: bool,
     /// Where the last picture ended.
     last: i64,
+    /// The copy that was asked for last.
+    light: Option<String>,
 }
 
 impl Source {
     pub fn new() -> Source {
-        Source { all: Arc::new(Vec::new()), index: 0, offset: 0, fresh: true, reader: None, ahead: None, tried: 0, near: false, last: 0 }
+        Source { all: Arc::new(Vec::new()), index: 0, offset: 0, fresh: true, reader: None, ahead: None, tried: 0, near: false, last: 0, light: None }
     }
     /// Goes to a time. The open file is kept if it is the right one, so that scrubbing is quick.
     pub fn start(&mut self, all: Arc<Vec<Segment>>, time: i64) {
@@ -78,8 +87,9 @@ impl Source {
         if let Some((i, r)) = self.ahead.take() {
             if i == self.index && self.offset == 0 { self.reader = Some(r); return true; }
         }
-        let same = match &self.reader { Some(r) => r.path == s.path, None => false };
-        if !same { self.reader = None; self.reader = Reader::open(&s.path); }
+        let same = match &self.reader { Some(r) => r.path == s.path && (r.light || self.light == s.light), None => false };
+        self.light = s.light.clone();
+        if !same { self.reader = None; self.reader = Reader::of(s); }
         match self.reader.as_mut() { Some(r) => r.seek(s.in_file(self.offset)), None => false }
     }
     fn leave(&mut self) {
@@ -147,7 +157,7 @@ impl Source {
         let n = self.index + 1;
         self.tried = n;
         let from = self.all[n].from;
-        if let Some(mut r) = Reader::open(&self.all[n].path) {
+        if let Some(mut r) = Reader::of(&self.all[n]) {
             if r.seek(from) { r.held = r.read(); self.ahead = Some((n, r)); }
         }
     }

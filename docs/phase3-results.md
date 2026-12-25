@@ -98,3 +98,21 @@ RTX 3050. Các lần "mất thiết bị" dưới đây là giả lập trong DL
 - **Ảnh thu nhỏ** được giữ trong `%LOCALAPPDATA%\RattleEdit\cache`, tối đa 200 MB, xóa bản cũ nhất trước.
 
 **Lỗi có từ trước, đã sửa:** khi mất thiết bị tiếng, hình đứng yên dù tiếng chạy tiếp. Bấm tiến khung đúng lúc đang giải mã thì mất khung kế tiếp. Ở tốc độ trên 1x, bấm tiến chỉ nhích một khung của file thay vì 1/60 giây.
+
+## Bản xem nhẹ (proxy) (2026-12-25)
+
+RTX 3050, video tạo bằng FFmpeg. Chưa thử với video điện thoại thật và chưa thử trên Intel.
+
+| | Kết quả |
+|---|---|
+| Tua ngẫu nhiên 30 lần, `sparse.mp4` (720p60, keyframe cách 5 giây), trung vị | 99-106 ms với file gốc, **5-6 ms** với bản nhẹ (lâu nhất 18-33 ms) |
+| Tạo bản nhẹ của 11 giây 720p60 | 0,8 giây, 8,3 MB |
+| Từng khung của bản nhẹ so với file gốc | đủ khung (660 và 369), lệch tối đa 18 µs, màu lệch trung bình dưới 1,5/255 |
+
+- **Khi nào có:** app tự tạo cho video từ 720p trở lên mà một lần tua có thể bắt GPU giải mã hơn khoảng 150 ms. Thanh trên cùng hiện tiến độ. Video tua đã nhanh thì không tạo.
+- **Bản nhẹ:** cạnh ngắn 720, keyframe cách nhau khoảng 1/4 giây, không có tiếng, nằm trong cache, tối đa 1,8 GB, xóa bản cũ nhất trước.
+- **Chỉ để xem trước.** Xuất file luôn dùng video gốc. Bản nhẹ hỏng hay bị xóa thì app dùng lại file gốc.
+- Việc tạo dừng khi đang phát hoặc đang kéo, và bị bỏ khi xuất (cả app chỉ có một bộ mã hóa), rồi tự làm lại từ đầu sau đó.
+- Bộ chuyển màu của Windows tự thêm bớt khung cho đều, nên phải tắt bằng `MF_XVP_DISABLE_FRC`.
+
+**Hạn chế:** cửa sổ rất lớn thì hình xem trước 720p kém nét hơn bản xuất. Đóng app giữa chừng thì lần sau làm lại từ đầu.

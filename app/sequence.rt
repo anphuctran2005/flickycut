@@ -8,6 +8,8 @@ use crate::timeline::{to_100ns, to_samples, Title};
 #[derive(Clone)]
 pub struct Segment {
     pub path: String,
+    /// A light copy, for the pictures of the preview.
+    pub light: Option<String>,
     pub missing: bool,
     pub sound: bool,
     pub start: i64, pub end: i64, pub from: i64,
@@ -35,7 +37,7 @@ pub fn segments(p: &Project) -> Vec<Segment> {
     for c in p.track.clips.iter() {
         if let Some(m) = p.find(c.media) {
             all.push(Segment {
-                path: m.path.clone(), missing: m.missing, sound: m.audio && !c.muted && !m.missing,
+                path: m.path.clone(), light: None, missing: m.missing, sound: m.audio && !c.muted && !m.missing,
                 start: to_100ns(t), end: to_100ns(t + c.len), from: to_100ns(c.from),
                 s_start: to_samples(t), s_end: to_samples(t + c.len), s_from: to_samples(c.from),
                 gain: c.volume as f32 / 100.0, speed: c.speed as i64, fade: 0,
@@ -51,7 +53,7 @@ pub fn music(p: &Project) -> Vec<Segment> {
     let total = p.track.duration();
     let mut t = 0;
     let quiet = |from: i64, to: i64| Segment {
-        path: String::new(), missing: false, sound: false, start: to_100ns(from), end: to_100ns(to), from: 0,
+        path: String::new(), light: None, missing: false, sound: false, start: to_100ns(from), end: to_100ns(to), from: 0,
         s_start: to_samples(from), s_end: to_samples(to), s_from: 0, gain: 0.0, speed: 100, fade: 0,
     };
     for c in p.track.music.iter() {
@@ -77,8 +79,12 @@ pub fn duration(s: &Vec<Segment>) -> i64 { match s.last() { Some(l) => l.end, No
 
 /// A frame and when it is on. `frame.tex` is 0 for a clip whose file can't be read.
 #[derive(Clone, Copy)]
-pub struct Pic { pub frame: Frame, /// `since` is earlier than `at` if frames before this one were left out, as nobody would have seen them.
-    pub since: i64, pub at: i64, pub until: i64, pub turns: u32 }
+pub struct Pic {
+    pub frame: Frame,
+    /// Earlier than `at` if frames before this one were left out, as nobody would have seen them.
+    pub since: i64,
+    pub at: i64, pub until: i64, pub turns: u32,
+}
 impl Pic {
     /// The picture, as large as it can be in the middle of a rectangle.
     pub fn fit(&self, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {

@@ -30,7 +30,9 @@ Invoke-All @(
 Invoke-All @('-i music.wav -c:a libmp3lame -b:a 192k music.mp3', '-i music.wav -c:a libmp3lame -q:a 4 music_vbr.mp3',
     '-f lavfi -i "aevalsrc=''0.3*sin(2*PI*(500+300*mod(floor(t),7))*t)*lt(mod(t,1),0.4)'':s=44100:d=150" -ac 2 -c:a libmp3lame -q:a 4 ticks.mp3', '-i music.wav -c:a aac -aac_coder fast music.m4a')
 # As a phone writes it: turned, and with a key frame every 5 s.
-Invoke-All @('-f lavfi -i testsrc2=s=1280x720:r=60:d=11 -vf noise=alls=12:allf=t -c:v libx264 -preset veryfast -bf 0 -b:v 14M -g 300 -keyint_min 300 -sc_threshold 0 -pix_fmt yuv420p sparse0.mp4')
+Invoke-All @('-f lavfi -i testsrc2=s=1280x720:r=60:d=11 -vf noise=alls=12:allf=t -c:v libx264 -preset veryfast -bf 0 -b:v 14M -g 300 -keyint_min 300 -sc_threshold 0 -pix_fmt yuv420p sparse0.mp4'
+    # Uneven frames, B-frames and a single key frame.
+    "-f lavfi -i testsrc2=s=1920x1080:r=60:d=7 -vf `"select='not(eq(mod(n*7,11),3))*not(between(n,200,214))'`" -fps_mode vfr -c:v libx264 -preset veryfast -bf 2 -b:v 14M -g 9999 -keyint_min 9999 -sc_threshold 0 -pix_fmt yuv420p uneven.mp4")
 Invoke-All @('-display_rotation 90 -i sparse0.mp4 -c copy sparse.mp4')
 Copy-Start 'fs.mp4' 'truncated.mp4' ([int]((Get-Item fs.mp4).Length / 2))
 Copy-Start 'hd60.mp4' 'cut_nomoov.mp4' 6000000

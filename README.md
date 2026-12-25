@@ -10,6 +10,8 @@ Kéo video vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo m
 
 Chọn một clip rồi kéo thanh **Tốc độ** để chạy chậm hoặc nhanh, từ 0,25x đến 4x. Tiếng giữ nguyên cao độ.
 
+Video nào tua chậm thì app tự tạo một bản nhẹ để xem trước, tiến độ hiện ở thanh trên cùng. File xuất luôn lấy từ video gốc. Bản nhẹ và ảnh thu nhỏ nằm trong `%LOCALAPPDATA%\RattleEdit\cache`, tối đa 2 GB, xóa lúc nào cũng được.
+
 Bấm **+ Chữ** để đặt chữ tại đầu phát, gõ nội dung ở bảng bên trái, kéo chữ trên video để đổi chỗ, kéo mép trên timeline để đổi thời lượng. Nút **16:9 / 9:16** dưới video đổi khung ngang hoặc dọc.
 
 | Phím | Việc |
