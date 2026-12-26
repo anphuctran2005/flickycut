@@ -7,7 +7,7 @@ $cases = [ordered]@{
     vfr = "video media/vfr_silent.mp4 $((& ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 media/vfr_silent.mp4).Trim()) 0"
     rotated = 'video media/rot90.mp4 120 3'; truncated = 'video media/truncated.mp4 0 0'; no_index = 'video media/cut_nomoov.mp4 0 0'
     audio48 = 'audio media/fs.mp4 10'; audio44 = 'audio media/ntsc.mp4 5'; silent = 'audio media/vfr_silent.mp4 0'
-    pictures = 'pictures'; music = 'music'; titles = 'titles'; sync = 'sync'; voice = 'voice'; exporting = 'exporting'; joins = 'joins'; poses = 'poses'; layers = 'layers'; helped = 'helped'
+    pictures = 'pictures'; music = 'music'; titles = 'titles'; sync = 'sync'; voice = 'voice'; exporting = 'exporting'; joins = 'joins'; poses = 'poses'; layers = 'layers'; keyed = 'keyed'; helped = 'helped'
 }
 $running = foreach ($name in $cases.Keys) {
     $start = if ($name -eq 'ffi') { @{ FilePath = '.\probe.exe' } } elseif ($name -eq 'logic') { @{ FilePath = '.\test_logic.exe' } } elseif ($cases[$name] -eq $name -and $name -ne 'core') { @{ FilePath = '.\test_engine.exe'; ArgumentList = $name } } else { @{ FilePath = '.\test_platform.exe'; ArgumentList = $cases[$name] } }
@@ -28,7 +28,7 @@ foreach ($name in 'playing', 'joined', 'stacked', 'scrubbing', 'losing', 'light'
     if ($LASTEXITCODE) { $failed++; "== ${name}: FAILED ($LASTEXITCODE)" } else { "== ${name}: ok" }
 }
 # What is seen and heard in the videos that it exported.
-$looks = foreach ($name in 'titles', 'speeds', 'joins', 'layers') {
+$looks = foreach ($name in 'titles', 'speeds', 'joins', 'layers', 'keys') {
     $p = Start-Process python "..\tests\$name.py" -NoNewWindow -PassThru -RedirectStandardOutput "obj\t_$name.py.txt"
     $null = $p.Handle
     [pscustomobject]@{ Name = $name; P = $p }

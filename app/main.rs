@@ -12,6 +12,7 @@ mod light;
 mod listen;
 mod loader;
 mod mixer;
+mod motion;
 mod mp3;
 mod mp4;
 mod platform;

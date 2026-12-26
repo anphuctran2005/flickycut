@@ -7,6 +7,7 @@ mod json;
 mod lang;
 mod light;
 mod mixer;
+mod motion;
 mod mp3;
 mod mp4;
 mod platform;
@@ -21,6 +22,7 @@ mod words;
 
 use export::{Export, Outcome, Size};
 use player::{drop_pic, Player, SECOND};
+use motion::{Ease, View};
 use project::Project;
 use sequence::{captions, duration, music, plan};
 use std::sync::Arc;
@@ -47,6 +49,14 @@ fn sample() -> Project {
     p
 }
 
+/// Changes how the clip at `at` looks.
+fn view(p: &mut Project, at: usize, how: impl Fn(&mut View)) -> bool {
+    let c = &p.track.clips[at];
+    let (id, mut v) = (c.id, c.view.clone());
+    how(&mut v);
+    p.run(Edit::SetViews { views: vec![(id, v)] })
+}
+fn posed(p: &mut Project, id: u32, pose: Pose) -> bool { p.run(Edit::SetViews { views: vec![(id, View { pose, ..View::PLAIN })] }) }
 fn segments(p: &Project) -> Vec<sequence::Segment> { plan(p).runs[0].to_vec() }
 fn only(all: &Arc<Vec<sequence::Segment>>) -> sequence::Plan { let mut q = sequence::Plan::new(); q.runs[0] = all.clone(); q }
 fn none() -> Arc<Vec<sequence::Segment>> { Arc::new(Vec::new()) }
@@ -621,7 +631,7 @@ fn joined(cut: bool) -> Project {
 fn joins() {
     let mut p = joined(true);
     // Every second one lies in some other way, and lets some of the black through.
-    for i in 0..5 { assert!(p.run(Edit::SetPoses { at: i * 2 + 1, poses: vec![Pose { x: 3000, scale: 60 + i as i32 * 20, angle: i as i32 * 25 - 50, opacity: 100 - i as i32 * 15, crop: [1000, 0, 2000, 500], ..Pose::PLAIN }] })); }
+    for i in 0..5 { assert!(view(&mut p, i * 2 + 1, |v| v.pose = Pose { x: 3000, scale: 60 + i as i32 * 20, angle: i as i32 * 25 - 50, opacity: 100 - i as i32 * 15, crop: [1000, 0, 2000, 500], ..Pose::PLAIN })); }
     let q = plan(&p);
     let read = |quads: &Vec<platform::Quad>| { let t = platform::render(quads, 160, 90, 0xFF00_0000).unwrap(); let b = platform::pixels(t, 160, 90).unwrap(); platform::free_texture(t); b };
     let (mut worst, mut checked) = (0, 0);
@@ -707,7 +717,7 @@ fn poses() {
         let p = Pose { x: any(0, 10_000), y: any(0, 10_000), scale: any(40, 300), angle: if n % 3 == 0 { any(-2, 2) * 90 } else { any(-180, 180) }, opacity: any(30, 100), crop: if n % 5 == 0 { [0; 4] } else { [l, t, r, b] }, flip: [any(0, 1) == 1, any(0, 1) == 1] };
         assert!(p.valid());
         let mut quads = Vec::new();
-        quads.push(pic.put(&p, 0.0, 0.0, fw as f32, fh as f32).unwrap());
+        quads.push(pic.put(&p, &View { pose: p, ..View::PLAIN }.values(0), 0.0, 0.0, fw as f32, fh as f32).unwrap());
         let got = seen(&quads, fw as u32, fh as u32);
         let c = p.crop.map(|c| c as f64 / 10_000.0);
         let (cw, ch) = (sw as f64 * (1.0 - c[0] - c[2]), sh as f64 * (1.0 - c[1] - c[3]));
@@ -816,7 +826,7 @@ fn stills() {
     // A hundred photos of half a second, played through a part of them.
     let mut p = Project::new();
     let b = p.add_picture("media/photo.jpg", 4000, 3000);
-    for i in 0..100 { assert!(p.insert_media(b, i)); let c = p.track.clips[i]; assert!(p.run(Edit::Trim { at: i, from: c.from + i as i64 * TICKS, len: TICKS / 2 })); }
+    for i in 0..100 { assert!(p.insert_media(b, i)); let c = p.track.clips[i].clone(); assert!(p.run(Edit::Trim { at: i, from: c.from + i as i64 * TICKS, len: TICKS / 2 })); }
     let before = platform::memory();
     let mut v = Player::new();
     v.load(plan(&p), music(&p), 0);
@@ -843,12 +853,12 @@ fn looks() {
     let mut worst = 0.0f64;
     for l in [[0, 0, 0, 0], [60, 0, 0, 0], [-60, 0, 0, 0], [0, 80, 0, 0], [0, -80, 0, 0], [0, 0, 100, 0], [0, 0, -100, 0], [0, 0, 0, 100], [0, 0, 0, -100], [30, -40, 50, -60]] {
         let mut quads = Vec::new();
-        quads.push(platform::Quad { x: 0.0, y: 0.0, w: 160.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 4, turns: 0, tex, look: sequence::look(&l), angle: 0.0 });
+        quads.push(platform::Quad { x: 0.0, y: 0.0, w: 160.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 4, turns: 0, tex, look: sequence::look(&View { look: l, ..View::PLAIN }.values(0)), angle: 0.0 });
         let t = platform::render(&quads, 160, 90, 0xFF00_0000).unwrap();
         let got = platform::pixels(t, 160, 90).unwrap();
         platform::free_texture(t);
         if l == [0, 0, 0, 0] { assert!(got == data); continue; }
-        let f = |i: usize| sequence::look(&l)[i] as f64 / 127.0;
+        let f = |i: usize| sequence::look(&View { look: l, ..View::PLAIN }.values(0))[i] as f64 / 127.0;
         for i in 0..data.len() / 4 {
             let mut c = [data[i * 4 + 2] as f64 / 255.0 * (1.0 + 0.25 * f(3)), data[i * 4 + 1] as f64 / 255.0, data[i * 4] as f64 / 255.0 * (1.0 - 0.25 * f(3))];
             for x in c.iter_mut() { *x = ((x.min(1.0).powf((-f(0)).exp2()) - 0.5) * (1.0 + 0.75 * f(1)) + 0.5).max(0.0).min(1.0); }
@@ -863,7 +873,7 @@ fn looks() {
     let mut p = Project::new();
     let n = add(&mut p, "media/ntsc.mp4");
     for i in 0..2 { assert!(p.insert_media(n, i) && p.run(Edit::Trim { at: i, from: 0, len: TICKS })); }
-    assert!(p.run(Edit::SetLooks { at: 1, looks: vec![[0, 0, -100, 0]] }));
+    assert!(view(&mut p, 1, |v| v.look = [0, 0, -100, 0]));
     let e = Export::start(plan(&p), music(&p), captions(&p), "look.mp4", Size { w: 1280, h: 720, fps: 30 });
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
@@ -967,8 +977,8 @@ fn layers() {
     let one = p.insert_layer(a, 0, 0).unwrap();
     let two = p.insert_layer(b, 0, 1).unwrap();
     // The first in the left half and a bit further, half to be seen through; the second over its right part.
-    assert!(p.run(Edit::SetView { id: one, look: [0; 4], pose: Pose { x: 3000, opacity: 50, ..Pose { scale: 50, ..Pose::PLAIN } } }));
-    assert!(p.run(Edit::SetView { id: two, look: [0; 4], pose: Pose { x: 6000, y: 6000, scale: 50, ..Pose::PLAIN } }));
+    assert!(posed(&mut p, one, Pose { x: 3000, opacity: 50, ..Pose { scale: 50, ..Pose::PLAIN } }));
+    assert!(posed(&mut p, two, Pose { x: 6000, y: 6000, scale: 50, ..Pose::PLAIN }));
     let (w, h) = (320u32, 180u32);
     let shot = |p: &Project, t: i64| {
         let mut v = Player::new();
@@ -979,7 +989,7 @@ fn layers() {
         seen(&quads, w, h)
     };
     // Each alone over black, and how much of what is under it is let through: what a white one leaves of itself.
-    let alone = |id: u32| { let mut q = Project::read(&p.write("")).unwrap(); for l in p.track.layers.iter() { if l.clip.id != id { q.run(Edit::DeleteLayer { id: l.clip.id }); } } let c = q.track.clips[0]; q.run(Edit::SetPoses { at: 0, poses: vec![Pose { opacity: 0, ..c.pose }] }); shot(&q, SECOND) };
+    let alone = |id: u32| { let mut q = Project::read(&p.write("")).unwrap(); for l in p.track.layers.iter() { if l.clip.id != id { q.run(Edit::DeleteLayer { id: l.clip.id }); } } view(&mut q, 0, |v| v.pose.opacity = 0); shot(&q, SECOND) };
     let under = shot(&{ let mut q = Project::read(&p.write("")).unwrap(); for l in p.track.layers.iter() { q.run(Edit::DeleteLayer { id: l.clip.id }); } q }, SECOND);
     let (first, second, all) = (alone(one), alone(two), shot(&p, SECOND));
     let mut worst = 0.0f64;
@@ -1006,18 +1016,47 @@ fn layers() {
     let far = |a: &Vec<f32>, b: &Vec<f32>| a.iter().zip(b.iter()).fold(0.0f32, |w, (x, y)| w.max((x - y).abs()));
     println!("its sound: {:.4} louder at most, {:.6} from the same as music", far(&a, &plain), far(&a, &b));
     assert!(far(&a, &plain) > 0.05 && far(&a, &b) < 0.001);
-    let l = p.track.layers[p.track.layer(over).unwrap()];
+    let l = p.track.layers[p.track.layer(over).unwrap()].clone();
     assert!(p.run(Edit::SetLayer { layer: Layer { clip: Clip { muted: true, ..l.clip }, ..l } }) && far(&mixed(&p), &plain) == 0.0);
     // White squares over a silent video: in the left half from 0.5 to 2 s, and in the right one from 1 to 1.5 s.
     let mut p = Project::new();
     let (v, t) = (add(&mut p, "media/vfr_silent.mp4"), add(&mut p, "media/hd60.mp4"));
-    assert!(p.insert_media(v, 0) && p.run(Edit::SetPoses { at: 0, poses: vec![Pose { opacity: 0, ..Pose::PLAIN }] }));
+    assert!(p.insert_media(v, 0) && view(&mut p, 0, |v| v.pose.opacity = 0));
     for (lane, x, start, len) in [(0u32, 2500, 1i64, 3i64), (1, 7500, 2, 1)] {
         let id = p.insert_layer(t, 0, lane).unwrap();
-        let l = p.track.layers[p.track.layer(id).unwrap()];
-        assert!(p.run(Edit::SetLayer { layer: Layer { start: start * TICKS / 2, clip: Clip { len: len * TICKS / 2, pose: Pose { x, scale: 40, ..Pose::PLAIN }, ..l.clip }, ..l } }));
+        let l = p.track.layers[p.track.layer(id).unwrap()].clone();
+        assert!(p.run(Edit::SetLayer { layer: Layer { start: start * TICKS / 2, clip: Clip { len: len * TICKS / 2, view: View { pose: Pose { x, scale: 40, ..Pose::PLAIN }, ..View::PLAIN }, ..l.clip }, ..l } }));
     }
     let e = Export::start(plan(&p), music(&p), captions(&p), "layers.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
+}
+/// A white picture that goes across and grows, along a smooth curve, over a black video; `tests/keys.py` measures it in each frame.
+/// It is split and one part made faster on the way, which must not show but in how fast it goes.
+fn keyed() {
+    let mut p = Project::new();
+    let (v, t) = (add(&mut p, "media/vfr_silent.mp4"), p.add_picture("media/white.png", 160, 90));
+    assert!(p.insert_media(v, 0) && p.run(Edit::Trim { at: 0, from: 0, len: 3 * TICKS }) && view(&mut p, 0, |v| v.pose.opacity = 0));
+    let id = p.insert_layer(t, 0, 0).unwrap();
+    let from = p.track.layers[0].clip.from;
+    let place = |t: i64, x: i32, scale: i32, v: View| { let at = from + t * TICKS / 2; let v = v.keyed(at, &motion::POSE); let old = v.pose_at(at); v.posed(at, &old, &Pose { x, scale, ..old }) };
+    let v = place(5, 8000, 40, place(1, 2000, 20, View::PLAIN)).eased(None, Ease::Curve([65, 0, 35, 100]));
+    assert!(p.run(Edit::SetViews { views: vec![(id, v)] }));
+    let shot = |p: &Project, t: i64| {
+        let f = platform::picture("media/white.png", 4096).unwrap();
+        let mut pics = [None; sequence::RUNS];
+        pics[2] = Some(sequence::Pic { at: t, until: t + 1, ..still(f, 0) });
+        let mut quads = Vec::new();
+        plan(p).over(&mut quads, t, &pics, 0.0, 0.0, 320.0, 180.0);
+        let b = seen(&quads, 320, 180);
+        platform::free_texture(f.tex);
+        b
+    };
+    let whole: Vec<Vec<[f64; 3]>> = (0..10).map(|i| shot(&p, i * SECOND * 3 / 10 + 7)).collect();
+    assert!(p.split_layer(id, TICKS * 8 / 5).is_some());
+    for (i, w) in whole.iter().enumerate() { let off = shot(&p, i as i64 * SECOND * 3 / 10 + 7).iter().zip(w).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0, f64::max); assert!(off <= 1.0, "{} at {}", off, i); }
+    p.undo();
+    let e = Export::start(plan(&p), music(&p), captions(&p), "keys.mp4", Size { w: 1280, h: 720, fps: 30 });
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
 }
@@ -1063,7 +1102,7 @@ fn helped() {
     assert!(p.insert_media(a, 0) && p.run(Edit::Trim { at: 0, from: 0, len: 4 * TICKS }));
     for lane in 0..2 {
         let id = p.insert_layer(b, 0, lane).unwrap();
-        assert!(p.run(Edit::SetView { id, look: [0; 4], pose: Pose { x: 2500 + 5000 * lane as i32, y: 2500 + 5000 * lane as i32, scale: 41, ..Pose::PLAIN } }));
+        assert!(posed(&mut p, id, Pose { x: 2500 + 5000 * lane as i32, y: 2500 + 5000 * lane as i32, scale: 41, ..Pose::PLAIN }));
     }
     assert!(on_cpu(&plan(&p), 0) == [false; 4] && on_cpu(&plan(&p), 1) == [false, false, true, false] && on_cpu(&plan(&p), 2) == [false, false, true, true]);
     // The card has something to do of its own first.
@@ -1160,6 +1199,7 @@ fn main() {
     if on("joins") { joins(); joined_sound(); looks(); }
     if on("poses") { poses(); stills(); }
     if on("layers") { layers(); }
+    if on("keyed") { keyed(); }
     if on("helped") { helped(); }
     if on("stacked") { stacked(); }
     if on("joined") { joins_played(); }

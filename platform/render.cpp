@@ -86,8 +86,8 @@ O vs(I i) {
     float2 c = float2(i.id & 1, i.id >> 1);
     O o;
     float2 p = i.r.xy + c * i.r.zw;
-    o.soft = i.angle != 0;
-    if (i.angle != 0) {
+    o.soft = i.angle != 0 || (i.kind & 16);
+    if (o.soft) {
         float2 e = (c - 0.5) * (i.r.zw + 2);  // a pixel more on each side, where the edge fades out
         c = e / i.r.zw + 0.5;
         float s, k;

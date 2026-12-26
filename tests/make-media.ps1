@@ -37,7 +37,7 @@ Invoke-All @('-display_rotation 90 -i sparse0.mp4 -c copy sparse.mp4')
 # Pictures: colors that change evenly, some that are transparent from left to right, and a photo of 12 megapixels.
 $even = "geq=r='40+3*X':g='40+5*Y':b='128+X-Y'"
 Invoke-All @("-f lavfi -i color=black:s=64x36,format=rgb24,$even -frames:v 1 grad.png", "-f lavfi -i color=black:s=64x36,format=rgba,geq=r='200':g='if(eq(X\,0),255,0)':b='100':a='X*255/63' -frames:v 1 clear.png",
-    '-f lavfi -i testsrc2=s=4000x3000,noise=alls=10 -frames:v 1 -q:v 3 photo.jpg')
+    '-f lavfi -i color=white:s=160x90,format=rgb24 -frames:v 1 white.png', '-f lavfi -i testsrc2=s=4000x3000,noise=alls=10 -frames:v 1 -q:v 3 photo.jpg')
 Invoke-All @('-i grad.png -q:v 1 -pix_fmt yuvj444p grad.jpg', '-i grad.png grad.bmp', '-i grad.png grad.gif', '-i grad.png grad.tif')
 Copy-Start 'fs.mp4'  'truncated.mp4' ([int]((Get-Item fs.mp4).Length / 2))
 Copy-Start 'hd60.mp4' 'cut_nomoov.mp4' 6000000

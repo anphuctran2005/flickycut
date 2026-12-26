@@ -1,6 +1,8 @@
 //! The edited sequence: clips that follow one another with no gaps, and edits that can be undone.
 //! Pure: no files, no clock, no platform.
 
+use crate::motion::View;
+
 /// Units per second. Frames of 24, 25, 30 and 60 fps, their 1000/1001 forms, and samples of 44.1 and 48 kHz are all
 /// whole numbers of these.
 pub const TICKS: i64 = 705_600_000;
@@ -77,7 +79,7 @@ impl Pose {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Clip {
     pub id: u32,
     pub media: u32,
@@ -90,12 +92,13 @@ pub struct Clip {
     pub speed: u32,
     /// Means nothing for the first clip.
     pub join: Option<Join>,
-    pub look: Look,
-    pub pose: Pose,
+    pub view: View,
 }
 impl Clip {
     /// How much of the media it shows.
     pub fn span(&self) -> i64 { span(self.len, self.speed) }
+    /// The file's time at `offset` into the clip.
+    pub fn at(&self, offset: i64) -> i64 { self.from + span(offset, self.speed) }
 }
 /// How much of a file goes by in `len` at a speed, and how long a part of a file takes. Both round down, so that neither
 /// reaches past the end of the file.
@@ -151,7 +154,7 @@ impl Title {
 }
 
 /// A clip that lies over the main ones. Like music and titles it stays at its time when they change. It has no transition.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Layer {
     pub start: i64,
     /// From 0. The higher one lies over the other.
@@ -163,7 +166,7 @@ impl Layer {
     fn valid(&self) -> bool {
         let c = &self.clip;
         self.start >= 0 && self.lane < LAYERS && c.len >= MIN_LEN && c.from >= 0 && c.speed >= MIN_SPEED && c.speed <= MAX_SPEED && c.volume <= MAX_VOLUME
-            && c.join.is_none() && c.pose.valid() && c.look.iter().all(|x| *x >= -100 && *x <= 100)
+            && c.join.is_none() && c.view.valid()
     }
 }
 
@@ -231,10 +234,8 @@ pub enum Edit {
     SetVolume { at: usize, volume: u32 },
     /// `len` is the length that it has then.
     SetSpeed { at: usize, speed: u32, len: i64 },
-    /// For as many clips as there are looks, from `at` on.
-    SetLooks { at: usize, looks: Vec<Look> },
-    /// The same with how their pictures lie.
-    SetPoses { at: usize, poses: Vec<Pose> },
+    /// How clips and layers look, by their ids.
+    SetViews { views: Vec<(u32, View)> },
     SetJoin { at: usize, join: Option<Join> },
     AddSound { sound: Sound },
     DeleteSound { id: u32 },
@@ -254,8 +255,6 @@ pub enum Edit {
     DeleteLayer { id: u32 },
     /// Replaces the one with the same id.
     SetLayer { layer: Layer },
-    /// Only how it looks.
-    SetView { id: u32, look: Look, pose: Pose },
     /// The second part gets the id `new`.
     SplitLayer { id: u32, offset: i64, new: u32 },
     /// Undoes a split.
@@ -264,7 +263,7 @@ pub enum Edit {
 impl Edit {
     /// Whether the player can go on as it is: no picture or sound comes from elsewhere in a file.
     pub fn light(&self) -> bool {
-        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetLooks { .. } | Edit::SetPoses { .. } | Edit::SetView { .. } => true, _ => false }
+        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetViews { .. } => true, _ => false }
     }
 }
 
@@ -318,6 +317,9 @@ impl Track {
         self.clips.len()
     }
 
+    /// A clip by its id, also that of a layer.
+    pub fn clip(&self, id: u32) -> Option<&Clip> { self.clips.iter().chain(self.layers.iter().map(|l| &l.clip)).find(|c| c.id == id) }
+
     pub fn sound(&self, id: u32) -> Option<usize> { self.music.iter().position(|s| s.id == id) }
     pub fn title(&self, id: u32) -> Option<usize> { self.titles.iter().position(|s| s.id == id) }
     pub fn lane(&self, lane: u32) -> Vec<Title> { self.titles.iter().filter(|t| t.lane == lane).cloned().collect() }
@@ -342,7 +344,7 @@ impl Track {
         let n = self.clips.len();
         match edit {
             Edit::Insert { at, clip } => {
-                if at > n || clip.len < MIN_LEN || clip.from < 0 || clip.speed < MIN_SPEED || clip.speed > MAX_SPEED { return None; }
+                if at > n || clip.len < MIN_LEN || clip.from < 0 || clip.speed < MIN_SPEED || clip.speed > MAX_SPEED || !clip.view.valid() { return None; }
                 self.clips.insert(at, clip);
                 Some(Edit::Delete { at })
             }
@@ -359,27 +361,27 @@ impl Track {
             }
             Edit::Trim { at, from, len } => {
                 if at >= n || from < 0 || len < MIN_LEN { return None; }
-                let old = self.clips[at];
-                if old.from == from && old.len == len { return None; }
-                self.clips[at].from = from;
-                self.clips[at].len = len;
-                Some(Edit::Trim { at, from: old.from, len: old.len })
+                let c = &mut self.clips[at];
+                let old = (c.from, c.len);
+                if old == (from, len) { return None; }
+                (c.from, c.len) = (from, len);
+                Some(Edit::Trim { at, from: old.0, len: old.1 })
             }
             Edit::Split { at, offset, id } => {
                 if at >= n { return None; }
-                let old = self.clips[at];
+                let old = self.clips[at].clone();
                 if offset < MIN_LEN || old.len - offset < MIN_LEN { return None; }
                 self.clips[at].len = offset;
-                self.clips.insert(at + 1, Clip { id, from: old.from + span(offset, old.speed), len: old.len - offset, join: None, ..old });
+                self.clips.insert(at + 1, Clip { id, from: old.at(offset), len: old.len - offset, join: None, ..old });
                 Some(Edit::Join { at })
             }
             Edit::Join { at } => {
                 if at + 1 >= n { return None; }
-                let (a, b) = (self.clips[at], self.clips[at + 1]);
+                let (a, b) = (&self.clips[at], &self.clips[at + 1]);
                 if a.media != b.media || a.speed != b.speed || a.from + a.span() != b.from { return None; }
-                self.clips.remove(at + 1);
-                self.clips[at].len = a.len + b.len;
-                Some(Edit::Split { at, offset: a.len, id: b.id })
+                let (offset, id) = (a.len, b.id);
+                self.clips[at].len += self.clips.remove(at + 1).len;
+                Some(Edit::Split { at, offset, id })
             }
             Edit::SetMuted { at, muted } => {
                 if at >= n || self.clips[at].muted == muted { return None; }
@@ -394,24 +396,21 @@ impl Track {
             }
             Edit::SetSpeed { at, speed, len } => {
                 if at >= n || speed < MIN_SPEED || speed > MAX_SPEED || len < MIN_LEN || self.clips[at].speed == speed { return None; }
-                let old = self.clips[at];
-                self.clips[at].speed = speed;
-                self.clips[at].len = len;
-                Some(Edit::SetSpeed { at, speed: old.speed, len: old.len })
+                let c = &mut self.clips[at];
+                let old = (c.speed, c.len);
+                (c.speed, c.len) = (speed, len);
+                Some(Edit::SetSpeed { at, speed: old.0, len: old.1 })
             }
-            Edit::SetLooks { at, looks } => {
-                if looks.is_empty() || at > n || looks.len() > n - at || looks.iter().any(|l| l.iter().any(|x| *x < -100 || *x > 100)) { return None; }
-                let old: Vec<Look> = self.clips[at..at + looks.len()].iter().map(|c| c.look).collect();
-                if old == looks { return None; }
-                for (i, l) in looks.iter().enumerate() { self.clips[at + i].look = *l; }
-                Some(Edit::SetLooks { at, looks: old })
-            }
-            Edit::SetPoses { at, poses } => {
-                if poses.is_empty() || at > n || poses.len() > n - at || poses.iter().any(|p| !p.valid()) { return None; }
-                let old: Vec<Pose> = self.clips[at..at + poses.len()].iter().map(|c| c.pose).collect();
-                if old == poses { return None; }
-                for (i, p) in poses.iter().enumerate() { self.clips[at + i].pose = *p; }
-                Some(Edit::SetPoses { at, poses: old })
+            Edit::SetViews { views } => {
+                if views.is_empty() || views.iter().any(|v| !v.1.valid()) { return None; }
+                let mut ids: Vec<u32> = views.iter().map(|v| v.0).collect();
+                ids.sort();
+                if ids.windows(2).any(|w| w[0] == w[1]) { return None; }
+                let mut old = Vec::new();
+                for (id, _) in views.iter() { old.push((*id, self.clip(*id)?.view.clone())); }
+                if old == views { return None; }
+                for (id, v) in views { if let Some(c) = self.clips.iter_mut().chain(self.layers.iter_mut().map(|l| &mut l.clip)).find(|c| c.id == id) { c.view = v; } }
+                Some(Edit::SetViews { views: old })
             }
             Edit::SetJoin { at, join } => {
                 if at >= n || self.clips[at].join == join { return None; }
@@ -489,8 +488,9 @@ impl Track {
                 Some(Edit::SwapTitles { gone: ids, titles: old })
             }
             Edit::AddLayer { layer } => {
-                if self.layer(layer.clip.id).is_some() || !self.put_layer(layer) { return None; }
-                Some(Edit::DeleteLayer { id: layer.clip.id })
+                let id = layer.clip.id;
+                if self.layer(id).is_some() || !self.put_layer(layer) { return None; }
+                Some(Edit::DeleteLayer { id })
             }
             Edit::DeleteLayer { id } => {
                 let at = self.layer(id)?;
@@ -498,36 +498,27 @@ impl Track {
             }
             Edit::SetLayer { layer } => {
                 let at = self.layer(layer.clip.id)?;
-                let old = self.layers[at];
-                if old == layer || old.clip.media != layer.clip.media { return None; }
-                self.layers.remove(at);
+                if self.layers[at] == layer || self.layers[at].clip.media != layer.clip.media { return None; }
+                let old = self.layers.remove(at);
                 if !self.put_layer(layer) { self.layers.insert(at, old); return None; }
                 Some(Edit::SetLayer { layer: old })
             }
-            Edit::SetView { id, look, pose } => {
-                let at = self.layer(id)?;
-                let old = self.layers[at];
-                let new = Layer { clip: Clip { look, pose, ..old.clip }, ..old };
-                if new == old || !new.valid() { return None; }
-                self.layers[at] = new;
-                Some(Edit::SetView { id, look: old.clip.look, pose: old.clip.pose })
-            }
             Edit::SplitLayer { id, offset, new } => {
                 let at = self.layer(id)?;
-                let old = self.layers[at];
+                let old = self.layers[at].clone();
                 if offset < MIN_LEN || old.clip.len - offset < MIN_LEN || self.layer(new).is_some() { return None; }
                 self.layers[at].clip.len = offset;
-                self.layers.insert(at + 1, Layer { start: old.start + offset, clip: Clip { id: new, from: old.clip.from + span(offset, old.clip.speed), len: old.clip.len - offset, ..old.clip }, ..old });
+                self.layers.insert(at + 1, Layer { start: old.start + offset, clip: Clip { id: new, from: old.clip.at(offset), len: old.clip.len - offset, ..old.clip }, ..old });
                 Some(Edit::JoinLayer { id })
             }
             Edit::JoinLayer { id } => {
                 let at = self.layer(id)?;
                 if at + 1 >= self.layers.len() { return None; }
-                let (a, b) = (self.layers[at], self.layers[at + 1]);
+                let (a, b) = (&self.layers[at], &self.layers[at + 1]);
                 if a.lane != b.lane || a.clip.media != b.clip.media || a.clip.speed != b.clip.speed || a.end() != b.start || a.clip.from + a.clip.span() != b.clip.from { return None; }
-                self.layers.remove(at + 1);
-                self.layers[at].clip.len = a.clip.len + b.clip.len;
-                Some(Edit::SplitLayer { id, offset: a.clip.len, new: b.clip.id })
+                let (offset, new) = (a.clip.len, b.clip.id);
+                self.layers[at].clip.len += self.layers.remove(at + 1).clip.len;
+                Some(Edit::SplitLayer { id, offset, new })
             }
         }
     }

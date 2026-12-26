@@ -3,6 +3,7 @@
 
 mod json;
 mod lang;
+mod motion;
 mod mp3;
 mod mp4;
 mod platform;
@@ -11,12 +12,20 @@ mod sequence;
 mod timeline;
 mod words;
 
+use motion::{Ease, Key, View, COLORS, MOST_KEYS, PLACE, POSE};
 use project::{joined, relative, Project};
 use sequence::plan;
 use timeline::*;
 use words::{lines, Word};
 
-fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN, pose: Pose::PLAIN } }
+fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, view: View::PLAIN } }
+/// Changes some clips from the one at `at` on, as one step.
+fn each(p: &mut Project, at: usize, n: usize, how: impl Fn(&mut View)) -> bool {
+    let views = p.track.clips.iter().skip(at).take(n).map(|c| { let mut v = c.view.clone(); how(&mut v); (c.id, v) }).collect();
+    p.run(Edit::SetViews { views })
+}
+fn looking(look: Look, pose: Pose) -> View { View { look, pose, ..View::PLAIN } }
+fn key(prop: usize, at: i64, value: i32) -> Key { Key { prop, at: at * TICKS, value: value * 100, ease: Ease::STRAIGHT } }
 fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
 fn title(id: u32, start: i64, len: i64) -> Title {
     Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000, lane: 0, caption: false }
@@ -71,7 +80,7 @@ fn each_edit() {
     }
     let mut t = three();
     t.apply(Edit::Split { at: 1, offset: TICKS, id: 7 });
-    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false, volume: 100, speed: 100, join: None, look: PLAIN, pose: Pose::PLAIN });
+    assert_eq!(t.clips[2], Clip { id: 7, media: 1, from: TICKS, len: 2 * TICKS, muted: false, volume: 100, speed: 100, join: None, view: View::PLAIN });
     assert_eq!(t.duration(), three().duration());
 }
 
@@ -149,7 +158,7 @@ fn each_layer_edit() {
         (Edit::DeleteLayer { id: 31 }, vec![32, 33]),
         (Edit::SetLayer { layer: layer(31, 7, 2, 0) }, vec![32, 31, 33]),
         (Edit::SetLayer { layer: layer(32, 9, 1, 1) }, vec![31, 33, 32]),
-        (Edit::SetView { id: 32, look: [1, 2, 3, 4], pose: Pose { scale: 50, ..Pose::PLAIN } }, vec![31, 32, 33]),
+        (Edit::SetViews { views: vec![(32, View { keys: vec![key(2, 0, 50), key(2, 1, 90)], ..looking([1, 2, 3, 4], Pose { scale: 50, ..Pose::PLAIN }) })] }, vec![31, 32, 33]),
         (Edit::SplitLayer { id: 31, offset: TICKS, new: 9 }, vec![31, 9, 32, 33]),
     ];
     for (e, want) in edits.iter() {
@@ -157,7 +166,7 @@ fn each_layer_edit() {
         let back = t.apply(e.clone()).unwrap();
         assert_eq!(t.layers.iter().map(|l| l.clip.id).collect::<Vec<u32>>(), *want);
         assert!(t.clips == three().clips && t.music == three().music && t.titles == three().titles && t != three());
-        assert!(e.light() == back.light() && e.light() == matches!(e, Edit::SetView { .. }));
+        assert!(e.light() == back.light() && e.light() == matches!(e, Edit::SetViews { .. }));
         assert_eq!(t.apply(back), Some(e.clone()));
         assert_eq!(t, three());
     }
@@ -179,7 +188,7 @@ fn layers() {
     let z = p.insert_layer(d, 4 * TICKS, 0).unwrap(); // on neither, so after it
     let l = p.track.layers.clone();
     assert!(l.iter().map(|l| (l.clip.id, l.lane, l.start, l.clip.len)).collect::<Vec<_>>() == vec![(x, 0, 2 * TICKS, 4 * TICKS), (z, 0, 6 * TICKS, STILL_LEN), (y, 1, 3 * TICKS, 4 * TICKS)]);
-    assert!(l.iter().all(|l| l.clip.pose.scale == 50) && l[1].clip.from == (STILL - STILL_LEN) / 2);
+    assert!(l.iter().all(|l| l.clip.view.pose.scale == 50) && l[1].clip.from == (STILL - STILL_LEN) / 2);
     let spans = |p: &Project, r: usize| plan(p).runs[r].iter().map(|x| (x.start, x.end, x.from, x.path.clone())).collect::<Vec<_>>();
     let none = String::new;
     assert_eq!(spans(&p, 3), vec![(0, 3 * s, 0, none()), (3 * s, 7 * s, 0, String::from("b")), (7 * s, 10 * s, 0, none())]);
@@ -192,22 +201,22 @@ fn layers() {
     // Twice as fast is half as long, and slower may find something in the way.
     assert!(p.set_layer_speed(x, 200) && p.track.layers[0].clip.len == 2 * TICKS && !p.set_layer_speed(x, 80) && !p.set_layer_speed(z, 200) && !p.set_layer_speed(99, 200));
     let new = p.split_layer(x, 3 * TICKS).unwrap();
-    let (m, n) = (p.track.layers[0], p.track.layers[1]);
-    assert!(n.clip.id == new && m.end() == n.start && n.clip.from == 2 * TICKS && n.clip.pose == m.clip.pose && p.split_layer(y, 3 * TICKS).is_none());
+    let (m, n) = (p.track.layers[0].clone(), p.track.layers[1].clone());
+    assert!(n.clip.id == new && m.end() == n.start && n.clip.from == 2 * TICKS && n.clip.view.pose == m.clip.view.pose && p.split_layer(y, 3 * TICKS).is_none());
     while p.undo() {}
     assert!(p.track.layers.is_empty() && p.track.clips.is_empty());
     // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
     let q = sample();
     let text = q.write("");
-    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 9"));
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 10"));
     let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
-    let l = q.track.layers[0];
+    let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
     assert!(Project::read(&text.replace(&line(0), &line(0).replace(&first, &format!("\"id\": {},", q.track.clips[0].id)))).is_err());
     assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 2"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
-    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 9", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 10", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
     let old = Project::read(&old).unwrap();
     assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
 }
@@ -237,8 +246,9 @@ fn refused() {
         Edit::AddLayer { layer: layer(9, -1, 1, 0) }, Edit::AddLayer { layer: layer(9, 8, 0, 0) }, Edit::AddLayer { layer: Layer { clip: Clip { join: Some(Join { kind: Kind::Dissolve, len: MIN_JOIN }), ..clip(9, 1) }, ..layer(9, 8, 1, 0) } },
         Edit::AddLayer { layer: Layer { clip: Clip { volume: MAX_VOLUME + 1, ..clip(9, 1) }, ..layer(9, 8, 1, 0) } }, Edit::AddLayer { layer: Layer { clip: Clip { speed: 0, ..clip(9, 1) }, ..layer(9, 8, 1, 0) } },
         Edit::DeleteLayer { id: 1 }, Edit::SetLayer { layer: layer(31, 1, 2, 0) }, Edit::SetLayer { layer: layer(31, 4, 2, 0) }, Edit::SetLayer { layer: layer(31, 1, 2, 1) }, Edit::SetLayer { layer: layer(9, 8, 1, 0) },
-        Edit::SetLayer { layer: Layer { clip: Clip { media: 2, ..clip(31, 2) }, ..layer(31, 1, 2, 0) } }, Edit::SetView { id: 31, look: PLAIN, pose: Pose::PLAIN }, Edit::SetView { id: 1, look: [5; 4], pose: Pose::PLAIN },
-        Edit::SetView { id: 31, look: [101, 0, 0, 0], pose: Pose::PLAIN }, Edit::SetView { id: 31, look: PLAIN, pose: Pose { scale: 0, ..Pose::PLAIN } },
+        Edit::SetLayer { layer: Layer { clip: Clip { media: 2, ..clip(31, 2) }, ..layer(31, 1, 2, 0) } }, Edit::SetViews { views: vec![] }, Edit::SetViews { views: vec![(31, View::PLAIN), (1, View::PLAIN)] }, Edit::SetViews { views: vec![(9, looking([5; 4], Pose::PLAIN))] },
+        Edit::SetViews { views: vec![(1, looking([5; 4], Pose::PLAIN)), (1, looking([6; 4], Pose::PLAIN))] }, Edit::Insert { at: 0, clip: Clip { view: looking([0, 101, 0, 0], Pose::PLAIN), ..clip(9, 1) } },
+        Edit::SetViews { views: vec![(31, looking([101, 0, 0, 0], Pose::PLAIN))] }, Edit::SetViews { views: vec![(1, looking([5; 4], Pose::PLAIN)), (31, looking(PLAIN, Pose { scale: 0, ..Pose::PLAIN }))] },
         Edit::SplitLayer { id: 31, offset: 1, new: 9 }, Edit::SplitLayer { id: 31, offset: TICKS, new: 32 }, Edit::JoinLayer { id: 31 }, Edit::JoinLayer { id: 32 }, Edit::JoinLayer { id: 33 },
         Edit::SetTitle { title: Title { x: -1, ..title(21, 1, 2) } }, Edit::SetTitle { title: Title { y: WHOLE + 1, ..title(21, 1, 2) } },
     ];
@@ -269,9 +279,9 @@ fn sample() -> Project {
     assert!(p.set_speed(1, 80));
     p.insert_title("Tiêu đề \"1\"\ndòng hai 👋", 0).unwrap();
     let d = p.add_picture("C:/ảnh.png", 640, 480);
-    assert!(p.insert_media(d, 1) && p.run(Edit::SetPoses { at: 1, poses: vec![Pose { x: -20, scale: 250, angle: -90, opacity: 40, crop: [1, 2, 3, 4], flip: [true, false], ..Pose::PLAIN }] }));
+    assert!(p.insert_media(d, 1) && each(&mut p, 1, 1, |v| v.pose = Pose { x: -20, scale: 250, angle: -90, opacity: 40, crop: [1, 2, 3, 4], flip: [true, false], ..Pose::PLAIN }));
     let over = p.insert_layer(b, TICKS, 0).unwrap();
-    assert!(p.insert_layer(d, 2 * TICKS, 1).is_some() && p.run(Edit::SetView { id: over, look: [0, 0, -100, 5], pose: Pose { x: 1000, opacity: 70, ..Pose::PLAIN } }) && p.set_layer_speed(over, 150));
+    assert!(p.insert_layer(d, 2 * TICKS, 1).is_some() && p.run(Edit::SetViews { views: vec![(over, View { keys: vec![key(0, 0, 100), Key { ease: Ease::Spring, ..key(0, 1, 900) }, Key { ease: Ease::Curve([1, -5, 3, 140]), ..key(3, 1, -720) }], ..looking([0, 0, -100, 5], Pose { x: 1000, opacity: 70, ..Pose::PLAIN }) })] }) && p.set_layer_speed(over, 150));
     p
 }
 
@@ -283,11 +293,11 @@ fn speeds() {
         assert!(p.insert_media(m, 0) && p.run(Edit::Trim { at: 0, from: 777, len: 9 * TICKS + 1 }));
         let whole = p.track.clone();
         if speed != 100 { assert!(p.set_speed(0, speed)); }
-        let c = p.track.clips[0];
+        let c = p.track.clips[0].clone();
         assert!(c.from == 777 && c.span() <= 9 * TICKS + 1 && c.span() >= 9 * TICKS - 4 && c.len == lasting(9 * TICKS + 1, speed));
         let t = c.len / 3 + 1;
         assert!(p.split(t));
-        let (a, b) = (p.track.clips[0], p.track.clips[1]);
+        let (a, b) = (p.track.clips[0].clone(), p.track.clips[1].clone());
         assert!(a.speed == speed && b.speed == speed && a.len + b.len == c.len && b.from == a.from + a.span());
         assert!(b.from + b.span() <= c.from + c.span());
         assert!(p.undo() && p.track.clips[0] == c);
@@ -348,13 +358,13 @@ fn random_edits() {
                     let i = r.below(p.track.layers.len() as i64 + 1) as usize;
                     if i == p.track.layers.len() { p.run(Edit::DeleteLayer { id: 9999 }) }
                     else {
-                        let l = p.track.layers[i];
+                        let l = p.track.layers[i].clone();
                         let t = r.below(20 * TICKS) - TICKS;
                         match r.below(6) {
                             0 => p.run(Edit::DeleteLayer { id: l.clip.id }),
                             1 => p.split_layer(l.clip.id, t).is_some(),
                             2 => p.set_layer_speed(l.clip.id, r.below(450) as u32),
-                            3 => p.run(Edit::SetView { id: l.clip.id, look: [r.below(120) as i32, 0, 0, 0], pose: Pose { angle: r.below(200) as i32, ..l.clip.pose } }),
+                            3 => { let v = l.clip.view.keyed(r.below(9 * TICKS), &POSE[..r.below(5) as usize]); let id = l.clip.id; p.run(Edit::SetViews { views: vec![(id, View { look: [r.below(120) as i32, 0, 0, 0], ..v })] }) },
                             _ => p.run(Edit::SetLayer { layer: Layer { start: t, lane: r.below(3) as u32, clip: Clip { from: r.below(3 * TICKS), len: r.below(6 * TICKS), ..l.clip } } }),
                         }
                     }
@@ -401,7 +411,7 @@ fn random_edits() {
             }
             let mut free = (0, 0);
             for l in p.track.layers.iter() {
-                let c = l.clip;
+                let c = l.clip.clone();
                 assert!(l.lane < LAYERS && (l.lane, l.start) >= free && c.from >= 0 && c.len >= MIN_LEN && c.from + c.span() <= p.find(c.media).unwrap().duration);
                 assert!(p.track.layers.iter().filter(|o| o.clip.id == c.id).count() == 1 && p.track.clips.iter().all(|o| o.id != c.id));
                 free = (l.lane, l.end());
@@ -529,14 +539,73 @@ fn looks() {
     for i in 0..3 { assert!(p.insert_media(m, i)); }
     let played = p.played;
     let warm = [10, -20, 100, -100];
-    assert!(p.run(Edit::SetLooks { at: 1, looks: vec![warm] }) && !p.run(Edit::SetLooks { at: 1, looks: vec![warm] }));
-    for (at, looks) in [(3, vec![warm]), (2, vec![warm, warm]), (0, Vec::new()), (0, vec![[0, 101, 0, 0]]), (0, vec![[-101, 0, 0, 0]]), (usize::MAX, vec![warm])] { assert!(!p.run(Edit::SetLooks { at, looks })); }
-    assert!(p.run(Edit::SetLooks { at: 0, looks: vec![warm; 3] }) && p.played == played && p.track.clips[2].look == warm);
-    assert!(p.split(TICKS) && p.track.clips[1].look == warm);
+    assert!(each(&mut p, 1, 1, |v| v.look = warm) && !each(&mut p, 1, 1, |v| v.look = warm));
+    for bad in [[0, 101, 0, 0], [-101, 0, 0, 0]] { assert!(!each(&mut p, 0, 3, |v| v.look = bad)); }
+    assert!(each(&mut p, 0, 3, |v| v.look = warm) && p.played == played && p.track.clips[2].view.look == warm);
+    assert!(p.split(TICKS) && p.track.clips[1].view.look == warm);
     let text = p.write("");
     assert!(Project::read(&text).unwrap().track == p.track);
     for bad in ["[10, -20, 100]", "[10, -20, 101, 0]", "7", "[1, 2, 3, null]"] { assert!(Project::read(&text.replacen("[10, -20, 100, -100]", bad, 1)).is_err()); }
-    assert!(p.undo() && p.undo() && p.track.clips[0].look == PLAIN && p.track.clips[1].look == warm && p.undo() && p.track.clips[1].look == PLAIN);
+    assert!(p.undo() && p.undo() && p.track.clips[0].view.look == PLAIN && p.track.clips[1].view.look == warm && p.undo() && p.track.clips[1].view.look == PLAIN);
+}
+
+/// Keys: the curves, what a change does to them, and that a cut or another speed leaves the picture as it was.
+fn keys() {
+    let curves = [Ease::STRAIGHT, Ease::Curve([65, 0, 35, 100]), Ease::Curve([34, 156, 64, 100]), Ease::Curve([87, 0, 13, 100]), Ease::Spring, Ease::Bounce, Ease::Hold];
+    for e in curves {
+        assert!(e.at(0.0) == 0.0 && e.at(1.0) == 1.0 && e.at(-1.0) == 0.0 && e.at(2.0) == 1.0);
+        let mut last = 0.0;
+        for i in 1..1000 { // nowhere a jump, but in the one that is made to
+            let y = e.at(i as f64 / 1000.0);
+            assert!(e == Ease::Hold && y == 0.0 || (y - last).abs() < 0.02, "{:?} at {}: {} after {}", e, i, y, last);
+            last = y;
+        }
+    }
+    assert!((Ease::STRAIGHT.at(0.3) - 0.3).abs() < 1e-9 && (curves[1].at(0.5) - 0.5).abs() < 1e-6 && curves[1].at(0.1) < 0.02 && curves[2].at(0.6) > 1.05);
+
+    let v = View { keys: vec![key(0, 1, 0), key(0, 3, 1000), key(3, 1, 0), key(3, 2, 720)], ..View::PLAIN };
+    assert!(v.valid() && v.moves(&PLACE) && !v.moves(&COLORS) && v.moments() == vec![TICKS, 2 * TICKS, 3 * TICKS]);
+    let x = |t: i64| v.values(t)[0];
+    assert!(x(0) == 0.0 && x(TICKS) == 0.0 && x(2 * TICKS) == 500.0 && x(3 * TICKS) == 1000.0 && x(9 * TICKS) == 1000.0 && (x(TICKS + TICKS / 1000) - 0.5).abs() < 1e-3);
+    assert!(v.values(TICKS * 3 / 2)[1..] == [5000.0, 100.0, 360.0, 100.0, 0.0, 0.0, 0.0, 0.0]);
+    assert!(View { keys: vec![Key { ease: Ease::Curve([34, 200, 64, 200]), ..key(4, 0, 0) }, key(4, 1, 100)], ..View::PLAIN }.values(TICKS / 2)[4] == 100.0); // no more than all of it
+    for bad in [vec![key(0, 2, 0), key(0, 1, 0)], vec![key(0, 1, 0), key(0, 1, 1)], vec![key(9, 1, 0)], vec![key(2, 1, 9)], vec![key(3, 1, 3601)], vec![key(0, -1, 0)], vec![Key { ease: Ease::Curve([101, 0, 0, 0]), ..key(0, 1, 0) }],
+        vec![Key { ease: Ease::Curve([0, 201, 0, 0]), ..key(0, 1, 0) }], (0..MOST_KEYS as i64 + 1).map(|i| key(0, i, 0)).collect()] { assert!(!View { keys: bad, ..View::PLAIN }.valid()); }
+
+    // What moves gets a key where it is changed, and the rest is changed for all of the clip.
+    let old = v.pose_at(2 * TICKS);
+    assert!(old.x == 500 && old.angle == 720);
+    let w = v.posed(2 * TICKS, &old, &Pose { y: 7000, scale: 200, angle: 800, flip: [true, false], ..old });
+    assert!(w.valid() && w.pose.scale == 200 && w.pose.flip[0] && w.of(1).is_empty() && w.pose.y == 7000 && w.of(3)[1].value == 80_000 && w.of(0).len() == 3 && w.of(0)[1].value == 50_000);
+    let w = v.keyed(2 * TICKS, &POSE);
+    assert!(w.valid() && POSE.iter().all(|p| w.has(*p, 2 * TICKS)) && (0..40).all(|i| w.values(i * TICKS / 10) == v.values(i * TICKS / 10)));
+    assert!(w.unkeyed(2 * TICKS, &POSE).keys == vec![key(0, 1, 0), key(0, 3, 1000), key(3, 1, 0)]);
+    let one = View::PLAIN.keyed(5, &COLORS);
+    assert!(one.colored(5, &[0; 4], &[0, 9, 0, 0]).unkeyed(5, &COLORS) == View { look: [0, 9, 0, 0], ..View::PLAIN }); // it stays as it was
+    assert!(v.moved(2 * TICKS, 5 * TICKS).values(4 * TICKS)[3] == 540.0 && v.reset(&POSE) == View::PLAIN && v.eased(Some(TICKS), Ease::Hold).values(2 * TICKS)[0] == 0.0 && v.eased(None, Ease::Hold).of(3)[1].ease == Ease::Hold);
+
+    // A picture lies the same at the same moment of its file, however the clip is cut; and the file has all of it.
+    let mut p = Project::new();
+    let m = p.add_media("a", 20 * TICKS, 1920, 1080, true);
+    assert!(p.insert_media(m, 0) && each(&mut p, 0, 1, |w| *w = v.keyed(TICKS, &COLORS).colored(2 * TICKS, &PLAIN, &[50, 0, 0, 0]).eased(Some(TICKS), Ease::Spring)));
+    let first = p.track.clips[0].clone();
+    assert!(p.run(Edit::Trim { at: 0, from: TICKS / 2, len: 5 * TICKS }) && p.split(TICKS) && p.set_speed(1, 250));
+    for i in 0..100 {
+        let t = p.track.duration() * i / 100;
+        let (at, into) = p.track.find(t).unwrap();
+        let c = &p.track.clips[at];
+        assert!(c.view == first.view);
+        let q = plan(&p);
+        let s = q.on(0, to_100ns(t)).unwrap();
+        assert!((s.view.values(from_100ns(s.in_file(to_100ns(t) - s.start)))[0] - first.view.values(c.at(into))[0]).abs() < 0.01);
+    }
+    let text = p.write("");
+    assert!(Project::read(&text).unwrap().track == p.track);
+    for (from, to) in [("\"ease\": \"spring\"", "\"ease\": \"none\""), ("\"of\": \"x\"", "\"of\": \"z\""), ("\"of\": \"x\", \"at\": 705600000", "\"of\": \"x\", \"at\": 2116800000"), ("\"value\": 72000", "\"value\": 9999999999"), ("\"value\": 72000", "\"value\": 999999")] {
+        assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
+    }
+    while p.undo() {}
+    assert!(p.track.clips.is_empty());
 }
 
 /// How pictures lie: one step for however many clips, only what makes sense, and the file.
@@ -546,23 +615,23 @@ fn poses() {
     for i in 0..3 { assert!(p.insert_media(m, i)); }
     let played = p.played;
     let far = Pose { x: 2 * WHOLE, y: -WHOLE, scale: MAX_SCALE, angle: 180, opacity: 0, crop: [WHOLE - MIN_CROP, 0, 0, WHOLE - MIN_CROP], flip: [true, false] };
-    assert!(p.run(Edit::SetPoses { at: 1, poses: vec![far] }) && !p.run(Edit::SetPoses { at: 1, poses: vec![far] }) && !p.run(Edit::SetPoses { at: 2, poses: vec![far, far] }));
+    assert!(each(&mut p, 1, 1, |v| v.pose = far) && !each(&mut p, 1, 1, |v| v.pose = far));
     let wrong = [Pose { x: 2 * WHOLE + 1, ..far }, Pose { y: i32::MIN, ..far }, Pose { scale: 9, ..far }, Pose { scale: 1001, ..far }, Pose { angle: 181, ..far }, Pose { angle: -181, ..far },
         Pose { opacity: 101, ..far }, Pose { opacity: -1, ..far }, Pose { crop: [5000, 0, 4501, 0], ..far }, Pose { crop: [0, -1, 0, 0], ..far }, Pose { crop: [i32::MAX, 0, i32::MAX, 0], ..far }];
-    for w in wrong { assert!(!p.run(Edit::SetPoses { at: 0, poses: vec![w] })); }
-    assert!(p.split(21 * TICKS) && p.track.clips[2].pose == far); // both parts lie as the whole did
+    for w in wrong { assert!(!each(&mut p, 0, 1, |v| v.pose = w)); }
+    assert!(p.split(21 * TICKS) && p.track.clips[2].view.pose == far); // both parts lie as the whole did
     let text = p.write("");
     assert!(Project::read(&text).unwrap().track == p.track);
-    assert!(p.undo() && p.undo() && p.track.clips[1].pose == Pose::PLAIN && p.played == played + 2);
+    assert!(p.undo() && p.undo() && p.track.clips[1].view.pose == Pose::PLAIN && p.played == played + 2);
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 9", "\"version\": 10")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 10", "\"version\": 11")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
     assert!(p.insert_media(s, 0) && p.track.duration() == STILL_LEN && p.tall() && !p.set_speed(0, 200) && p.insert_music(s, 0).is_none());
-    let c = p.track.clips[0];
+    let c = p.track.clips[0].clone();
     assert!(p.run(Edit::Trim { at: 0, from: c.from - 600 * TICKS, len: 3000 * TICKS }) && p.split(1000 * TICKS) && p.undo() && p.track.clips.len() == 1);
     assert!(!p.run(Edit::Trim { at: 0, from: 1, len: STILL }));
     let text = p.write("");
@@ -592,7 +661,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 9", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 10", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -649,6 +718,7 @@ fn main() {
     lanes();
     looks();
     poses();
+    keys();
     joins();
     paths();
     times();

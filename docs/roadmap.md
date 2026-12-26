@@ -10,7 +10,7 @@ So với CapCut 9.8.0 cài trên máy phát triển. Danh sách tính năng lấ
 |---|---|---|
 | Timeline | Cắt, tách, xếp lại, hít mép, hoàn tác, tự lưu | Chép/dán, chọn nhiều, nhóm, đánh dấu, clip ghép, nhiều máy quay |
 | Hình | Một đường video và ảnh, hai đường lớp đè, 16:9 và 9:16, phóng/dời/xoay/cắt khung/lật, độ mờ | 1:1 và 4:5, trộn lớp, mặt nạ, phông xanh |
-| Chuyển động | Tốc độ 0,25-4x | **Keyframe**, tốc độ theo đường cong, tua ngược, dừng hình, chống rung, bám theo vật |
+| Chuyển động | Tốc độ 0,25-4x, keyframe cho hình và màu với đường cong | Tốc độ theo đường cong, tua ngược, dừng hình, chống rung, bám theo vật |
 | Chuyển cảnh, hiệu ứng | Hòa tan, qua đen | Các kiểu trượt/phóng, hiệu ứng, bộ lọc, clip động |
 | Màu | Sáng, tương phản, đậm, ấm; 4 mẫu | Đường cong, HSL, bánh xe màu, LUT, lớp chỉnh màu |
 | Chữ | 3 đường chữ, cỡ, màu, vị trí | **Phông, viền, bóng, nền**, chữ động, sticker |
@@ -25,10 +25,13 @@ Phần nào nhiều phần khác cần tới thì làm trước. Mỗi giai đo�
 | Giai đoạn | Làm gì | Vì sao ở đây |
 |---|---|---|
 | 5, [xong](phase5-results.md) | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
-| 6 | Chép/dán, chọn nhiều, nhiều đường tiếng, to dần đầu, ghi âm, dừng hình, tua ngược, 1:1 và 4:5 | Việc hằng ngày của mọi người dùng |
-| 7 | Phông, viền, bóng, nền và chữ động; keyframe; thêm chuyển cảnh; SRT | Video trông "có nghề" |
-| 8 | Tốc độ đường cong, phông xanh, mặt nạ, trộn lớp, đường cong màu, LUT, lớp chỉnh màu, 4K, HEVC, bitrate | Cho dân chuyên |
-| 9 | Khử ồn, bắt nhịp, chống rung, tách nền, clip ghép, nhiều máy quay | Khó và nặng; bộ nào lớn thì tải riêng khi cần, như phụ đề |
+| 6, đang làm: [keyframe xong](phase6-results.md) | Keyframe và đường cong; nhòe chuyển động, clip động; hiệu ứng; chuyển cảnh; bắt nhịp nhạc | Hiệu ứng là chỗ phải hơn CapCut thì người dùng mới có lý do đổi app |
+| 7 | Chữ: phông, viền, bóng, nền, chữ động, sticker, phụ đề sáng theo từng từ, SRT | Video ngắn nào cũng có chữ |
+| 8 | Chép/dán, chọn nhiều, nhiều đường tiếng, to dần đầu, ghi âm, dừng hình, tua ngược, 1:1 và 4:5 | Việc hằng ngày của mọi người dùng |
+| 9 | Phông xanh, mặt nạ, trộn lớp, tốc độ đường cong, đường cong màu, LUT, lớp chỉnh màu, 4K, HEVC, bitrate | Cho dân chuyên |
+| 10 | Khử ồn, chống rung, tách nền, clip ghép, nhiều máy quay | Khó và nặng; bộ nào lớn thì tải riêng khi cần, như phụ đề |
+
+Thứ tự đổi ngày 2026-12-26: chưa phát hành v0.1.0 công khai cho tới khi tính năng gần như CapCut và hiệu ứng tốt hơn.
 
 ## Giữ nhẹ bằng cách nào
 

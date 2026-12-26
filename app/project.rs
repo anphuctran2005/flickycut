@@ -3,6 +3,7 @@
 use crate::json;
 use crate::json::Json;
 use crate::lang::tr;
+use crate::motion::{Ease, Key, View};
 use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, LAYERS, PLAIN, STILL, STILL_LEN, TICKS, WHOLE};
 use crate::words::Word;
 
@@ -86,8 +87,8 @@ impl Project {
             Edit::Insert { clip, .. } => self.shown(clip),
             Edit::AddLayer { layer } | Edit::SetLayer { layer } => layer.start <= LONGEST && self.shown(&layer.clip),
             Edit::AddSound { sound } | Edit::SetSound { sound } => self.heard(sound.media) && self.inside(sound.media, sound.from, sound.len),
-            Edit::Trim { at, from, len } => *at < self.track.clips.len() && self.shown(&Clip { from: *from, len: *len, ..self.track.clips[*at] }),
-            Edit::SetSpeed { at, speed, len } => *at < self.track.clips.len() && self.shown(&Clip { speed: *speed, len: *len, ..self.track.clips[*at] }),
+            Edit::Trim { at, from, len } => *at < self.track.clips.len() && self.shown(&Clip { from: *from, len: *len, ..self.track.clips[*at].clone() }),
+            Edit::SetSpeed { at, speed, len } => *at < self.track.clips.len() && self.shown(&Clip { speed: *speed, len: *len, ..self.track.clips[*at].clone() }),
             _ => true,
         }
     }
@@ -107,7 +108,7 @@ impl Project {
     fn whole(&mut self, media: u32) -> Option<Clip> {
         let m = self.find(media)?;
         let (from, len) = if m.still { ((STILL - STILL_LEN) / 2, STILL_LEN) } else { (0, m.duration) };
-        Some(Clip { id: self.id(), media, from, len, muted: false, volume: 100, speed: 100, join: None, look: PLAIN, pose: Pose::PLAIN })
+        Some(Clip { id: self.id(), media, from, len, muted: false, volume: 100, speed: 100, join: None, view: View::PLAIN })
     }
     /// As much of a file as there is room for over the clips, half as large as the frame. It goes on `lane` if that is free at
     /// `time` for a second or to the end, or else on another one that is; if none is, after what is on then.
@@ -120,8 +121,9 @@ impl Project {
             if start == time && end - start >= TICKS.min(last - time) { to = (l, (start, end)); }
         }
         let (lane, (start, end)) = to;
-        let clip = Clip { len: clip.len.min(end - start), pose: Pose { scale: 50, ..clip.pose }, ..clip };
-        if self.run(Edit::AddLayer { layer: Layer { start, lane, clip } }) { Some(clip.id) } else { None }
+        let clip = Clip { len: clip.len.min(end - start), view: View { pose: Pose { scale: 50, ..Pose::PLAIN }, ..View::PLAIN }, ..clip };
+        let id = clip.id;
+        if self.run(Edit::AddLayer { layer: Layer { start, lane, clip } }) { Some(id) } else { None }
     }
     pub fn split_layer(&mut self, id: u32, time: i64) -> Option<u32> {
         let offset = time - self.track.layers[self.track.layer(id)?].start;
@@ -190,9 +192,9 @@ impl Project {
     }
     /// The same for a layer, unless it would then reach into the next one.
     pub fn set_layer_speed(&mut self, id: u32, speed: u32) -> bool {
-        let l = match self.track.layer(id) { Some(at) => self.track.layers[at], None => return false };
+        let l = match self.track.layer(id) { Some(at) => self.track.layers[at].clone(), None => return false };
         if speed < MIN_SPEED || speed > MAX_SPEED { return false; }
-        self.run(Edit::SetLayer { layer: Layer { clip: Clip { speed, len: lasting(l.clip.span(), speed), ..l.clip }, ..l } })
+        self.run(Edit::SetLayer { layer: Layer { clip: Clip { speed, len: lasting(l.clip.span(), speed), ..l.clip }, start: l.start, lane: l.lane } })
     }
     pub fn undo(&mut self) -> bool {
         let titles = match self.history.next(true) { Some(e) => e.light(), None => false };
@@ -207,7 +209,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 9,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 10,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -247,7 +249,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) => {}
+            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) | Some(10) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -272,7 +274,7 @@ impl Project {
         if clips.len() > 10_000 { return None; }
         for c in clips.iter() {
             let clip = read_clip(c, version)?;
-            if !p.shown(&clip) { return None; }
+            if !p.shown(&clip) || !clip.view.valid() { return None; }
             if clip.id > top { top = clip.id; }
             p.track.clips.push(clip);
         }
@@ -284,9 +286,11 @@ impl Project {
             if layers.len() > 10_000 { return None; }
             for c in layers.iter() {
                 let layer = Layer { start: c.get("start").int()?, lane: small(c.get("lane"))?, clip: read_clip(c, version)? };
-                if !p.fits(&Edit::AddLayer { layer }) || p.track.clips.iter().any(|c| c.id == layer.clip.id) { return None; }
-                p.track.apply(Edit::AddLayer { layer })?;
-                if layer.clip.id > top { top = layer.clip.id; }
+                let id = layer.clip.id;
+                let edit = Edit::AddLayer { layer };
+                if !p.fits(&edit) || p.track.clips.iter().any(|c| c.id == id) { return None; }
+                p.track.apply(edit)?;
+                if id > top { top = id; }
             }
         }
         if version >= 2 {
@@ -327,19 +331,50 @@ impl Project {
 fn write_clip(c: &Clip, s: &mut String) {
     s.push_str(&format!("\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"speed\": {}", c.id, c.media, c.from, c.len, c.muted, c.volume, c.speed));
     if let Some(j) = c.join { s.push_str(&format!(", \"join\": \"{}\", \"join_length\": {}", match j.kind { Kind::Dissolve => "dissolve", Kind::Black => "black" }, j.len)); }
-    if c.look != PLAIN { s.push_str(&format!(", \"look\": [{}, {}, {}, {}]", c.look[0], c.look[1], c.look[2], c.look[3])); }
-    let p = c.pose;
-    if p != Pose::PLAIN {
+    let View { look, pose: p, keys } = &c.view;
+    if *look != PLAIN { s.push_str(&format!(", \"look\": [{}, {}, {}, {}]", look[0], look[1], look[2], look[3])); }
+    if *p != Pose::PLAIN {
         s.push_str(&format!(", \"pose\": {{\"x\": {}, \"y\": {}, \"scale\": {}, \"angle\": {}, \"opacity\": {}, \"crop\": [{}, {}, {}, {}], \"flip\": [{}, {}]}}",
             p.x, p.y, p.scale, p.angle, p.opacity, p.crop[0], p.crop[1], p.crop[2], p.crop[3], p.flip[0], p.flip[1]));
     }
+    for (i, k) in keys.iter().enumerate() {
+        s.push_str(&format!("{}{{\"of\": \"{}\", \"at\": {}, \"value\": {}", if i == 0 { ", \"keys\": [" } else { ", " }, NAMES[k.prop], k.at, k.value));
+        match k.ease {
+            Ease::STRAIGHT => {}
+            Ease::Curve(c) => s.push_str(&format!(", \"ease\": [{}, {}, {}, {}]", c[0], c[1], c[2], c[3])),
+            Ease::Hold => s.push_str(", \"ease\": \"hold\""),
+            Ease::Spring => s.push_str(", \"ease\": \"spring\""),
+            Ease::Bounce => s.push_str(", \"ease\": \"bounce\""),
+        }
+        s.push('}');
+    }
+    if !keys.is_empty() { s.push(']'); }
     s.push('}');
+}
+/// What a key is of, in the order of `motion::Values`.
+const NAMES: [&str; crate::motion::PROPS] = ["x", "y", "scale", "angle", "opacity", "brightness", "contrast", "saturation", "warmth"];
+/// None from before version 10. That they make sense together is seen to where all of the view is.
+fn keys(j: &Json) -> Option<Vec<Key>> {
+    if let Json::Null = j { return Some(Vec::new()); }
+    let number = |j: &Json| i32::try_from(j.int()?).ok();
+    j.list()?.iter().map(|k| {
+        let name = k.get("of").text()?;
+        let ease = match k.get("ease") {
+            Json::Null => Ease::STRAIGHT,
+            Json::Text(t) => match t.as_str() { "hold" => Ease::Hold, "spring" => Ease::Spring, "bounce" => Ease::Bounce, _ => return None },
+            e => { let c = e.list()?; if c.len() != 4 { return None; } Ease::Curve([number(&c[0])?, number(&c[1])?, number(&c[2])?, number(&c[3])?]) }
+        };
+        let at = k.get("at").int()?;
+        if at > LONGEST { return None; }
+        Some(Key { prop: NAMES.iter().position(|n| *n == name)?, at, value: number(k.get("value"))?, ease })
+    }).collect()
 }
 fn read_clip(c: &Json, version: i64) -> Option<Clip> {
     Some(Clip {
         id: small(c.get("id"))?, media: small(c.get("media"))?,
         from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
-        volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?, look: look(c.get("look"))?, pose: pose(c.get("pose"))?,
+        volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?,
+        view: View { look: look(c.get("look"))?, pose: pose(c.get("pose"))?, keys: keys(c.get("keys"))? },
     })
 }
 /// The way from a folder to a file, or `None` if they have no drive or share in common.

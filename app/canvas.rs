@@ -74,8 +74,24 @@ impl Canvas {
         // Straight ones are whole pixels, which is sharper.
         if dy.abs() < 0.5 { self.rect(Rect::new((x - long / 2.0).round(), (y - thick / 2.0).round(), long.round() + thick, thick), color, 0.0); return; }
         if dx.abs() < 0.5 { self.rect(Rect::new((x - thick / 2.0).round(), (y - long / 2.0).round(), thick, long.round()), color, 0.0); return; }
-        self.rect(Rect::new(x - long / 2.0, y - thick / 2.0, long, thick), color, 0.0);
-        if let Some(q) = self.quads.last_mut() { q.angle = dy.atan2(dx); }
+        self.stroke(from, to, thick, color);
+    }
+    /// The same wherever it lies, for the parts of a curve.
+    pub fn stroke(&mut self, from: (f32, f32), to: (f32, f32), thick: f32, color: u32) {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let long = (dx * dx + dy * dy).sqrt() + thick / 2.0;
+        self.rect(Rect::new((from.0 + to.0 - long) / 2.0, (from.1 + to.1 - thick) / 2.0, long, thick), color, 0.0);
+        if let Some(q) = self.quads.last_mut() { q.angle = if dy.abs() < 1e-3 { 1e-6 } else { dy.atan2(dx) }; } // not 0, for smooth edges
+    }
+    /// A square on its corner, filled or only its edge, with `inside` in the middle.
+    pub fn diamond(&mut self, x: f32, y: f32, size: f32, color: u32, filled: bool, inside: u32) {
+        let thin = 3.0 * self.k;
+        let mut one = |s: f32, color: u32| {
+            self.rect(Rect::new(x - s / 2.0, y - s / 2.0, s, s), color, 0.0);
+            if let Some(q) = self.quads.last_mut() { q.angle = std::f32::consts::FRAC_PI_4; }
+        };
+        one(size * 0.8, color);
+        if !filled { one(size * 0.8 - thin, inside); }
     }
     /// The left `part` of a picture, in `r`.
     pub fn picture(&mut self, tex: u64, r: Rect, from: f32, part: f32, radius: f32, look: [i8; 4]) {

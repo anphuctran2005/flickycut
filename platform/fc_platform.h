@@ -17,7 +17,8 @@ struct FcEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; floa
 
 // look, for videos and pictures: how much brighter, richer in contrast, more colorful and warmer, each from -127 to 127.
 // kind: 0 solid, 1 text (coverage tinted by color), 2 video BT.709, 3 video BT.601, 4 picture, 5 picture with transparency,
-// premultiplied. With 8 added its light is added to what is there. color is 0xAABBGGRR; of a video or picture only the alpha counts.
+// premultiplied. With 8 added its light is added to what is there, with 16 its
+// edges are smooth between pixels, as they are when it is turned. color is 0xAABBGGRR; of a video or picture only the alpha counts.
 // turns: quarters that the texture is turned by in its place. angle: how far the whole is turned around its middle, clockwise, in radians.
 struct FcQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex;
     int8_t look[4]; float angle; };

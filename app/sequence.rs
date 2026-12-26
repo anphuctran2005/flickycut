@@ -1,8 +1,9 @@
 //! The track as the decoder and the mixer need it: files, and times in the platform's units.
 
+use crate::motion::{Values, View, COLORS};
 use crate::platform::{Frame, Quad};
 use crate::project::{Media, Project};
-use crate::timeline::{to_100ns, to_samples, Clip, Kind, Look, Pose, Title, LAYERS, WHOLE};
+use crate::timeline::{from_100ns, to_100ns, to_samples, Clip, Kind, Pose, Title, LAYERS, WHOLE};
 use std::sync::Arc;
 
 /// `start..end` on the timeline shows the file from `from` on, in 100 ns. The `s_` ones are the same in samples.
@@ -26,9 +27,7 @@ pub struct Segment {
     /// Whether they do so along a quarter of a circle, which keeps two sounds that dissolve as loud as one.
     pub round: bool,
     pub round_end: bool,
-    /// As a quad has it.
-    pub look: [i8; 4],
-    pub pose: Pose,
+    pub view: View,
     /// Of a picture, how many pixels its longer side may have; 0 for a video.
     pub still: u32,
 }
@@ -65,7 +64,11 @@ impl Plan {
     }
     /// A run's picture where its clip has it at a time, in its colors.
     pub fn place(&self, run: usize, t: i64, pic: &Pic, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
-        match self.on(run, t) { Some(s) => Some(Quad { look: s.look, ..pic.put(&s.pose, x, y, w, h)? }), None => pic.fit(x, y, w, h) }
+        let s = match self.on(run, t) { Some(s) => s, None => return pic.fit(x, y, w, h) };
+        let v = s.view.values(from_100ns(s.in_file(t - s.start)));
+        let q = pic.put(&s.view.pose, &v, x, y, w, h)?;
+        // One that moves is seldom on whole pixels, where its edges would jump from one to the next.
+        Some(Quad { look: look(&v), kind: if s.view.keys.is_empty() { q.kind } else { q.kind | SOFT }, ..q })
     }
     /// The clips' runs with a picture at a time, the one that goes under the other first.
     pub fn order(&self, t: i64) -> (Option<usize>, Option<usize>) {
@@ -107,9 +110,12 @@ impl Plan {
         }
     }
 }
-pub fn look(l: &Look) -> [i8; 4] { let mut q = [0i8; 4]; for i in 0..4 { q[i] = (l[i] * 127 / 100) as i8; } q }
+/// The colors as a quad has them.
+pub fn look(v: &Values) -> [i8; 4] { COLORS.map(|i| (v[i] * 127.0 / 100.0) as i8) }
 /// Of a quad's kind: its light is added to what is there.
 const ADDS: u32 = 8;
+/// The same: its edges are as sharp as they can be between pixels.
+const SOFT: u32 = 16;
 fn alpha(part: f32) -> u32 { ((part * 255.0 + 0.5) as u32) << 24 }
 
 pub fn plan(p: &Project) -> Plan {
@@ -118,7 +124,7 @@ pub fn plan(p: &Project) -> Plan {
     let (mut t, mut run) = (0, 0);
     let n = p.track.clips.len();
     for i in 0..n {
-        let c = p.track.clips[i];
+        let c = &p.track.clips[i];
         let end = t + c.len;
         let (before, after) = (p.track.joined(i), p.track.joined(i + 1));
         // How far it reaches into the clips beside it, and how long its sound takes to come and to go.
@@ -131,7 +137,7 @@ pub fn plan(p: &Project) -> Plan {
             let was = match runs[run].last() { Some(s) => s.end, None => 0 };
             if to_100ns(from) > was { let s = match runs[run].last() { Some(s) => s.s_end, None => 0 }; runs[run].push(gap(was, to_100ns(from), s, to_samples(from))); }
             // Before the file's beginning, and after its end, a picture stands still.
-            runs[run].push(Segment { rise: to_samples(rise), fade: to_samples(fade), round: early > 0, round_end: late > 0, ..segment(&c, m, t, from, to) });
+            runs[run].push(Segment { rise: to_samples(rise), fade: to_samples(fade), round: early > 0, round_end: late > 0, ..segment(c, m, t, from, to) });
         }
         t = end;
     }
@@ -166,13 +172,13 @@ fn segment(c: &Clip, m: &Media, t: i64, from: i64, to: i64) -> Segment {
     Segment {
         clip: c.id, path: m.path.clone(), missing: m.missing, sound: m.audio && !c.muted && !m.missing,
         from: to_100ns(c.from) - (to_100ns(t) - to_100ns(from)) * speed / 100, s_from: to_samples(c.from) - (to_samples(t) - to_samples(from)) * speed / 100,
-        gain: c.volume as f32 / 100.0, speed, look: look(&c.look), pose: c.pose, still: if m.still { FULL } else { 0 },
+        gain: c.volume as f32 / 100.0, speed, view: c.view.clone(), still: if m.still { FULL } else { 0 },
         ..gap(to_100ns(from), to_100ns(to), to_samples(from), to_samples(to))
     }
 }
 fn gap(start: i64, end: i64, s_start: i64, s_end: i64) -> Segment {
     Segment { clip: 0, path: String::new(), light: None, missing: true, sound: false, start, end, from: 0, s_start, s_end, s_from: 0, gain: 0.0, speed: 100,
-        rise: 0, fade: 0, round: false, round_end: false, look: [0; 4], pose: Pose::PLAIN, still: 0 }
+        rise: 0, fade: 0, round: false, round_end: false, view: View::PLAIN, still: 0 }
 }
 /// The music as a run without gaps, silence between the sounds, up to the end of the clips.
 pub fn music(p: &Project) -> Vec<Segment> {
@@ -211,24 +217,25 @@ pub struct Pic {
     pub at: i64, pub until: i64, pub turns: u32,
     pub still: bool,
 }
-/// Where a picture of `size` lies in a frame, before it is turned around its middle: x, y, width and height.
-pub fn placed(p: &Pose, size: (f32, f32), x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+/// Where a picture of `size` lies in a frame, before it is turned around its middle: x, y, width and height. What moves is
+/// as `v` has it.
+pub fn placed(p: &Pose, v: &Values, size: (f32, f32), x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
     let part = |a: i32, b: i32| (WHOLE - a - b) as f32 / WHOLE as f32;
     let (vw, vh) = (size.0 * part(p.crop[0], p.crop[2]), size.1 * part(p.crop[1], p.crop[3]));
-    let k = if w / vw < h / vh { w / vw } else { h / vh } * (p.scale as f32 / 100.0);
+    let k = if w / vw < h / vh { w / vw } else { h / vh } * (v[2] / 100.0);
     let (dw, dh) = (vw * k, vh * k);
-    let off = |at: i32, size: f32| (at - WHOLE / 2) as f32 / WHOLE as f32 * size;
-    (x + (w - dw) / 2.0 + off(p.x, w), y + (h - dh) / 2.0 + off(p.y, h), dw, dh)
+    let off = |at: f32, size: f32| (at - (WHOLE / 2) as f32) / WHOLE as f32 * size;
+    (x + (w - dw) / 2.0 + off(v[0], w), y + (h - dh) / 2.0 + off(v[1], h), dw, dh)
 }
 impl Pic {
     /// The picture, as large as it can be in the middle of a rectangle.
-    pub fn fit(&self, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> { self.put(&Pose::PLAIN, x, y, w, h) }
+    pub fn fit(&self, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> { self.put(&Pose::PLAIN, &View::PLAIN.values(0), x, y, w, h) }
     /// The picture as a clip has it in a frame.
-    pub fn put(&self, p: &Pose, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
+    pub fn put(&self, p: &Pose, seen: &Values, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
         let f = self.frame;
         if f.tex == 0 || f.w == 0 || f.h == 0 { return None; }
         let size = if self.turns % 2 == 1 { (f.h as f32, f.w as f32) } else { (f.w as f32, f.h as f32) };
-        let (x, y, w, h) = placed(p, size, x, y, w, h);
+        let (x, y, w, h) = placed(p, seen, size, x, y, w, h);
         // The texture may be turned in its place: what is cut off, and what is mirrored, are other sides of it.
         let c = p.crop.map(|c| c as f32 / WHOLE as f32);
         let [left, top, right, bottom] = match self.turns { 1 => [c[1], c[2], c[3], c[0]], 2 => [c[2], c[3], c[0], c[1]], 3 => [c[3], c[0], c[1], c[2]], _ => c };
@@ -239,8 +246,8 @@ impl Pic {
         let (v, vh) = (top * th, (1.0 - top - bottom) * th);
         Some(Quad {
             x, y, w, h, u: if across { u + uw } else { u }, v: if down { v + vh } else { v }, uw: if across { -uw } else { uw }, vh: if down { -vh } else { vh },
-            color: 0xFF_FFFF | alpha(p.opacity as f32 / 100.0), radius: 0.0, kind: if self.still { 5 } else if f.h >= 720 || f.w >= 1280 { 2 } else { 3 },
-            turns: self.turns, tex: f.tex, look: [0; 4], angle: (p.angle as f32).to_radians(),
+            color: 0xFF_FFFF | alpha(seen[4] / 100.0), radius: 0.0, kind: if self.still { 5 } else if f.h >= 720 || f.w >= 1280 { 2 } else { 3 },
+            turns: self.turns, tex: f.tex, look: [0; 4], angle: seen[3].to_radians(),
         })
     }
 }
