@@ -3,7 +3,9 @@
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <mftransform.h>
 #include <shlwapi.h>
+#include <strmif.h>
 #include <vector>
 
 STDAPI MFCreateMFByteStreamOnStream(IStream*, IMFByteStream**);  // mingw-w64's headers lack it
@@ -33,6 +35,8 @@ struct Media {
 struct MediaSlot { uint32_t gen = 1; Media* m = nullptr; };
 static MediaSlot g_media[64];
 static const GUID LOW_LATENCY = {0x9c27891a, 0xed7a, 0x40e1, {0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}};  // MF_LOW_LATENCY
+static const GUID CODEC_API = {0x901db4c7, 0x31ce, 0x41a2, {0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}};    // IID_ICodecAPI
+static const GUID WORKERS = {0x9561c3e8, 0xea9e, 0x4435, {0x9b, 0x1e, 0xa9, 0x3e, 0x69, 0x18, 0x94, 0xd8}};      // CODECAPI_AVDecNumWorkerThreads
 static SRWLOCK g_lock = SRWLOCK_INIT;  // guards the table and every pool's handles
 static Com<IMFDXGIDeviceManager> g_mgr;
 
@@ -72,11 +76,33 @@ static void read_format(Media* m) {
     if (SUCCEEDED(MFGetAttributeRatio(t.p, MF_MT_FRAME_RATE, &a, &b))) { m->info.fps_num = a; m->info.fps_den = b; }
 }
 
+// Left alone it takes a thread for every core and a picture for every thread. Four are nearly as quick, with much less memory.
+static void few_threads(IMFSourceReader* r) {
+    Com<IMFSourceReaderEx> ex;
+    GUID kind;
+    Com<IMFTransform> t;
+    Com<ICodecAPI> api;
+    VARIANT n{};
+    n.vt = VT_I4;
+    n.lVal = 4;
+    if (SUCCEEDED(r->QueryInterface(IID_PPV_ARGS(ex.put()))) && SUCCEEDED(ex->GetTransformForStream(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &kind, t.put())) &&
+        SUCCEEDED(t->QueryInterface(CODEC_API, (void**)api.put()))) api->SetValue(&WORKERS, &n);
+}
+static bool cpu_is_quick(IMFMediaType* t) {
+    GUID codec{};
+    UINT32 w = 0, h = 0;
+    t->GetGUID(MF_MT_SUBTYPE, &codec);
+    MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &h);
+    return codec == MFVideoFormat_H264 && (uint64_t)w * h <= 1920 * 1088;
+}
+
 static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, uint64_t* out) {
+    const bool cpu = want == 3;
+    if (cpu) want = 1;
     Com<IMFAttributes> at;
     HRESULT hr = MFCreateAttributes(at.put(), 4);
     if (FAILED(hr)) return fail("attributes", hr);
-    if (want == 1) {
+    if (want == 1 && !cpu) {
         at->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, g_mgr.p);
         at->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
         at->SetUINT32(LOW_LATENCY, TRUE);  // or the decoder takes in many frames more before it gives one out
@@ -91,6 +117,7 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
     if (FAILED(hr = m->reader->SetStreamSelection(stream, TRUE))) return bad("no such stream", FC_NO_STREAM);
     Com<IMFMediaType> native, t;
     if (FAILED(hr = m->reader->GetNativeMediaType(stream, 0, native.put()))) return bad("no such stream", FC_NO_STREAM);
+    if (cpu && !cpu_is_quick(native.p)) { delete m; return open(file, bytes, 1, out); }
     if (FAILED(hr = MFCreateMediaType(t.put()))) return bad("media type", FC_FAIL);
     if (want == 1) {
         UINT32 turn = 0;
@@ -108,6 +135,7 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
         t->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 384000);
     }
     if (FAILED(hr = m->reader->SetCurrentMediaType(stream, nullptr, t.p))) return bad("no decoder for this codec", FC_UNSUPPORTED);
+    if (cpu) few_threads(m->reader.p);
     PROPVARIANT v;
     PropVariantInit(&v);
     if (SUCCEEDED(m->reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &v))) m->info.duration = (int64_t)v.uhVal.QuadPart;

@@ -1021,6 +1021,63 @@ fn layers() {
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
 }
+/// What the processor decodes is the same as what the graphics card does, to the last pixel at the edges, and so is an
+/// export in which it helps.
+fn helped() {
+    use export::{helpers, on_cpu};
+    assert_eq!([helpers(8, 16 << 30), helpers(12, 16 << 30), helpers(28, 16 << 30), helpers(28, 1 << 30)], [0, 1, 2, 0]);
+    let frames = |path: &str, cpu: bool| {
+        let mut p = Project::new();
+        let m = add(&mut p, path);
+        assert!(p.insert_media(m, 0) && p.run(Edit::Trim { at: 0, from: TICKS / 2, len: TICKS }));
+        let mut s = source::Source::new();
+        s.cpu = cpu;
+        s.start(Arc::new(segments(&p)), 0);
+        let mut all = Vec::new();
+        while let Some(x) = s.next() {
+            // As it is, and smaller, for which pixels beside each other are mixed.
+            let looks = if all.len() % 20 > 0 { Vec::new() } else { [(x.frame.w, x.frame.h), (x.frame.w * 41 / 100, x.frame.h * 41 / 100)].map(|(w, h)| {
+                let mut quads = Vec::new();
+                quads.push(sequence::Pic { turns: 0, ..x }.fit(0.0, 0.0, w as f32, h as f32).unwrap());
+                seen(&quads, w, h)
+            }).to_vec() };
+            all.push((x.at, x.until, looks));
+            drop_pic(x);
+        }
+        all
+    };
+    for path in ["media/hd60.mp4", "media/ntsc.mp4", "media/uneven.mp4", "media/rot90.mp4", "media/truncated.mp4"] {
+        let (a, b) = (frames(path, false), frames(path, true));
+        assert!(a.len() > 20 && a.len() == b.len());
+        let mut worst = 0.0f64;
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert!(x.0 == y.0 && x.1 == y.1);
+            for (i, j) in x.2.iter().zip(y.2.iter()) { for (i, j) in i.iter().zip(j.iter()) { for k in 0..3 { worst = worst.max((i[k] - j[k]).abs()); } } }
+        }
+        println!("{}: {} frames decoded by the processor, at most {} of 255 off", path, a.len(), worst);
+        assert!(worst == 0.0);
+    }
+    let mut p = Project::new();
+    let (a, b) = (add(&mut p, "media/bench60.mp4"), add(&mut p, "media/hd60.mp4"));
+    let photo = p.add_picture("media/photo.jpg", 4000, 3000);
+    assert!(p.insert_media(a, 0) && p.run(Edit::Trim { at: 0, from: 0, len: 4 * TICKS }));
+    for lane in 0..2 {
+        let id = p.insert_layer(b, 0, lane).unwrap();
+        assert!(p.run(Edit::SetView { id, look: [0; 4], pose: Pose { x: 2500 + 5000 * lane as i32, y: 2500 + 5000 * lane as i32, scale: 41, ..Pose::PLAIN } }));
+    }
+    assert!(on_cpu(&plan(&p), 0) == [false; 4] && on_cpu(&plan(&p), 1) == [false, false, true, false] && on_cpu(&plan(&p), 2) == [false, false, true, true]);
+    // The card has something to do of its own first.
+    let mut q = Project::read(&p.write("")).unwrap();
+    assert!(q.insert_media(photo, 0) && q.run(Edit::Delete { at: 1 }));
+    assert!(on_cpu(&plan(&q), 2) == [false, false, false, true]);
+    for cpu in [0, 2] {
+        let start = Instant::now();
+        let e = Export::start_with(plan(&p), music(&p), captions(&p), &format!("helped{}.mp4", cpu), Size { w: 1920, h: 1080, fps: 30 }, cpu);
+        while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert!(e.outcome() == Outcome::Done);
+        println!("4 s with two layers, {} of them decoded by the processor: exported in {} ms", cpu, start.elapsed().as_millis());
+    }
+}
 fn settle(v: &mut Player) -> u128 {
     let s = Instant::now();
     while !v.settled() { v.advance(false); assert!(s.elapsed().as_secs() < 5); std::thread::sleep(std::time::Duration::from_micros(300)); }
@@ -1103,6 +1160,7 @@ fn main() {
     if on("joins") { joins(); joined_sound(); looks(); }
     if on("poses") { poses(); stills(); }
     if on("layers") { layers(); }
+    if on("helped") { helped(); }
     if on("stacked") { stacked(); }
     if on("joined") { joins_played(); }
     if on("losing") { losing(); }

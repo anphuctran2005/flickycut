@@ -38,6 +38,34 @@ RAM ở trên là phần riêng đang nằm trong RAM (private working set), nh�
 
 ## So với CapCut
 
-Cùng một video mẫu ba lớp dựng được ở cả hai app, và hình xuất ra khớp nhau khi so bằng mắt ở một khung. FlickyCut dùng ít RAM hơn khoảng 11 lần khi phát, nhưng xuất chậm hơn CapCut khoảng 1 giây. Số liệu ở [bảng so sánh](comparison.md#ba-lớp-hình).
+Cùng một video mẫu ba lớp dựng được ở cả hai app, và hình xuất ra khớp nhau khi so bằng mắt ở một khung. FlickyCut dùng ít RAM hơn khoảng 11 lần khi phát, và xuất nhanh khoảng gấp đôi sau khi [sửa phần xuất](#xuất-nhiều-lớp-nhanh-hơn). Số liệu ở [bảng so sánh](comparison.md#ba-lớp-hình).
+
+## Xuất nhiều lớp nhanh hơn
+
+Lần so đầu tiên FlickyCut xuất ba lớp mất 16 giây, chậm hơn CapCut khoảng 1 giây (2026-12-26 sửa).
+
+**Nguyên nhân:** bộ giải mã của card bận 97%, còn bộ nén chỉ khoảng 20% và CPU dưới một nhân. Riêng việc giải mã ba video này bằng FFmpeg, không vẽ không nén, cũng mất 15 giây, nên tối ưu chỗ khác không giúp gì.
+
+**Cách sửa:** khi có nhiều video cùng lúc, CPU giải mã giúp một hoặc hai lớp. Chỉ làm vậy khi xuất, với H.264 tới 1080p, máy có từ 12 luồng (16 luồng thì hai lớp), còn trống từ 3 GB RAM và có bộ nén bằng card. Các máy khác chạy y như trước.
+
+| Xuất 1080p30, 60 giây, nguồn 1080p60 | Trước | Sau |
+|---|---|---|
+| Ba video | 14,8-15,2 giây | 6,7-7,0 giây |
+| Hai video | 10,9 giây (gồm khoảng 0,7 giây mở app) | 5,7-5,9 giây |
+| Một video | 5,4 giây | 5,4 giây |
+| RAM cao nhất với ba video | 341-343 MB | 435-454 MB |
+| Tổng CPU với ba video | 7-9 giây | 54 giây |
+
+- Mỗi lớp dùng bốn luồng. Để bộ giải mã tự chọn số luồng thì tốn thêm khoảng 220 MB mà chỉ nhanh hơn khoảng nửa giây.
+- Khi cửa sổ không ở phía trước, Windows chuyển việc sang nhân tiết kiệm điện và cùng việc đó mất 12,6-14,5 giây. App giờ xin chạy đủ tốc độ trong lúc xuất.
+- File xuất giống hệt từng bit dù CPU có giúp hay không; `tests/layers.py` kiểm tra việc này.
+
+**Lỗi tìm thấy khi so hai cách giải mã:** ở mép hình, màu bị lẫn với vùng đệm nằm ngoài khung hình (video 1080 được lưu cao 1088), sai tới 64 mức trên 255 ở một, hai hàng điểm ảnh cuối của lớp đè. Đã sửa cho cả xem trước và xuất.
+
+**Kiểm tra:** cả bộ test đạt, trừ một lần `scrubbing` có một bước tua mất đúng 40 ms (mức phải dưới 40). Chạy lại nhiều lượt thì đều đạt, và so xen kẽ với bản trước thì hai bản như nhau, nên đó là lần tua chậm hiếm gặp đã có từ trước.
+
+**Chưa biết:** ngưỡng 12 và 16 luồng chọn theo máy này, có giả lập máy 8 và 12 luồng bằng cách giới hạn nhân. Chưa thử trên máy khác, GPU Intel hay AMD.
+
+## Còn lại
 
 Chưa đếm số bước: project mẫu của FlickyCut được ghi thẳng ra file, không dựng bằng chuột. Chưa so việc cắt khung, xoay, độ mờ và ảnh.

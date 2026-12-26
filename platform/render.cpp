@@ -81,7 +81,7 @@ static const char SHADER[] = R"(
 cbuffer C : register(b0) { float2 screen; float2 pad; };
 struct I { float4 r : R; float4 uv : U; float4 col : C; float rad : D; uint kind : K; uint turns : T; float4 look : L; float angle : A; uint id : SV_VertexID; };
 struct O { float4 p : SV_Position; float2 uv : U; float2 q : Q; nointerpolation float2 half_ : H;
-           nointerpolation float4 col : C; nointerpolation float rad : D; nointerpolation uint kind : K; nointerpolation float4 look : L; nointerpolation float soft : S; };
+           nointerpolation float4 col : C; nointerpolation float rad : D; nointerpolation uint kind : K; nointerpolation float4 look : L; nointerpolation float soft : S; nointerpolation float4 rim : M; };
 O vs(I i) {
     float2 c = float2(i.id & 1, i.id >> 1);
     O o;
@@ -100,6 +100,7 @@ O vs(I i) {
     if (i.turns == 2) t = 1 - c;
     if (i.turns == 3) t = float2(1 - c.y, c.x);
     o.uv = i.uv.xy + t * i.uv.zw;
+    o.rim = float4(min(i.uv.xy, i.uv.xy + i.uv.zw), max(i.uv.xy, i.uv.xy + i.uv.zw));
     o.half_ = i.r.zw / 2;
     o.q = (c - 0.5) * i.r.zw;
     o.col = i.col; o.rad = i.rad; o.kind = i.kind; o.look = i.look;
@@ -119,8 +120,12 @@ float4 ps(O i) : SV_Target {
         c.a *= t.a;
     }
     if (kind == 2 || kind == 3) {
-        float y = 1.164384 * (a.Sample(s, i.uv).r - 0.062745);
-        float2 q = b.Sample(s, i.uv).rg - 0.501961;
+        // A decoder's surface is larger than the picture, and what lies in the rest must not show at the edges.
+        float2 e;
+        a.GetDimensions(e.x, e.y);
+        e = 0.5 / e;
+        float y = 1.164384 * (a.Sample(s, clamp(i.uv, i.rim.xy + e, i.rim.zw - e)).r - 0.062745);
+        float2 q = b.Sample(s, clamp(i.uv, i.rim.xy + 2 * e, i.rim.zw - 2 * e)).rg - 0.501961;
         c.rgb = kind == 2 ? float3(y + 1.792741 * q.y, y - 0.213249 * q.x - 0.532909 * q.y, y + 2.112402 * q.x)
                             : float3(y + 1.596027 * q.y, y - 0.391762 * q.x - 0.812968 * q.y, y + 2.017232 * q.x);
     }
@@ -453,6 +458,9 @@ FC_API int32_t fc_memory_stats(FcMemory* out) {
         return fail("GetProcessMemoryInfo", HRESULT_FROM_WIN32(GetLastError()));
     out->private_ws = c.private_ws;
     out->private_bytes = c.ex.PrivateUsage;
+    MEMORYSTATUSEX s{};
+    s.dwLength = sizeof s;
+    if (GlobalMemoryStatusEx(&s)) out->free = s.ullAvailPhys;
     Com<IDXGIAdapter3> a;
     DXGI_QUERY_VIDEO_MEMORY_INFO i{}, k{};
     if (g_adapter && SUCCEEDED(g_adapter.as(a))) {

@@ -27,12 +27,17 @@ struct Progress { done: i64, total: i64, cancel: bool, hardware: bool, outcome: 
 pub struct Export { progress: Arc<Mutex<Progress>>, thread: Option<JoinHandle<()>> }
 impl Export {
     pub fn start(all: Plan, music: Vec<Segment>, captions: Vec<Caption>, path: &str, size: Size) -> Export {
+        let threads = match thread::available_parallelism() { Ok(n) => n.get(), Err(_) => 1 };
+        Export::start_with(all, music, captions, path, size, helpers(threads, platform::memory().free))
+    }
+    /// The same, with that many layers decoded by the processor.
+    pub fn start_with(all: Plan, music: Vec<Segment>, captions: Vec<Caption>, path: &str, size: Size, cpu: usize) -> Export {
         let progress = Arc::new(Mutex::new(Progress { done: 0, total: 1, cancel: false, hardware: true, outcome: Outcome::Running }));
         let p = progress.clone();
         let path = String::from(path);
         let thread = Some(thread::spawn(move || {
             let part = format!("{}.part", path);
-            let mut outcome = write(all, Arc::new(music), &captions, &part, size, &p);
+            let mut outcome = write(all, Arc::new(music), &captions, &part, size, cpu, &p);
             if outcome == Outcome::Done {
                 if let Err(e) = std::fs::rename(&part, &path) { outcome = Outcome::Failed(format!("{}: {}", tr("Không ghi được file", "Could not write the file"), e)); }
             }
@@ -54,16 +59,29 @@ impl Drop for Export {
     }
 }
 
-fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &str, size: Size, progress: &Arc<Mutex<Progress>>) -> Outcome {
+/// How many layers the processor may decode. With several videos at once an export waits for the graphics card's decoder and for
+/// nothing else, while the processor has little to do. Each takes four threads and up to 100 MB, so a PC that
+/// has none to spare leaves all to the card.
+pub fn helpers(threads: usize, free: u64) -> usize { if free < 3_000_000_000 || threads < 12 { 0 } else if threads < 16 { 1 } else { 2 } }
+/// Which runs those are. The card has a video of its own first.
+pub fn on_cpu(all: &Plan, most: usize) -> [bool; RUNS] {
+    let (mut on, mut left, mut card) = ([false; RUNS], most, false);
+    for r in 0..RUNS {
+        if !all.runs[r].iter().any(|s| !s.missing && s.still == 0) { continue; }
+        if r >= 2 && card && left > 0 { on[r] = true; left -= 1; }
+        card = true;
+    }
+    on
+}
+fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &str, size: Size, cpu: usize, progress: &Arc<Mutex<Progress>>) -> Outcome {
     let fps = size.fps as i64;
     let total = (duration(&all.runs[0]) * fps + SECOND - 1) / SECOND;
     progress.lock().unwrap().total = if total > 0 { total } else { 1 };
-    match platform::export_begin(part, size.w, size.h, size.fps, size.bitrate()) {
-        Some(hardware) => progress.lock().unwrap().hardware = hardware,
-        None => return Outcome::Failed(platform::last_error()),
-    }
+    let hardware = match platform::export_begin(part, size.w, size.h, size.fps, size.bitrate()) { Some(h) => h, None => return Outcome::Failed(platform::last_error()) };
+    progress.lock().unwrap().hardware = hardware;
     let mut sources: [Source; RUNS] = std::array::from_fn(|_| Source::new());
-    for i in 0..RUNS { sources[i].start(all.runs[i].clone(), 0); }
+    let on = on_cpu(&all, if hardware { cpu } else { 0 }); // else the processor has the encoding to do
+    for i in 0..RUNS { sources[i].cpu = on[i]; sources[i].start(all.runs[i].clone(), 0); }
     let mut mixer = Mixer::new();
     mixer.start(&all, music, 0);
     let block = (48_000 / fps) as usize;

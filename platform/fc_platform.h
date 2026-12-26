@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 11
+#define FC_ABI 12
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -24,7 +24,7 @@ struct FcQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; ui
 
 struct FcFrame { uint64_t tex; int64_t pts, dur; uint32_t w, h, tex_w, tex_h; };
 struct FcMediaInfo { int64_t duration; uint32_t w, h, fps_num, fps_den, turns, hardware; };
-struct FcMemory { uint64_t private_ws, private_bytes, vram; };
+struct FcMemory { uint64_t private_ws, private_bytes, vram, free; };  // free: of the PC's memory, what no program uses
 
 FC_API uint32_t fc_abi_version();
 FC_API int32_t fc_init(uint32_t w, uint32_t h, uint32_t adapter, uint32_t visible);
@@ -79,7 +79,8 @@ FC_API int32_t fc_texture_read(uint64_t tex, uint8_t* out, size_t len);
 // file's, turned as it is to be seen.
 FC_API int32_t fc_picture_open(const char* path, size_t len, uint32_t most, FcFrame* out);
 
-// want: 1 video, 2 audio. One handle reads one stream and belongs to one thread at a time.
+// want: 1 video, 2 audio, 3 video decoded by the processor if that is quick at it (H.264 up to 1080p), else as 1.
+// One handle reads one stream and belongs to one thread at a time.
 FC_API int32_t fc_media_open(const char* path, size_t len, uint32_t want, uint64_t* out);
 // Opens the sound of an MP3 given as whole frames, which are copied. Its times begin at 0 with the first of them.
 FC_API int32_t fc_media_open_mp3(const uint8_t* data, size_t len, uint64_t* out);
@@ -108,6 +109,7 @@ FC_API void fc_audio_close();
 // Writes an MP4 (H.264, AAC). One export at a time, all calls from one thread. Times are in 100 ns units.
 // The same without sound, and with a key frame every `keys` frames, so that seeking in it is quick.
 FC_API int32_t fc_light_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t keys);
+// Until an export ends Windows is asked not to slow the program down while another window is in front.
 FC_API int32_t fc_export_begin(const char* path, size_t len, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate, uint32_t* hardware);
 FC_API int32_t fc_export_video(const FcQuad* quads, size_t n, int64_t time, int64_t duration);
 FC_API int32_t fc_export_audio(const float* data, uint32_t frames, int64_t time);

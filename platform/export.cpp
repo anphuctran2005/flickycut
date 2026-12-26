@@ -13,6 +13,12 @@ static DWORD g_video, g_audio;
 static const GUID NO_RATE = {0x2c0afa19, 0x7a97, 0x4d5a, {0x9e, 0xe8, 0x16, 0xd4, 0xfc, 0x51, 0x8d, 0x8c}};  // MF_XVP_DISABLE_FRC
 static uint32_t g_w, g_h;
 
+// Windows gives a program whose window isn't in front the slow cores of a processor that has two kinds, and an export is
+// what one leaves alone to do something else.
+static void full_speed(bool on) {
+    PROCESS_POWER_THROTTLING_STATE s{PROCESS_POWER_THROTTLING_CURRENT_VERSION, on ? (ULONG)PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0, 0};
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s);
+}
 static HRESULT video_type(const GUID& format, uint32_t w, uint32_t h, uint32_t fps, Com<IMFMediaType>& t) {
     HRESULT hr = MFCreateMediaType(t.put());
     if (FAILED(hr)) return hr;
@@ -102,6 +108,7 @@ FC_API int32_t fc_export_begin(const char* path, size_t len, uint32_t w, uint32_
     g_w = w; g_h = h;
     HRESULT hr = begin(widen(path, len).c_str(), w, h, fps, bitrate, 0, &step);
     if (FAILED(hr)) { fc_export_abort(); return fail(step, hr); }
+    full_speed(true);
     Com<IMFSinkWriterEx> ex;
     if (SUCCEEDED(g_writer.as(ex))) for (DWORD i = 0; i < 4; i++) {
         GUID kind;
@@ -176,6 +183,7 @@ FC_API int32_t fc_export_finish() {
     return FAILED(hr) ? fail("finish", hr) : FC_OK;
 }
 FC_API void fc_export_abort() {
+    if (g_writer) full_speed(false);
     g_writer.reset();
     if (g_pool) g_pool->UninitializeSampleAllocator();
     g_pool.reset();

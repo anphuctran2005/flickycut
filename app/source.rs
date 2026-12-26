@@ -18,18 +18,18 @@ enum File { Video(Media), Still(Frame) }
 struct Reader { file: File, path: String, light: bool, turns: u32, held: Option<Frame>, reach: i64 }
 impl Reader {
     /// From the light copy, unless that is gone.
-    fn of(s: &Segment) -> Option<Reader> {
+    fn of(s: &Segment, cpu: bool) -> Option<Reader> {
         if s.still > 0 {
             let file = File::Still(platform::picture(&s.path, s.still)?);
             return Some(Reader { file, path: s.path.clone(), light: false, turns: 0, held: None, reach: 0 });
         }
         if let Some(l) = &s.light {
-            if let Some(mut r) = Reader::open(l) { r.path = s.path.clone(); r.light = true; return Some(r); }
+            if let Some(mut r) = Reader::open(l, cpu) { r.path = s.path.clone(); r.light = true; return Some(r); }
         }
-        Reader::open(&s.path)
+        Reader::open(&s.path, cpu)
     }
-    fn open(path: &str) -> Option<Reader> {
-        let media = match Media::open(path, 1) { Ok(m) => m, Err(_) => return None };
+    fn open(path: &str, cpu: bool) -> Option<Reader> {
+        let media = match Media::open(path, if cpu { 3 } else { 1 }) { Ok(m) => m, Err(_) => return None };
         let turns = media.info().turns;
         Some(Reader { file: File::Video(media), path: String::from(path), light: false, turns, held: None, reach: 0 })
     }
@@ -85,11 +85,13 @@ pub struct Source {
     last: i64,
     /// The copy that was asked for last.
     light: Option<String>,
+    /// Whether the processor is to decode the videos, where it is quick at that. To be set before the start.
+    pub cpu: bool,
 }
 
 impl Source {
     pub fn new() -> Source {
-        Source { all: Arc::new(Vec::new()), index: 0, offset: 0, fresh: true, reader: None, kept: None, ahead: None, tried: 0, near: false, last: 0, light: None }
+        Source { all: Arc::new(Vec::new()), index: 0, offset: 0, fresh: true, reader: None, kept: None, ahead: None, tried: 0, near: false, last: 0, light: None, cpu: false }
     }
     /// Goes to a time. The open file is kept if it is the right one, so that scrubbing is quick.
     pub fn start(&mut self, all: Arc<Vec<Segment>>, time: i64) {
@@ -117,7 +119,7 @@ impl Source {
         self.light = s.light.clone();
         if !same {
             self.close();
-            self.reader = if s.still > 0 && self.kept.as_ref().is_some_and(|r| r.path == s.path) { self.kept.take() } else { Reader::of(s) };
+            self.reader = if s.still > 0 && self.kept.as_ref().is_some_and(|r| r.path == s.path) { self.kept.take() } else { Reader::of(s, self.cpu) };
         }
         match self.reader.as_mut() { Some(r) => r.seek(s.in_file(self.offset)), None => false }
     }
@@ -204,7 +206,7 @@ impl Source {
         let n = self.index + 1;
         self.tried = n;
         let from = self.all[n].from;
-        if let Some(mut r) = Reader::of(&self.all[n]) {
+        if let Some(mut r) = Reader::of(&self.all[n], self.cpu) {
             if r.seek(from) { r.held = r.read(); self.ahead = Some((n, r)); }
         }
     }

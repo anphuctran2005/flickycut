@@ -35,7 +35,7 @@ pub struct Frame { pub tex: u64, pub pts: i64, pub dur: i64, pub w: u32, pub h: 
 pub struct Info { pub duration: i64, pub w: u32, pub h: u32, pub fps_num: u32, pub fps_den: u32, pub turns: u32, pub hardware: u32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Memory { pub private_ws: u64, pub private_bytes: u64, pub vram: u64 }
+pub struct Memory { pub private_ws: u64, pub private_bytes: u64, pub vram: u64, pub free: u64 }
 
 #[link(name = "fc_platform")]
 unsafe extern "C" {
@@ -103,7 +103,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 11 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 12 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -143,7 +143,7 @@ pub fn adapter_name() -> String {
     text(b, n)
 }
 pub fn memory() -> Memory {
-    let mut m = Memory { private_ws: 0, private_bytes: 0, vram: 0 };
+    let mut m = Memory { private_ws: 0, private_bytes: 0, vram: 0, free: 0 };
     unsafe { fc_memory_stats(&mut m); }
     m
 }
@@ -308,7 +308,7 @@ impl Media {
         }
         let mut h = 0u64;
         let r = unsafe { fc_media_open(path.as_ptr(), path.len(), want, &mut h) };
-        if r == 0 { Ok(Media { handle: Cell::new(h), shift: Cell::new(crate::mp4::start_shift(path, want == 1)), mp3: None }) } else { Err(r) }
+        if r == 0 { Ok(Media { handle: Cell::new(h), shift: Cell::new(crate::mp4::start_shift(path, want != 2)), mp3: None }) } else { Err(r) }
     }
     fn open_part(&self, time: i64) -> i32 {
         let p = match &self.mp3 { Some(p) => p, None => return -1 };
