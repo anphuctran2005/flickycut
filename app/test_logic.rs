@@ -1,6 +1,7 @@
 #![allow(dead_code)] // each test uses a part of the modules
 //! Tests of the parts that need no window: the track, its history, times and project files.
 
+mod beats;
 mod json;
 mod lang;
 mod motion;
@@ -26,7 +27,7 @@ fn each(p: &mut Project, at: usize, n: usize, how: impl Fn(&mut View)) -> bool {
 }
 fn looking(look: Look, pose: Pose) -> View { View { look, pose, ..View::PLAIN } }
 fn key(prop: usize, at: i64, value: i32) -> Key { Key { prop, at: at * TICKS, value: value * 100, ease: Ease::STRAIGHT } }
-fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0 } }
+fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0, beats: false } }
 fn title(id: u32, start: i64, len: i64) -> Title {
     Title { id, start: start * TICKS, len: len * TICKS, text: String::from("Chào\n\"bạn\""), size: 90, color: 0xFF8000, x: 5000, y: 8000, lane: 0, caption: false }
 }
@@ -208,7 +209,7 @@ fn layers() {
     // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
     let q = sample();
     let text = q.write("");
-    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 13"));
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 14"));
     let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
     let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
@@ -216,7 +217,7 @@ fn layers() {
     assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 2"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
-    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 13", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 14", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
     let old = Project::read(&old).unwrap();
     assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
 }
@@ -626,7 +627,7 @@ fn poses() {
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 13", "\"version\": 14")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 14", "\"version\": 15")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
@@ -661,7 +662,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 13", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 14", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -859,8 +860,64 @@ fn fx_logic() {
     assert!(pj.run(Edit::SetJoins { joins: vec![(1, all_j), (2, all_j)] }));
     assert!(pj.track.clips[1].join == all_j && pj.track.clips[2].join == all_j);
     assert!(pj.undo() && pj.track == before);
-    let v12 = pj.write("").replace("\"version\": 13", "\"version\": 12");
+    let v12 = pj.write("").replace("\"version\": 14", "\"version\": 12");
     assert_eq!(Project::read(&v12).unwrap().track, pj.track);
+}
+
+/// Pure-Rust beat detection on synthetic kick tracks (90, 120, 140 BPM), silence, and version 14 Sound.beats.
+fn beat_detection() {
+    // Silent audio produces no beats.
+    let mut col = beats::Collector::new();
+    let quiet = vec![0.0f32; 4800 * 2];
+    for c in 0..40 { col.push(c * 4800, &quiet, 4800); }
+    assert!(col.finish().is_empty());
+
+    // Synthetic 8-second kick tracks at 90, 120 and 140 BPM: every beat detected within 20 ms.
+    for bpm in [90.0f64, 120.0, 140.0] {
+        let mut col = beats::Collector::new();
+        let period = 60.0 / bpm;
+        let total = 8 * 48_000usize;
+        let mut pcm = vec![0.0f32; total * 2];
+        let mut t = 0.5f64;
+        let mut expected = Vec::new();
+        while t < 7.5 {
+            expected.push((t * TICKS as f64).round() as i64);
+            let s0 = (t * 48_000.0) as usize;
+            for k in 0..2400usize {
+                if s0 + k >= total { break; }
+                let x = k as f64 / 48_000.0;
+                let env = (-x * 45.0).exp();
+                let v = (env * (std::f64::consts::TAU * (90.0 * x - 30.0 * x * x)).sin() * 0.8) as f32;
+                pcm[(s0 + k) * 2] += v;
+                pcm[(s0 + k) * 2 + 1] += v;
+            }
+            t += period;
+        }
+        col.push(0, &pcm, total);
+        let got = col.finish();
+        assert!(got.len() >= expected.len() - 2, "bpm {}: got {} beats, expected ~{}", bpm, got.len(), expected.len());
+        let mut worst_ms = 0.0f64;
+        for &e in &expected[1..expected.len() - 1] {
+            let best = got.iter().map(|&g| (g - e).abs()).min().unwrap();
+            worst_ms = worst_ms.max(best as f64 * 1000.0 / TICKS as f64);
+        }
+        assert!(worst_ms <= 20.0, "bpm {}: worst beat error {:.1} ms", bpm, worst_ms);
+    }
+
+    // Sound.beats round-trip in version 14 and version 13 compatibility.
+    let mut p = Project::new();
+    let v = p.add_media("v", 10 * TICKS, 1920, 1080, true);
+    let m = p.add_media("m", 10 * TICKS, 0, 0, true);
+    assert!(p.insert_media(v, 0));
+    let sid = p.insert_music(m, 0).unwrap();
+    let s = p.track.music[p.track.sound(sid).unwrap()];
+    assert!(!s.beats && !p.write("").contains("\"beats\""));
+    assert!(p.run(Edit::SetSound { sound: Sound { beats: true, ..s } }));
+    let text = p.write("");
+    assert!(text.contains("\"beats\": true"));
+    assert_eq!(Project::read(&text).unwrap().track, p.track);
+    let v13 = text.replace("\"version\": 14", "\"version\": 13").replace(", \"beats\": true", "");
+    assert!(!Project::read(&v13).unwrap().track.music[0].beats);
 }
 
 fn main() {
@@ -871,6 +928,7 @@ fn main() {
     keys();
     motion_anim();
     fx_logic();
+    beat_detection();
     joins();
     paths();
     times();

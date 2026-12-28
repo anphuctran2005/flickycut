@@ -1,5 +1,6 @@
 //! Looks into files on a thread of its own: what they are, and small pictures of them.
 
+use crate::beats;
 use crate::cache;
 use crate::cache::Cache;
 use crate::lang::tr;
@@ -27,7 +28,7 @@ pub enum Answer {
     Found { path: String, tag: u64, duration: i64, w: u32, h: u32, audio: bool, still: bool },
     Refused { path: String, tag: u64, why: String },
     Picture { media: u32, index: usize, count: usize, tex: u64 },
-    Wave { media: u32, peaks: Vec<u8> },
+    Wave { media: u32, peaks: Vec<u8>, beats: Vec<i64> },
 }
 struct State { jobs: VecDeque<Job>, answers: Vec<Answer>, busy: bool, quit: bool }
 pub struct Loader { shared: Arc<(Mutex<State>, Condvar)>, thread: Option<JoinHandle<()>> }
@@ -75,7 +76,7 @@ fn work(shared: &Arc<(Mutex<State>, Condvar)>, cache: Option<Cache>) {
         };
         match job {
             Job::Look { path, tag } => { let a = look(path, tag); give(shared, a); }
-            Job::Wave { media, path } => { if let Some(peaks) = wave(shared, &path) { give(shared, Answer::Wave { media, peaks }); } }
+            Job::Wave { media, path } => { if let Some((peaks, beats)) = wave(shared, &path) { give(shared, Answer::Wave { media, peaks, beats }); } }
             Job::Pictures { media, path, duration, count, still } => {
                 if let Some(all) = match &cache { Some(c) => c.load(&path, count), None => None } {
                     for (index, p) in all.iter().enumerate() {
@@ -119,26 +120,28 @@ fn give(shared: &Arc<(Mutex<State>, Condvar)>, a: Answer) {
     shared.0.lock().unwrap().answers.push(a);
     platform::wake();
 }
-/// The loudest sample in each 1/50 s. `None` if the program is closing.
-fn wave(shared: &Arc<(Mutex<State>, Condvar)>, path: &str) -> Option<Vec<u8>> {
+/// The loudest sample in each 1/50 s, and detected beat positions in ticks. `None` if the program is closing.
+fn wave(shared: &Arc<(Mutex<State>, Condvar)>, path: &str) -> Option<(Vec<u8>, Vec<i64>)> {
     let mut peaks: Vec<u8> = Vec::new();
-    let file = match Media::open(path, 2) { Ok(m) => m, Err(_) => return Some(peaks) };
+    let mut beat_col = beats::Collector::new();
+    let file = match Media::open(path, 2) { Ok(m) => m, Err(_) => return Some((peaks, Vec::new())) };
     let mut chunk = vec![0.0f32; 9600];
     while let Ok((n, time)) = file.read_audio(&mut chunk) {
         if shared.0.lock().unwrap().quit { return None; }
         let first = (time * 48 + 5_000) / 10_000;
+        beat_col.push(first, &chunk, n);
         for i in 0..n {
             let at = first + i as i64;
             if at < 0 { continue; }
             let k = (at * PEAKS / 48_000) as usize;
-            if k >= 24 * 3600 * PEAKS as usize { return Some(peaks); }
+            if k >= 24 * 3600 * PEAKS as usize { return Some((peaks, beat_col.finish())); }
             while peaks.len() <= k { peaks.push(0); }
             let x = chunk[i * 2].abs() * 255.0;
             let x = if x > 255.0 { 255 } else { x as u8 };
             if x > peaks[k] { peaks[k] = x; }
         }
     }
-    Some(peaks)
+    Some((peaks, beat_col.finish()))
 }
 fn look(path: String, tag: u64) -> Answer {
     let info = match Media::open(&path, 1) {

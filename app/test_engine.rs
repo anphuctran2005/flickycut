@@ -1,6 +1,7 @@
 #![allow(dead_code)] // each test uses a part of the modules
 //! Tests, with real files, that a timeline gives the right pictures and samples, and exports. Run in `out`.
 
+mod beats;
 mod cache;
 mod export;
 mod json;
@@ -290,6 +291,19 @@ fn long_mp3() {
     }
     println!("ticks read in {} ms, at most {} samples off", start.elapsed().as_millis(), worst);
     assert!(worst < 100);
+    // Beat detection on real decoded ticks.mp3 (20 s, tick every 1.0 s = 60 BPM).
+    let mut bc = beats::Collector::new();
+    let stereo: Vec<f32> = all[..20 * 48_000].iter().flat_map(|&x| [x, x]).collect();
+    bc.push(0, &stereo, 20 * 48_000);
+    let found = bc.finish();
+    assert!(found.len() >= 16);
+    let mut worst_ms = 0.0f64;
+    for t in 2..18i64 {
+        let best = found.iter().map(|&b| (b - t * TICKS).abs()).min().unwrap();
+        worst_ms = worst_ms.max(best as f64 * 1000.0 / TICKS as f64);
+    }
+    println!("ticks.mp3: {} beats in 20 s, at most {:.1} ms off", found.len(), worst_ms);
+    assert!(worst_ms <= 20.0);
     let mut v = mixer::Mixer::new();
     let mut p = Project::new();
     let a = add(&mut p, "media/bench60.mp4");

@@ -147,6 +147,8 @@ pub struct Sound {
     pub volume: u32,
     /// The length of the end that fades out, or 0.
     pub fade: i64,
+    /// Whether detected beat markers are shown and snapped to on the timeline.
+    pub beats: bool,
 }
 impl Sound {
     pub fn end(&self) -> i64 { self.start + self.len }

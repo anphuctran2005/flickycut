@@ -97,3 +97,18 @@ Trạng thái: hướng đi và thứ tự đã duyệt 2026-12-26 ([lộ trình
 - File project lên **version 13** (version 1–12 vẫn mở được; `"dissolve"` và `"black"` giữ nguyên tên chuỗi cũ).
 
 **Đạt khi:** `join_dissolve.mp4`, `join_black.mp4` và các project không dùng chuyển cảnh mới xuất giống bản `64782de` từng bit; cả 12 kiểu chuyển cảnh chạy đúng, có kiểm chứng Python cho chuyển cảnh trượt (vị trí ranh giới hai clip di chuyển đúng theo đường cong) và chớp trắng; phát qua 10 chuyển cảnh mới không bỏ khung; mở được file version 12; đã thử trên cửa sổ thật cả hai ngôn ngữ và cỡ nhỏ nhất.
+
+## 5. Bắt nhịp nhạc
+
+**Dùng**
+- Khi chọn một đoạn nhạc trên timeline, bấm nút **Bắt nhịp / Beats** cạnh nút **Nhỏ dần / Fade out** để hiện các vạch nhịp màu nhấn dọc theo sóng âm (hoàn tác được).
+- Đầu phát, mép cắt clip, lớp đè, chữ và keyframe tự **hít vào các mốc nhịp** đang hiện khi kéo gần, giúp cắt ghép và đặt chuyển cảnh đúng phách nhạc.
+
+**Kỹ thuật và dữ liệu**
+- Module thuần Rust [beats.rs](file:///D:/Desktop/rattle-edit/app/beats.rs) (không thêm crate):
+  - Phân tích ngay trong luồng nền `Loader::wave` khi giải mã PCM 48 kHz (không đọc lại file lần hai): tách hai dải năng lượng (trầm/trống kick qua lọc thông thấp 1 cực ~180 Hz và dải cao) theo bước 10 ms (100 Hz), tính hàm khởi phát (*onset flux*) nén log và trừ nền cục bộ.
+  - Ước lượng nhịp độ trong khoảng 60–180 BPM bằng tự tương quan (*autocorrelation*) có trọng số ưu tiên vùng 120 BPM, rồi dò chuỗi nhịp tối ưu bằng quy hoạch động (kiểu Ellis) và tinh chỉnh mỗi mốc về đỉnh khởi phát gần nhất trong ±30 ms.
+  - Mốc nhịp lưu theo thời gian của file gốc (tính bằng `TICKS`), nên khi dời hoặc cắt mép đoạn nhạc, vạch nhịp luôn bám đúng tiếng trống trong sóng âm.
+- `Sound` thêm cờ `beats: bool` (mặc định `false` — không bật thì không vẽ và không hít). File project lên **version 14** (version 1–13 vẫn mở được; chỉ ghi `"beats": true` khi bật). Không ảnh hưởng dữ liệu xuất video/tiếng.
+
+**Đạt khi:** nhận đúng nhịp trên tín hiệu nhịp chuẩn (90, 120, 140 BPM) với sai số ≤ 20 ms và trên file `media/ticks.mp3`; tín hiệu im lặng không sinh nhịp giả; lưu/mở version 14 và mở version 13 đúng; toàn bộ bộ test đạt; đã thử trên cửa sổ thật cả hai ngôn ngữ và cỡ nhỏ nhất.

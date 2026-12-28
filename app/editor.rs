@@ -34,7 +34,7 @@ enum Drag {
     Media { id: u32, x: f32, y: f32, moved: bool },
     /// `now` is where the sound would go if it were let go of.
     Sound { old: Sound, now: Sound, part: Part, x: f32 },
-    Volume { now: u32 },
+    Volume { now: u32, line: (f32, f32) },
     /// `line` is where the slider begins and how long it is, before the display's scale.
     Speed { now: u32, line: (f32, f32) },
     /// `now` is where a layer would go. While an edge is pulled it is there already, to be seen. `mark` is where the playhead was.
@@ -123,7 +123,7 @@ enum Dialog { None, Options, Exporting, Captions }
 enum After { Keep, Insert { at: usize, time: i64 }, Layer { time: i64, lane: u32 }, Relink { id: u32 } }
 
 struct Pictures { media: u32, all: Vec<u64> }
-struct Wave { media: u32, peaks: Vec<u8> }
+struct Wave { media: u32, peaks: Vec<u8>, beats: Vec<i64> }
 const MAX_PICTURES: usize = 400;
 /// The timeline's parts, from its top while it has one lane of titles: that lane, the clips, and the music. Layers go
 /// between the first two, and more titles on top. They make it higher, so that nothing else moves: see `foot`.
@@ -376,7 +376,7 @@ impl Editor {
     fn answers(&mut self) {
         for a in self.loader.answers() {
             match a {
-                Answer::Wave { media, peaks } => { for w in self.waves.iter_mut() { if w.media == media { w.peaks = peaks.clone(); } } }
+                Answer::Wave { media, peaks, beats } => { for w in self.waves.iter_mut() { if w.media == media { w.peaks = peaks.clone(); w.beats = beats.clone(); } } }
                 Answer::Picture { media, index, count, tex } => {
                     if self.project.find(media).is_none() { platform::free_texture(tex); continue; }
                     let mut at = self.pictures.len();
@@ -970,7 +970,7 @@ impl Editor {
         for s in self.project.track.music.iter() {
             let id = s.media;
             if self.waves.iter().any(|w| w.media == id) { continue; }
-            self.waves.push(Wave { media: id, peaks: Vec::new() });
+            self.waves.push(Wave { media: id, peaks: Vec::new(), beats: Vec::new() });
             if let Some(m) = self.project.find(id) { if !m.missing { self.loader.ask(Job::Wave { media: id, path: m.path.clone() }); } }
         }
         if self.project.revision != self.recovered {
@@ -1838,7 +1838,7 @@ impl Editor {
         if self.canvas.button(b(74.0, 52.0), tr("Xóa", "Delete"), tr("Xóa phần đã chọn (Delete)", "Delete the selection (Delete)"), chosen || self.title.is_some() || self.chosen_join().is_some(), false) { self.delete(); }
         let muted = match (self.chosen_clip(), self.chosen_sound()) { (Some(c), _) => c.muted, (_, Some(s)) => s.muted, _ => false };
         if self.canvas.button(b(132.0, 84.0), if muted { tr("Bật tiếng", "Unmute") } else { tr("Tắt tiếng", "Mute") }, tr("Bật hoặc tắt tiếng của clip (M)", "Mute or unmute the clip (M)"), chosen, false) { self.mute(); }
-        self.volume(r.y);
+        self.volume(r.y, r.w / k);
         self.speed(r.y, r.w / k);
         let right = r.w / k;
         if self.canvas.button(b(right - 176.0, 36.0), "−", tr("Thu nhỏ (Ctrl+lăn chuột)", "Zoom out (Ctrl+mouse wheel)"), some, false) { self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4); }
@@ -1870,27 +1870,36 @@ impl Editor {
         }
     }
     /// The volume of what is selected, as a slider from 0 to 200%.
-    fn volume(&mut self, top: f32) {
+    fn volume(&mut self, top: f32, wide: f32) {
         let k = self.canvas.k;
         let set = match (self.chosen_clip(), self.chosen_sound()) { (Some(c), _) if self.still(&c) => return, (Some(c), _) => c.volume, (_, Some(s)) => s.volume, _ => return };
-        let now = match self.drag { Drag::Volume { now } => now, _ => set };
+        let now = match self.drag { Drag::Volume { now, .. } => now, _ => set };
         let y = top + 20.0 * k;
-        self.canvas.label(tr("Âm lượng", "Volume"), 12.0, 230.0 * k, y, 60.0 * k, DIM);
-        let line = Rect::new(292.0 * k, y - 2.0 * k, 110.0 * k, 4.0 * k);
+        let tight = self.sound.is_some() && wide < 820.0;
+        let place = if tight { (224.0, 70.0) } else { (292.0, 110.0) };
+        if !tight { self.canvas.label(tr("Âm lượng", "Volume"), 12.0, 230.0 * k, y, 60.0 * k, DIM); }
+        let line = Rect::new(place.0 * k, y - 2.0 * k, place.1 * k, 4.0 * k);
         let part = now as f32 / MAX_VOLUME as f32;
         self.canvas.rect(line, RAISED, 2.0 * k);
         self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
         self.canvas.rect(Rect::new(line.x + line.w / 2.0, line.y - 3.0 * k, k, 10.0 * k), RAISED, 0.0);
         self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
-        self.canvas.label(&format!("{}%", now), 12.0, line.x + line.w + 14.0 * k, y, 44.0 * k, TEXT);
+        self.canvas.label(&format!("{}%", now), 12.0, line.x + line.w + (if tight { 8.0 } else { 14.0 }) * k, y, 44.0 * k, TEXT);
         let grip = Rect::new(line.x - 8.0 * k, top + 6.0 * k, line.w + 16.0 * k, 28.0 * k);
         self.canvas.tip(grip, tr("Kéo để đổi âm lượng", "Drag to change the volume"));
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
-        if self.canvas.click(grip) { self.drag = Drag::Volume { now: set }; }
+        if self.canvas.click(grip) { self.drag = Drag::Volume { now: set, line: place }; }
         if let Some(s) = self.chosen_sound() {
             let fades = s.fade > 0;
-            if self.canvas.button(Rect::new(462.0 * k, top + 6.0 * k, 76.0 * k, 28.0 * k), tr("Nhỏ dần", "Fade out"), tr("Nhạc nhỏ dần trong 2 giây cuối", "Fade the music out over its last 2 seconds"), true, fades) {
+            let fx = if tight { 346.0 } else { 462.0 };
+            let fw = if tight { 72.0 } else { 76.0 };
+            if self.canvas.button(Rect::new(fx * k, top + 6.0 * k, fw * k, 28.0 * k), tr("Nhỏ dần", "Fade out"), tr("Nhạc nhỏ dần trong 2 giây cuối", "Fade the music out over its last 2 seconds"), true, fades) {
                 self.project.run(Edit::SetSound { sound: Sound { fade: if fades { 0 } else { FADE }, ..s } });
+            }
+            let bx = fx + fw + 6.0;
+            let bw = if tight { 74.0 } else { 78.0 };
+            if self.canvas.button(Rect::new(bx * k, top + 6.0 * k, bw * k, 28.0 * k), tr("Bắt nhịp", "Beats"), tr("Hiện vạch nhịp nhạc và hít mép vào nhịp", "Show music beat markers and snap to beats"), true, s.beats) {
+                self.project.run(Edit::SetSound { sound: Sound { beats: !s.beats, ..s } });
             }
         }
     }
@@ -2095,6 +2104,19 @@ impl Editor {
                 if h >= 1.0 { self.canvas.rect(Rect::new(x, box_.y + box_.h - 2.0 * k - h, 2.0 * k, h), 0xFFA8_C060, 0.0); }
                 x += step;
             }
+            if s.beats {
+                if let Some(w) = self.waves.iter().find(|w| w.media == s.media) {
+                    let limit = s.end().min(end);
+                    for &b in w.beats.iter() {
+                        let t = s.start + b - s.from;
+                        if t < s.start || t > limit { continue; }
+                        let bx = self.x_of(t).floor();
+                        if bx < box_.x || bx > box_.x + box_.w || bx < 0.0 || bx > r.w { continue; }
+                        self.canvas.rect(Rect::new(bx, box_.y + 14.0 * k, 1.0, box_.h - 16.0 * k), 0xB0E0_B43A, 0.0);
+                        self.canvas.rect(Rect::new(bx - 2.0 * k, box_.y + box_.h - 5.0 * k, 5.0 * k, 5.0 * k), ACCENT, 2.5 * k);
+                    }
+                }
+            }
             let left = if box_.x < 0.0 { 6.0 * k } else { box_.x + 6.0 * k };
             let label = if missing { format!("{}: {}", tr("Thiếu file", "Missing file"), name) } else if s.muted { format!("({}) {}", tr("tắt tiếng", "muted"), name) }
                 else if s.volume != 100 { format!("{}%  {}", s.volume, name) } else { name };
@@ -2120,7 +2142,23 @@ impl Editor {
         hit
     }
     fn peak_at(&self, t: i64) -> usize { if t < 0 { 0 } else { (t / (TICKS / PEAKS)) as usize } }
-    /// The clips' edges, the playhead and the beginning attract what comes near.
+    /// Timeline timestamps of visible beat markers across all music clips that have beat snapping enabled.
+    fn beat_marks(&self) -> Vec<i64> {
+        let mut out = Vec::new();
+        let end = self.project.track.duration();
+        for s in self.project.track.music.iter() {
+            if !s.beats { continue; }
+            if let Some(w) = self.waves.iter().find(|w| w.media == s.media) {
+                let lim = s.end().min(end);
+                for &b in w.beats.iter() {
+                    let t = s.start + b - s.from;
+                    if t >= s.start && t <= lim { out.push(t); }
+                }
+            }
+        }
+        out
+    }
+    /// The clips' edges, the playhead, active beats and the beginning attract what comes near.
     fn snap(&self, t: i64) -> i64 {
         let near = ((8.0 / self.zoom) as f64 * TICKS as f64) as i64;
         let mut best = near;
@@ -2130,6 +2168,7 @@ impl Editor {
         look(self.playhead());
         look(0);
         for c in self.project.track.clips.iter() { edge += c.len; look(edge); }
+        for b in self.beat_marks() { look(b); }
         to
     }
     /// The start and length of what is dragged on a lane, `by` later than it was. `first..last` is as far as its edges may
@@ -2299,6 +2338,10 @@ impl Editor {
                         if d < best { best = d; t = to; }
                     }
                 }
+                for b in self.beat_marks() {
+                    let d = (self.x_of(b) - mx).abs();
+                    if d < best { best = d; t = b; }
+                }
                 let t = to_100ns(if t < 0 { 0 } else { t });
                 if self.canvas.held && (t - self.player.now()).abs() > 1 || self.canvas.pressed { self.player.seek(t); }
             }
@@ -2310,10 +2353,12 @@ impl Editor {
                 let most = match self.project.find(old.media) { Some(m) => lasting(m.duration - old.from, old.speed), None => old.len };
                 let before = lasting(old.from, old.speed);
                 let inside = mark - start; // the playhead, from the clip's old beginning
+                let beats = self.beat_marks();
                 let c = &mut self.project.track.clips[at];
                 if left {
                     let mut by = by;
                     if inside > 0 && inside < old.len && (by - inside).abs() < near { by = inside; }
+                    for &b in &beats { let d = b - start; if d > -before && d < old.len - MIN_LEN && (by - d).abs() < near { by = d; } }
                     if by < -before { by = -before; }
                     if by > old.len - MIN_LEN { by = old.len - MIN_LEN; }
                     c.from = old.from + span(by, old.speed);
@@ -2321,6 +2366,7 @@ impl Editor {
                 } else {
                     let mut len = old.len + by;
                     if inside > 0 && (len - inside).abs() < near { len = inside; }
+                    for &b in &beats { let d = b - start; if d >= MIN_LEN && d <= most && (len - d).abs() < near { len = d; } }
                     if len < MIN_LEN { len = MIN_LEN; }
                     if len > most { len = most; }
                     c.len = len;
@@ -2336,10 +2382,10 @@ impl Editor {
                 self.canvas.rect(b, 0xFF0C_0A09, 5.0 * k);
                 self.canvas.centered(&s, 12.0, b, TEXT);
             }
-            Drag::Volume { .. } => {
-                let part = (mx / k - 292.0) / 110.0 * MAX_VOLUME as f32;
+            Drag::Volume { line, .. } => {
+                let part = (mx / k - line.0) / line.1 * MAX_VOLUME as f32;
                 let now = (limit(part, 0.0, MAX_VOLUME as f32) / 5.0 + 0.5) as u32 * 5;
-                self.drag = Drag::Volume { now };
+                self.drag = Drag::Volume { now, line };
                 self.canvas.cursor = 2;
             }
             Drag::Speed { line, .. } => {
@@ -2450,7 +2496,9 @@ impl Editor {
                 let high = (if i + 1 < all.len() { all[i + 1] - gap } else { i64::MAX }).min(c.from + c.span());
                 let start = self.when(c.id).0;
                 let to = to_grid(start + lasting(at - c.from, c.speed) + (((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64) - start;
-                let to = if (self.x_of(self.playhead()) - mx).abs() < 6.0 * k { self.playhead() - start } else { to };
+                let to = if (self.x_of(self.playhead()) - mx).abs() < 6.0 * k { self.playhead() - start }
+                    else if let Some(b) = self.beat_marks().into_iter().find(|b| (self.x_of(*b) - mx).abs() < 6.0 * k) { b - start }
+                    else { to };
                 let now = if moved && low <= high { c.at(to.max(0)).max(low).min(high) } else { at };
                 self.drag = Drag::Key { at, now, x, moved };
                 self.canvas.cursor = 1;
@@ -2598,7 +2646,7 @@ impl Editor {
                     else if mark > start + c.len { start + c.len - GRID } else { mark };
                 self.reload(t);
             }
-            Drag::Volume { now } => {
+            Drag::Volume { now, .. } => {
                 if !keep { return; }
                 if let Some(at) = self.selected { self.project.run(Edit::SetVolume { at, volume: now }); }
                 if let Some(l) = self.chosen_layer() { self.project.run(Edit::SetLayer { layer: Layer { clip: Clip { volume: now, ..l.clip }, start: l.start, lane: l.lane } }); }

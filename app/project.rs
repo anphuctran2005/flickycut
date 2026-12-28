@@ -137,7 +137,7 @@ impl Project {
         let (start, end) = gap(&self.track.music, time, self.track.duration());
         let len = if duration < end - start { duration } else { end - start };
         let id = self.id();
-        if self.run(Edit::AddSound { sound: Sound { id, media, start, from: 0, len, muted: false, volume: 100, fade: 0 } }) { Some(id) } else { None }
+        if self.run(Edit::AddSound { sound: Sound { id, media, start, from: 0, len, muted: false, volume: 100, fade: 0, beats: false } }) { Some(id) } else { None }
     }
     /// A title of 3 s, or as long as there is room for, on the first lane that is free at `time` for a second or to the
     /// end; if none is, after what is on then.
@@ -209,7 +209,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 13,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 14,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -231,8 +231,8 @@ impl Project {
         s.push_str("\n  ],\n  \"music\": [");
         for (i, c) in self.track.music.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
-            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"start\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"fade\": {}}}",
-                c.id, c.media, c.start, c.from, c.len, c.muted, c.volume, c.fade));
+            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"start\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"fade\": {}{}}}",
+                c.id, c.media, c.start, c.from, c.len, c.muted, c.volume, c.fade, if c.beats { ", \"beats\": true" } else { "" }));
         }
         s.push_str("\n  ],\n  \"titles\": [");
         for (i, c) in self.track.titles.iter().enumerate() {
@@ -249,7 +249,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) | Some(10) | Some(11) | Some(12) | Some(13) => {}
+            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) | Some(10) | Some(11) | Some(12) | Some(13) | Some(14) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -301,6 +301,7 @@ impl Project {
                     id: small(c.get("id"))?, media: small(c.get("media"))?, start: c.get("start").int()?,
                     from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?, volume: volume(c.get("volume"))?,
                     fade: if version >= 3 { c.get("fade").int()? } else { 0 },
+                    beats: c.get("beats").flag().unwrap_or(false),
                 };
                 if sound.start > LONGEST || !p.fits(&Edit::AddSound { sound }) { return None; }
                 p.track.apply(Edit::AddSound { sound })?;

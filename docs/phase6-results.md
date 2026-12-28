@@ -75,3 +75,19 @@ Theo [thiết kế giai đoạn 6](superpowers/specs/2026-12-26-phase6-design.md
 **Hạn chế**
 - Trong một lượt chạy toàn bộ `tests\run.ps1` song song, `poses` trượt ngưỡng 20 ms một lần (`29,5 ms` do tranh CPU với 20 tiến trình); chạy riêng đạt ngay (`1,5 ms`). Không nới ngưỡng test.
 - Chưa đo trên GPU Intel/AMD hay laptop yếu; chưa so cạnh nhau với CapCut PC.
+
+## 5. Bắt nhịp nhạc (2026-12-28)
+
+| | Kết quả |
+|---|---|
+| Bắt nhịp thuần Rust (`app/beats.rs`) trên trống tổng hợp 90, 120 và 140 BPM | nhận đủ nhịp, sai số tối đa ≤ 20 ms; âm thanh im lặng trả 0 nhịp |
+| Bắt nhịp trên file MP3 thật (`media/ticks.mp3`, 20 giây đầu, nhịp mỗi 1,0 s) | nhận **20/20 nhịp**, sai số tối đa **0,0 ms** |
+| Lưu/mở file project version 14 có `beats: true` và mở lại version 13 | đúng nguyên trạng |
+
+**Cách làm:** `app/beats.rs` (không thêm crate) phân tích PCM 48 kHz ngay trong luồng `Loader::wave` (không đọc lại file): tách dải trầm (~180 Hz) và dải cao theo bước 10 ms, tính hàm khởi phát nén log trừ nền cục bộ, ước lượng nhịp độ 60–180 BPM bằng tự tương quan, dò chuỗi nhịp tối ưu bằng quy hoạch động kiểu Ellis và tinh chỉnh về đỉnh cục bộ trong ±30 ms. `Sound` thêm cờ `beats: bool` (mặc định `false`, project version 14). Khi bật **Bắt nhịp / Beats** trên đoạn nhạc, vạch nhịp hiện dọc sóng âm và đầu phát, mép cắt clip, lớp đè, chữ, keyframe tự hít vào nhịp.
+
+**Đã thử trên cửa sổ thật** (`tests/drive.ps1`): mở project có `ticks.mp3` bật **Bắt nhịp / Beats**, kiểm tra vạch nhịp bám đúng mép đầu từng tiếng gõ trên sóng âm, cả hai ngôn ngữ và cỡ nhỏ nhất `760 × 672` — không tràn, không chồng nút.
+
+**Hạn chế**
+- Trong lượt chạy song song cả bộ `tests\run.ps1`, lỗi đã biết ở `scrubbing` xuất hiện một lần (`400%: 5/60 bước ≥ 40 ms, lâu nhất 141 ms`); chạy riêng đạt ngay (`0/60 bước ≥ 40 ms, lâu nhất 16 ms`). Không nới ngưỡng test.
+- Bắt nhịp hiện áp dụng cho đường nhạc (`Sound`), chưa tách riêng từ tiếng của clip video; chưa so cạnh nhau cả giai đoạn 6 với CapCut PC.
