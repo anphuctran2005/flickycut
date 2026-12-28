@@ -19,6 +19,8 @@ use crate::player::{Player, SECOND};
 use crate::project::{joined, Aspect, Project};
 use crate::recent;
 use crate::recent::Recent;
+use crate::reverse;
+use crate::reverse::Reverse;
 use crate::sequence::{captions, empty_music, look, music, placed, plan, Plan};
 use crate::srt;
 use crate::stickers;
@@ -139,7 +141,7 @@ enum Pick { Clip(u32), Layer(u32), Sound(u32), Title(u32) }
 #[derive(Clone)]
 enum Copied { Clip(Clip), Layer(Layer), Sound(Sound), Title(Title) }
 #[derive(Clone, Copy, PartialEq)]
-enum Dialog { None, Options, Exporting, Captions }
+enum Dialog { None, Options, Exporting, Captions, Reversing }
 /// What to do with a file once it has been looked into.
 #[derive(Clone, Copy)]
 /// A file with only sound goes under the clips at `time`, others before clip `at`.
@@ -234,6 +236,8 @@ pub struct Editor {
     size: Size,
     export: Option<Export>,
     captions: Option<Captions>,
+    /// Active background video reverse job: `(clip_index, clip_id, worker)`.
+    reversing: Option<(usize, u32, Reverse)>,
     /// Whether the new captions take the place of those that are there.
     replacing: bool,
     /// FlickyCut's own.
@@ -265,7 +269,7 @@ impl Editor {
             screen: Screen::Intro, intro_start: Instant::now(), logo_tex: 0, recents, home_scroll: 0.0,
             sticker_tab: StickerTab::Builtin, sticker_scroll: 0.0, sticker_tex: [0; 16], sticker_fetch: None, recording: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
-            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, replacing: false, folder: dir,
+            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, reversing: None, replacing: false, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
         }
     }
@@ -721,6 +725,61 @@ impl Editor {
         self.set_view(c.id, view);
     }
     fn chosen_sound(&self) -> Option<Sound> { let at = self.project.track.sound(self.sound?)?; Some(self.project.track.music[at]) }
+    /// Freezes the frame at the playhead for the selected main clip (splits if needed, inserts 3 s still, 1 undo step).
+    fn freeze_clip(&mut self) {
+        let Some(at) = self.selected else { return };
+        let Some(c) = self.project.track.clips.get(at).cloned() else { return };
+        let Some(m) = self.project.find(c.media).cloned() else { return };
+        if m.still || m.missing { return; }
+        let Some(base) = &self.folder else { return };
+        let dir = format!("{}\\freeze", base);
+        let _ = std::fs::create_dir_all(&dir);
+        let dst = format!("{}\\freeze_{}_{}.bmp", dir, c.id, recent::now_secs());
+        let file_t = self.moment(&c);
+        self.player.set_playing(false);
+        let (w, h) = match reverse::freeze_frame(&m.path, file_t, &dst) {
+            Ok(s) => s,
+            Err(e) => { self.say(&e); return; }
+        };
+        let media = self.project.add_picture(&dst, w, h);
+        self.ask_pictures(self.project.media.iter().position(|x| x.id == media).unwrap());
+        let start = self.project.track.start(at);
+        let off = to_grid(self.playhead() - start);
+        let still_clip = Clip {
+            id: self.project.id(), media, from: (STILL - STILL_LEN) / 2, len: STILL_LEN,
+            muted: true, volume: 100, speed: 100, join: None,
+            view: View { pose: c.view.pose_at(file_t), look: c.view.look_at(file_t), ..View::PLAIN },
+        };
+        let mut edits = Vec::new();
+        let insert_at = if off >= MIN_LEN && c.len - off >= MIN_LEN {
+            let split_id = self.project.id();
+            edits.push(Edit::Split { at, offset: off, id: split_id });
+            at + 1
+        } else { at + 1 };
+        edits.push(Edit::Insert { at: insert_at, clip: still_clip });
+        let edit = if edits.len() == 1 { edits.pop().unwrap() } else { Edit::Batch(edits) };
+        if self.project.run(edit) {
+            self.pick(Some(insert_at), None, None);
+            let t = self.project.track.start(insert_at);
+            self.reload(t);
+            self.say(tr("Đã tạo khung dừng hình 3 giây (Ctrl+Z hoàn tác)", "Created 3 s freeze frame (Ctrl+Z to undo)"));
+        }
+    }
+    /// Starts reversing the selected main video clip on a background thread.
+    fn start_reverse(&mut self) {
+        let Some(at) = self.selected else { return };
+        let Some(c) = self.project.track.clips.get(at).cloned() else { return };
+        let Some(m) = self.project.find(c.media).cloned() else { return };
+        if m.still || m.missing || self.reversing.is_some() { return; }
+        let Some(base) = &self.folder else { return };
+        let dir = format!("{}\\reverse", base);
+        let _ = std::fs::create_dir_all(&dir);
+        let dst = format!("{}\\rev_{}_{}.mp4", dir, c.id, recent::now_secs());
+        self.player.set_playing(false);
+        self.stop_lights();
+        self.reversing = Some((at, c.id, Reverse::start(m.path, c.from, c.span(), dst)));
+        self.dialog = Dialog::Reversing;
+    }
     fn start_record(&mut self) {
         if self.project.track.clips.is_empty() { self.say(tr("Hãy thêm video vào timeline trước khi ghi âm", "Add a video to the timeline before recording")); return; }
         let Some(base) = &self.folder else { return };
@@ -1067,7 +1126,7 @@ impl Editor {
 
     /// Whether the program should keep running without waiting for an event, and otherwise how long to wait.
     pub fn wait(&self) -> u32 {
-        if self.player.playing() { 0 } else if self.export.is_some() || self.captions.is_some() || self.toast.is_some() { 100 } else if self.changed.is_some() { 500 } else { 60_000 }
+        if self.player.playing() { 0 } else if self.export.is_some() || self.captions.is_some() || self.reversing.is_some() || self.toast.is_some() { 100 } else if self.changed.is_some() { 500 } else { 60_000 }
     }
     pub fn event(&mut self, e: &Event) {
         self.canvas.ctrl = e.mods & 1 == 1;
@@ -1295,6 +1354,30 @@ impl Editor {
                 }
                 fonts::Outcome::Failed(why) => self.say(&why),
                 fonts::Outcome::Running => {}
+            }
+        }
+        let rev_out = match &self.reversing { Some((_, _, r)) => { dirty = true; r.outcome() } None => reverse::Outcome::Running };
+        if rev_out != reverse::Outcome::Running {
+            let (at, cid, _) = self.reversing.take().unwrap();
+            self.dialog = Dialog::None;
+            match rev_out {
+                reverse::Outcome::Done { path, w, h, duration, audio } => {
+                    if let Some(old) = self.project.track.clips.get(at).filter(|c| c.id == cid).cloned() {
+                        let media = self.project.add_media(&path, duration, w, h, audio);
+                        self.ask_pictures(self.project.media.iter().position(|x| x.id == media).unwrap());
+                        let len = lasting(duration, old.speed).max(MIN_LEN);
+                        let rev_clip = Clip { id: self.project.id(), media, from: 0, len, ..old };
+                        if self.project.run(Edit::Batch(vec![Edit::Delete { at }, Edit::Insert { at, clip: rev_clip }])) {
+                            self.pick(Some(at), None, None);
+                            let t = self.project.track.start(at);
+                            self.reload(t);
+                            self.say(tr("Đã tạo clip tua ngược (Ctrl+Z về clip gốc)", "Created reversed clip (Ctrl+Z for original)"));
+                        }
+                    }
+                }
+                reverse::Outcome::Cancelled => self.say(tr("Đã hủy tua ngược", "Reverse cancelled")),
+                reverse::Outcome::Failed(why) => platform::tell(&format!("{}: {}", tr("Không tua ngược được", "Could not reverse clip"), why)),
+                reverse::Outcome::Running => {}
             }
         }
         let st_out = match &self.sticker_fetch { Some(f) => { dirty = true; f.outcome() } None => stickers::Outcome::Running };
@@ -2729,6 +2812,20 @@ impl Editor {
         self.canvas.tip(grip, tr("Kéo để đổi tốc độ. Giọng nói giữ nguyên cao độ", "Drag to change the speed. Voices keep their pitch"));
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
         if self.canvas.click(grip) { self.drag = Drag::Speed { now: set, line: place }; }
+        // Freeze Frame & Reverse buttons for selected main video clips.
+        if self.selected.is_some() {
+            let x0 = place.0 + place.1 + 52.0;
+            let roomy = wide >= 1080.0;
+            let bw = if roomy { 76.0 } else { 28.0 };
+            if x0 + bw * 2.0 + 10.0 < wide - 260.0 {
+                if self.canvas.button(Rect::new(x0 * k, top + 6.0 * k, bw * k, 28.0 * k), if roomy { tr("Dừng hình", "Freeze") } else { "❄" }, tr("Chèn khung dừng hình 3 giây tại đầu phát", "Insert a 3 s freeze frame at the playhead"), true, false) {
+                    self.freeze_clip();
+                }
+                if self.canvas.button(Rect::new((x0 + bw + 4.0) * k, top + 6.0 * k, bw * k, 28.0 * k), if roomy { tr("Tua ngược", "Reverse") } else { "↺" }, tr("Tạo bản tua ngược mượt cả hình và tiếng", "Create a smooth reversed copy (video & audio)"), true, false) {
+                    self.start_reverse();
+                }
+            }
+        }
     }
     fn zoom_at(&mut self, x: f32, by: f32) {
         let t = self.time_at(x);
@@ -3627,7 +3724,8 @@ impl Editor {
         } else {
             let (part, hardware) = match &self.export { Some(e) => (e.part(), e.hardware()), None => (1.0, true) };
             let (fetching, part) = match &self.captions { Some(c) => c.part(), None => (false, part) };
-            self.canvas.label(if fetching { tr("Đang tải bộ nhận dạng giọng nói", "Downloading speech recognition") } else if self.captions.is_some() { tr("Đang nghe để làm phụ đề", "Listening to make captions") }
+            let part = match &self.reversing { Some((_, _, r)) => r.part(), None => part };
+            self.canvas.label(if self.reversing.is_some() { tr("Đang tạo video tua ngược", "Reversing the clip") } else if fetching { tr("Đang tải bộ nhận dạng giọng nói", "Downloading speech recognition") } else if self.captions.is_some() { tr("Đang nghe để làm phụ đề", "Listening to make captions") }
                 else { tr("Đang xuất video", "Exporting the video") }, 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
             let line = Rect::new(r.x + 24.0 * k, r.y + 90.0 * k, r.w - 48.0 * k, 10.0 * k);
             self.canvas.rect(line, RAISED, 5.0 * k);
@@ -3635,7 +3733,11 @@ impl Editor {
             let s = format!("{}%", (part * 100.0) as i32);
             self.canvas.label(&s, 14.0, r.x + 24.0 * k, r.y + 122.0 * k, 80.0 * k, TEXT);
             if !hardware { self.canvas.label(tr("Không dùng được GPU để nén, nên sẽ chậm hơn", "The GPU can't encode this, so it will be slower"), 12.0, r.x + 24.0 * k, r.y + 148.0 * k, r.w - 48.0 * k, DIM); }
-            if self.canvas.button(at(248.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) { if let Some(e) = &self.export { e.cancel(); } if let Some(c) = &self.captions { c.cancel(); } }
+            if self.canvas.button(at(248.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) {
+                if let Some(e) = &self.export { e.cancel(); }
+                if let Some(c) = &self.captions { c.cancel(); }
+                if let Some((_, _, r)) = &self.reversing { r.cancel(); }
+            }
         }
     }
 }

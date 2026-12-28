@@ -14,6 +14,7 @@ mod mp4;
 mod platform;
 mod player;
 mod project;
+mod reverse;
 mod sequence;
 mod source;
 mod stretch;
@@ -341,6 +342,18 @@ fn with_titles() {
         let m = platform::Media::open(name, 1).ok().unwrap();
         let i = m.info();
         assert!(i.w == w && i.h == h, "{}: got {}x{}, want {}x{}", name, i.w, i.h, w, h);
+    }
+    // Phase 8 Part 4: verify Freeze Frame BMP extraction and Reverse MP4 creation.
+    let (fw, fh) = reverse::freeze_frame("media/vfr_silent.mp4", TICKS, "freeze_test.bmp").unwrap();
+    assert!(fw == 1280 && fh == 720);
+    let pic = platform::picture("freeze_test.bmp", 1280).expect("WIC failed to open freeze BMP");
+    assert!(pic.w == 1280 && pic.h == 720 && pic.tex != 0);
+    platform::release(pic.tex);
+    let rev = reverse::Reverse::start(String::from("media/vfr_silent.mp4"), 0, 2 * TICKS, String::from("reverse_test.mp4"));
+    while rev.outcome() == reverse::Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(10)); }
+    match rev.outcome() {
+        reverse::Outcome::Done { w, h, duration, .. } => { assert!(w == 1280 && h == 720 && duration > TICKS); }
+        _ => panic!("reverse failed"),
     }
 }
 /// Three titles in one place at once, in the order of their lanes and not in the one that they were made in. `tests/titles.py` looks at it.

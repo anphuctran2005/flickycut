@@ -21,6 +21,7 @@ mod platform;
 mod player;
 mod project;
 mod recent;
+mod reverse;
 mod sequence;
 mod source;
 mod srt;

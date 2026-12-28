@@ -36,3 +36,21 @@
 - **Biên dịch:** `0` lỗi, `0` cảnh báo.
 - **Test tự động:** `out\test_logic.exe` (`logic ok`, kiểm tra 4 đường tiếng, tách clip giữ `rise` đầu / `fade` cuối, lưu/mở), `out\test_engine.exe music` (`engine ok`, xác minh mẫu âm thanh `rise` tăng tuyến tính chuẩn sai số `< 1e-5` và cộng 2 đường tiếng chính xác).
 - **Cửa sổ thật (`tests\drive.ps1`):** kiểm chứng nút **● Ghi âm** và sóng âm ở cả `1280×800` và `760×672`.
+
+## Phần 4 — Dừng hình (Freeze Frame) & Tua ngược (Reverse)
+
+- **Dừng hình (`app/reverse.rs::freeze_frame`):** trích đúng khung hình tại đầu phát thành ảnh `.bmp` 32-bit BGRA thuần Rust (không tăng ABI, không cần thư viện ngoài) lưu tại `%LOCALAPPDATA%\FlickyCut\freeze\`, tự tách clip nếu đầu phát ở giữa và chèn khung dừng 3 giây hoàn tác 1 bước `Ctrl+Z` qua `Edit::Batch`.
+- **Tua ngược (`app/reverse.rs::Reverse`):** chạy trên luồng nền có hộp thoại tiến trình & nút Hủy, giải mã từng đoạn 1 giây từ cuối về đầu (giới hạn VRAM) và lấy mẫu theo mốc thời gian đảo ngược `t_src = end - t_out` (giữ chính xác độ dài & đồng bộ hình–tiếng kể cả với video VFR), đảo ngược cả mẫu âm thanh 48 kHz stereo, lưu đệm tại `%LOCALAPPDATA%\FlickyCut\reverse\`, thay clip bằng bản tua ngược (hoàn tác `Ctrl+Z` về clip gốc ngay lập tức).
+- **UI (`app/editor.rs`):** nút **Dừng hình** & **Tua ngược** ngay trên thanh công cụ timeline (tự co gọn thành biểu tượng `❄` / `↺` ở cửa sổ hẹp).
+
+---
+
+## Tổng kết nghiệm thu toàn Giai đoạn 8
+
+- **Bộ test tự động (`tests\run.ps1`):** toàn bộ pass (`0` lỗi, `1m39s`), gồm kiểm tra `1:1`/`4:5`, `Edit::Batch`, 4 đường tiếng + `rise`, trích ảnh Freeze Frame BMP + xuất MP4 Tua ngược.
+- **Bit-exact project cũ (so với baseline `64782de`):**
+  - `plain_wide.mp4`: `True` (`MD5=29ff68ffa333b937ee290ee24f5117a4`)
+  - `layers.mp4`: `True` (`MD5=4559f387fc6b661374f234ff6d3f8e5d`)
+  - `keys.mp4`: `True` (`MD5=f6cae3c9edace653ac5285d542d2abc1`)
+  - `join_dissolve.mp4`: `True` (`MD5=6175a6496ac6a23bfde4a1090c427a99`)
+- **Dung lượng & Khởi động:** `flickycut.exe` + `fc_platform.dll` = **`1,78 MB`** (giới hạn `20 MB`), khung hình đầu tiên **`279–294 ms`** (giới hạn `1 s`).
