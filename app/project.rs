@@ -5,7 +5,7 @@ use crate::json::Json;
 use crate::lang::tr;
 use crate::motion::{Anim, AnimKind, Ease, Effect, FxKind, Key, View};
 use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, DEFAULT_STROKE, LANES, LAYERS, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, PLAIN, STILL, STILL_LEN, STROKE_AUTO, TICKS, WHOLE};
-use crate::words::Word;
+use crate::words::{Line, Word};
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
 const LONGEST: i64 = 22_251_801_600_000_000;
@@ -156,7 +156,7 @@ impl Project {
     }
     /// Captions near the bottom, as one step, each on the first lane that is free then. Returns how many there was room for.
     /// With `replace` they take the place of the captions that are there, if there are any new ones at all.
-    pub fn insert_captions(&mut self, lines: &Vec<Word>, replace: bool) -> usize {
+    pub fn insert_captions(&mut self, lines: &Vec<Line>, replace: bool) -> usize {
         let (tall, last) = (self.tall(), self.track.duration());
         let (gone, stay): (Vec<Title>, Vec<Title>) = self.track.titles.iter().cloned().partition(|t| replace && t.caption);
         let mut titles: Vec<Title> = Vec::new();
@@ -166,7 +166,10 @@ impl Project {
             let free = (0..LANES).find(|lane| !stay.iter().any(|t| t.lane == *lane && t.start < end && t.end() > start));
             if let Some(lane) = free {
                 let y = WHOLE * if tall { 78 } else { 88 } / 100;
-                titles.push(Title::plain(self.id(), start, end - start, l.text.clone(), 60, 0xFF_FFFF, WHOLE / 2, y, lane, true));
+                let mut t = Title::plain(self.id(), start, end - start, l.text.clone(), 60, 0xFF_FFFF, WHOLE / 2, y, lane, true);
+                t.words = l.words.iter().map(|w| Word { start: (to_grid(w.start) - start).max(0), end: (to_grid(w.end) - start).max(0), text: w.text.clone() }).collect();
+                if !t.words.is_empty() { t.highlight = Some(0xFF_D60A); }
+                titles.push(t);
             }
         }
         let n = titles.len();
@@ -209,7 +212,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 15,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 16,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -250,6 +253,20 @@ impl Project {
             if c.shadow != 0 { s.push_str(&format!(", \"shadow\": {}", c.shadow)); }
             if c.bg_color != 0 { s.push_str(&format!(", \"bg_color\": {}", c.bg_color)); }
             if c.bg_alpha != 0 { s.push_str(&format!(", \"bg_alpha\": {}", c.bg_alpha)); }
+            if let Some(a) = c.enter { s.push_str(&format!(", \"enter\": {{\"kind\": \"{}\", \"length\": {}}}", a.kind.id(), a.len)); }
+            if let Some(a) = c.leave { s.push_str(&format!(", \"leave\": {{\"kind\": \"{}\", \"length\": {}}}", a.kind.id(), a.len)); }
+            if let Some(a) = c.loop_ { s.push_str(&format!(", \"loop\": {{\"kind\": \"{}\", \"length\": {}}}", a.kind.id(), a.len)); }
+            if let Some(h) = c.highlight { s.push_str(&format!(", \"highlight\": {}", h)); }
+            if !c.words.is_empty() {
+                s.push_str(", \"words\": [");
+                for (wi, w) in c.words.iter().enumerate() {
+                    if wi > 0 { s.push_str(", "); }
+                    s.push_str(&format!("{{\"s\": {}, \"e\": {}, \"t\": ", w.start, w.end));
+                    json::quote(&w.text, &mut s);
+                    s.push('}');
+                }
+                s.push(']');
+            }
             s.push('}');
         }
         s.push_str("\n  ]\n}\n");
@@ -260,7 +277,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1..=15) => {}
+            Some(1..=16) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -339,6 +356,22 @@ impl Project {
                 if let Some(sh) = c.get("shadow").int() { if (0..=100).contains(&sh) { title.shadow = sh as u8; } else { return None; } }
                 if let Some(bc) = c.get("bg_color").int() { if bc >= 0 && bc <= 0xFF_FFFF { title.bg_color = bc as u32; } else { return None; } }
                 if let Some(ba) = c.get("bg_alpha").int() { if (0..=100).contains(&ba) { title.bg_alpha = ba as u8; } else { return None; } }
+                for (key, dst) in [("enter", &mut title.enter), ("leave", &mut title.leave), ("loop", &mut title.loop_)] {
+                    let j = c.get(key);
+                    if !matches!(j, Json::Null) {
+                        let kind = AnimKind::from_id(j.get("kind").text()?)?;
+                        let len = j.get("length").int()?;
+                        *dst = Some(Anim { kind, len });
+                    }
+                }
+                if let Some(h) = c.get("highlight").int() { if h >= 0 && h <= 0xFF_FFFF { title.highlight = Some(h as u32); } else { return None; } }
+                let jw = c.get("words");
+                if let Some(list) = jw.list() {
+                    if list.len() > 200 { return None; }
+                    for w in list.iter() {
+                        title.words.push(Word { start: w.get("s").int()?, end: w.get("e").int()?, text: String::from(w.get("t").text()?) });
+                    }
+                } else if !matches!(jw, Json::Null) { return None; }
                 if title.start > LONGEST || title.len > LONGEST { return None; }
                 if title.id > top { top = title.id; }
                 p.track.apply(Edit::AddTitle { title })?;

@@ -22,7 +22,7 @@ use crate::recent::Recent;
 use crate::sequence::{captions, look, music, placed, plan, Plan};
 use crate::timeline::*;
 use crate::title::Titles;
-use crate::words::lines;
+use crate::words::{even_words, lines};
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
@@ -50,6 +50,8 @@ enum Drag {
     Size { now: u32 },
     /// Title style slider: 0 = stroke_width, 1 = shadow, 2 = bg_alpha.
     TitleSlider { which: u8, now: u8 },
+    /// Duration of a title animation.
+    TitleAnimLen { group: AnimGroup, now: i64 },
     /// One of the four numbers of a clip's colors, and all of them as they were and as they would be.
     Look { which: usize, old: Look, now: Look },
     /// How a clip's picture lies: as it was, and as it would be. `x`, `y` is where the mouse went down.
@@ -75,7 +77,7 @@ enum How { Move, Scale, Turn, Slider(usize), Crop(u32) }
 #[derive(Clone, Copy, PartialEq)]
 enum Side { Files, Colors, Picture, Crop, Curve, Motion, Effects }
 #[derive(Clone, Copy, PartialEq)]
-enum TitleTab { Style, Decor, Fonts }
+enum TitleTab { Style, Decor, Motion, Fonts }
 #[derive(Clone, Copy, PartialEq)]
 enum FontTab { Quick, System, More }
 /// A picture on the stage: its middle, half its size before it is turned, and the sine and cosine of its angle.
@@ -708,6 +710,9 @@ impl Editor {
             Drag::Place { id, now, .. } if id == t.id => { t.x = now.0; t.y = now.1; }
             Drag::Size { now } if self.title == Some(t.id) => t.size = now,
             Drag::TitleSlider { which, now } if self.title == Some(t.id) => match which { 0 => t.stroke_width = now, 1 => t.shadow = now, _ => t.bg_alpha = now },
+            Drag::TitleAnimLen { group, now } if self.title == Some(t.id) => {
+                if let Some(a) = t.anim(group) { t = t.with_anim(group, Some(Anim { len: now, ..a })); }
+            }
             _ => {}
         }
         t
@@ -1417,7 +1422,7 @@ impl Editor {
             let t = self.title_now(i % n);
             if t.lane as usize != i / n { continue; } // the one being dragged may be on another by now
             if now < to_100ns(t.start) || now >= to_100ns(t.end()) { continue; }
-            if let Some(b) = self.titles.draw(&mut self.canvas.quads, &t, stage.x, stage.y, stage.w, stage.h) { on = Some((t, Rect::new(b.0, b.1, b.2, b.3))); }
+            if let Some(b) = self.titles.draw(&mut self.canvas.quads, &t, from_100ns(now), stage.x, stage.y, stage.w, stage.h) { on = Some((t, Rect::new(b.0, b.1, b.2, b.3))); }
         }
         // What hangs over the frame's edges won't be exported.
         let (right, below) = (stage.x + stage.w, stage.y + stage.h);
@@ -1593,8 +1598,8 @@ impl Editor {
             let w = (r.w - 24.0 * k - 4.0 * k * (of - 1) as f32) / of as f32;
             Rect::new(r.x + 12.0 * k + i as f32 * (w + 4.0 * k), r.y + y * k, w, h * k)
         };
-        for (i, (tab, vn, en)) in [(TitleTab::Style, "Kiểu", "Style"), (TitleTab::Decor, "Trang trí", "Decor"), (TitleTab::Fonts, "Phông", "Fonts")].iter().enumerate() {
-            if self.canvas.button(b(i, 3, 100.0, 24.0), tr(vn, en), "", true, self.title_tab == *tab) { self.title_tab = *tab; }
+        for (i, (tab, vn, en)) in [(TitleTab::Style, "Kiểu", "Style"), (TitleTab::Decor, "Trang trí", "Decor"), (TitleTab::Motion, "Động", "Motion"), (TitleTab::Fonts, "Phông", "Fonts")].iter().enumerate() {
+            if self.canvas.button(b(i, 4, 100.0, 24.0), tr(vn, en), "", true, self.title_tab == *tab) { self.title_tab = *tab; }
         }
 
         match self.title_tab {
@@ -1689,6 +1694,65 @@ impl Editor {
                     if self.canvas.click(sw) {
                         let bg_alpha = if t.bg_alpha == 0 { 75 } else { t.bg_alpha };
                         self.project.run(Edit::SetTitle { title: Title { bg_color: c, bg_alpha, ..t.clone() } });
+                    }
+                }
+            }
+            TitleTab::Motion => {
+                for (i, (g, vn, en)) in [(AnimGroup::Enter, "Vào", "In"), (AnimGroup::Leave, "Ra", "Out"), (AnimGroup::Loop, "Lặp", "Loop")].iter().enumerate() {
+                    let name = if t.anim(*g).is_some() { format!("• {}", tr(vn, en)) } else { String::from(tr(vn, en)) };
+                    if self.canvas.button(b(i, 3, 130.0, 22.0), &name, "", true, self.anim_tab == *g) { self.anim_tab = *g; }
+                }
+                let tab = self.anim_tab;
+                let cur = t.anim(tab);
+                let list: &[AnimKind] = match tab { AnimGroup::Enter => &AnimKind::TEXT_ENTER, AnimGroup::Leave => &AnimKind::TEXT_LEAVE, AnimGroup::Loop => &AnimKind::LOOP };
+                for (i, &kind) in list.iter().enumerate() {
+                    let cell = b(i % 3, 3, 156.0 + (i / 3) as f32 * 28.0, 25.0);
+                    let (vn, en) = kind.label();
+                    let on = cur.is_some_and(|a| a.kind == kind);
+                    if self.canvas.button(cell, tr(vn, en), "", true, on) {
+                        let next = if on { None } else { Some(Anim { kind, len: cur.map_or(if tab == AnimGroup::Loop { DEFAULT_LOOP } else { DEFAULT_ANIM }, |a| a.len) }) };
+                        self.project.run(Edit::SetTitle { title: t.with_anim(tab, next) });
+                    }
+                }
+                let y = r.y + 248.0 * k;
+                if let Some(a) = cur {
+                    let lbl = if tab == AnimGroup::Loop { tr("Chu kỳ", "Cycle") } else { tr("T.lượng", "Length") };
+                    self.canvas.label(lbl, 11.5, r.x + 12.0 * k, y, 56.0 * k, DIM);
+                    let part = (a.len - MIN_ANIM) as f32 / (MAX_ANIM - MIN_ANIM) as f32;
+                    let line = Rect::new(r.x + 72.0 * k, y - 2.0 * k, 146.0 * k, 4.0 * k);
+                    self.canvas.rect(line, RAISED, 2.0 * k);
+                    self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+                    self.canvas.rect(Rect::new(line.x + line.w * part - 5.0 * k, y - 5.0 * k, 10.0 * k, 10.0 * k), TEXT, 5.0 * k);
+                    self.canvas.label(&seconds(a.len), 11.5, line.x + line.w + 8.0 * k, y, 54.0 * k, TEXT);
+                    let grip = Rect::new(line.x - 6.0 * k, y - 11.0 * k, line.w + 12.0 * k, 22.0 * k);
+                    if self.canvas.over(grip) { self.canvas.cursor = 2; }
+                    if self.canvas.click(grip) { self.drag = Drag::TitleAnimLen { group: tab, now: a.len }; }
+                } else {
+                    self.canvas.label(tr("Chọn một kiểu chữ động", "Pick a text animation"), 11.0, r.x + 12.0 * k, y, r.w - 24.0 * k, DIM);
+                }
+                // Word-by-word karaoke highlight toggle + 4 colors.
+                let ky = r.y + 266.0 * k;
+                let k_on = t.highlight.is_some();
+                if self.canvas.button(Rect::new(r.x + 12.0 * k, ky, 108.0 * k, 24.0 * k), tr("Sáng từng từ", "Karaoke"), tr("Tô sáng từng từ khi phát", "Highlight each word as it plays"), true, k_on) {
+                    let mut next = t.clone();
+                    if k_on { next.highlight = None; }
+                    else {
+                        next.highlight = Some(0xFF_D60A);
+                        if next.words.is_empty() { next.words = even_words(&next.text, next.len); }
+                    }
+                    self.project.run(Edit::SetTitle { title: next });
+                }
+                let hl_cols: [u32; 4] = [0xFF_D60A, 0x32_ADE6, 0x34_C759, 0xFF_6FB5];
+                for (i, &c) in hl_cols.iter().enumerate() {
+                    let sw = Rect::new(r.x + (130.0 + i as f32 * 30.0) * k, ky + 2.0 * k, 22.0 * k, 20.0 * k);
+                    if t.highlight == Some(c) { self.canvas.rect(sw.inset(-2.5 * k), ACCENT, 6.0 * k); }
+                    self.canvas.rect(sw, 0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | c >> 16, 4.0 * k);
+                    if self.canvas.over(sw) { self.canvas.cursor = 2; }
+                    if self.canvas.click(sw) {
+                        let mut next = t.clone();
+                        next.highlight = Some(c);
+                        if next.words.is_empty() { next.words = even_words(&next.text, next.len); }
+                        self.project.run(Edit::SetTitle { title: next });
                     }
                 }
             }
@@ -2867,6 +2931,12 @@ impl Editor {
                 self.drag = Drag::TitleSlider { which, now: (part * 100.0).round() as u8 };
                 self.canvas.cursor = 2;
             }
+            Drag::TitleAnimLen { group, .. } => {
+                let part = limit((mx / k - 72.0) / 146.0, 0.0, 1.0);
+                let steps = ((MAX_ANIM - MIN_ANIM) / (GRID * 6)) as f32;
+                self.drag = Drag::TitleAnimLen { group, now: MIN_ANIM + (part * steps + 0.5) as i64 * GRID * 6 };
+                self.canvas.cursor = 2;
+            }
             Drag::Look { which, old, now } => {
                 let mut now = now;
                 let x = (limit((mx / k - BAR.0) / BAR.1, 0.0, 1.0) * 200.0).round() as i32 - 100;
@@ -3120,6 +3190,12 @@ impl Editor {
                 if let Some(mut t) = self.chosen_title() {
                     match which { 0 => t.stroke_width = now, 1 => t.shadow = now, _ => t.bg_alpha = now }
                     self.project.run(Edit::SetTitle { title: t });
+                }
+            }
+            Drag::TitleAnimLen { group, now } => {
+                if !keep { return; }
+                if let Some(t) = self.chosen_title() {
+                    if let Some(a) = t.anim(group) { self.project.run(Edit::SetTitle { title: t.with_anim(group, Some(Anim { len: now, ..a })) }); }
                 }
             }
             Drag::Sound { old, now, x, .. } => {

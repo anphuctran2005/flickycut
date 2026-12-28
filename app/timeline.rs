@@ -1,7 +1,8 @@
 //! The edited sequence: clips that follow one another with no gaps, and edits that can be undone.
 //! Pure: no files, no clock, no platform.
 
-use crate::motion::View;
+use crate::motion::{Anim, AnimGroup, View};
+use crate::words::Word;
 
 /// Units per second. Frames of 24, 25, 30 and 60 fps, their 1000/1001 forms, and samples of 44.1 and 48 kHz are all
 /// whole numbers of these.
@@ -195,6 +196,13 @@ pub struct Title {
     pub bg_color: u32,
     /// 0..=100 (default 0 = off).
     pub bg_alpha: u8,
+    pub enter: Option<Anim>,
+    pub leave: Option<Anim>,
+    pub loop_: Option<Anim>,
+    /// Word timings relative to `start`, in ticks, for karaoke word-by-word highlight.
+    pub words: Vec<Word>,
+    /// Highlight color (0xRRGGBB) for the currently spoken word; `None` = off.
+    pub highlight: Option<u32>,
 }
 impl Title {
     pub fn plain(id: u32, start: i64, len: i64, text: String, size: u32, color: u32, x: i32, y: i32, lane: u32, caption: bool) -> Title {
@@ -202,7 +210,14 @@ impl Title {
             id, start, len, text, size, color, x, y, lane, caption,
             font: String::new(), bold: true, italic: false, align: 0,
             stroke_color: STROKE_AUTO, stroke_width: DEFAULT_STROKE, shadow: 0, bg_color: 0, bg_alpha: 0,
+            enter: None, leave: None, loop_: None, words: Vec::new(), highlight: None,
         }
+    }
+    pub fn anim(&self, g: AnimGroup) -> Option<Anim> { match g { AnimGroup::Enter => self.enter, AnimGroup::Leave => self.leave, AnimGroup::Loop => self.loop_ } }
+    pub fn with_anim(&self, g: AnimGroup, a: Option<Anim>) -> Title {
+        let mut t = self.clone();
+        match g { AnimGroup::Enter => t.enter = a, AnimGroup::Leave => t.leave = a, AnimGroup::Loop => t.loop_ = a }
+        t
     }
     /// Style flags for DirectWrite: bit 0 = bold, bit 1 = italic, bits 2..3 = align.
     pub fn flags(&self) -> u32 { (self.bold as u32) | ((self.italic as u32) << 1) | ((self.align as u32 & 3) << 2) }
@@ -214,6 +229,11 @@ impl Title {
             && self.font.len() <= 128 && self.align <= 2
             && (self.stroke_color == STROKE_AUTO || self.stroke_color <= 0xFF_FFFF)
             && self.stroke_width <= 100 && self.shadow <= 100 && self.bg_color <= 0xFF_FFFF && self.bg_alpha <= 100
+            && self.enter.is_none_or(|a| a.valid(AnimGroup::Enter))
+            && self.leave.is_none_or(|a| a.valid(AnimGroup::Leave))
+            && self.loop_.is_none_or(|a| a.valid(AnimGroup::Loop))
+            && self.highlight.is_none_or(|c| c <= 0xFF_FFFF)
+            && self.words.len() <= 200
     }
 }
 

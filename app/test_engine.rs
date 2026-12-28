@@ -264,6 +264,20 @@ fn with_titles() {
     let e = Export::start(plan(&p), music(&p), captions(&p), "title_styled.mp4", Size { w: 1280, h: 720, fps: 30 });
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
+    // Karaoke + text animation: "MỘT HAI" from 0 to 2 s, word 1 active 0..1 s, word 2 active 1..2 s, highlight yellow.
+    let mut kt = Title::plain(p.track.titles[0].id, 0, 2 * TICKS, String::from("MỘT   HAI"), 130, 0xFF_FFFF, 5000, 5000, 0, true);
+    kt.words = vec![
+        words::Word { start: 0, end: TICKS, text: String::from("MỘT") },
+        words::Word { start: TICKS, end: 2 * TICKS, text: String::from("HAI") },
+    ];
+    kt.highlight = Some(0xFF_D60A);
+    kt.bg_color = 0x10_1010;
+    kt.bg_alpha = 90;
+    kt.enter = Some(motion::Anim { kind: motion::AnimKind::FadeIn, len: TICKS * 3 / 10 });
+    assert!(p.run(Edit::SetTitle { title: kt }));
+    let e = Export::start(plan(&p), music(&p), captions(&p), "title_karaoke.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
 }
 /// Three titles in one place at once, in the order of their lanes and not in the one that they were made in. `tests/titles.py` looks at it.
 fn over_each_other() {

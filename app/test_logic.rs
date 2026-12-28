@@ -12,13 +12,14 @@ mod project;
 mod recent;
 mod sequence;
 mod timeline;
+mod title;
 mod words;
 
 use motion::{Ease, Key, View, COLORS, MOST_KEYS, PLACE, POSE};
 use project::{joined, relative, Project};
 use sequence::plan;
 use timeline::*;
-use words::{lines, Word};
+use words::{lines, Line, Word};
 
 fn clip(id: u32, len: i64) -> Clip { Clip { id, media: 1, from: 0, len: len * TICKS, muted: false, volume: 100, speed: 100, join: None, view: View::PLAIN } }
 /// Changes some clips from the one at `at` on, as one step.
@@ -210,7 +211,7 @@ fn layers() {
     // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
     let q = sample();
     let text = q.write("");
-    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 15"));
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 16"));
     let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
     let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
@@ -218,7 +219,7 @@ fn layers() {
     assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 2"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
-    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 15", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 16", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
     let old = Project::read(&old).unwrap();
     assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
 }
@@ -628,7 +629,7 @@ fn poses() {
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 15", "\"version\": 16")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 16", "\"version\": 17")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
@@ -663,7 +664,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 15", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 16", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -685,7 +686,7 @@ fn caption_lines() {
     for l in all.iter() { assert!(l.text.chars().count() <= 28 && l.end - l.start <= 5 * TICKS && l.end > l.start); }
     for w in all.windows(2) { assert!(w[0].end == w[1].start); } // no flicker between lines that follow at once
     // The last one stays a little, and one word is on for half a second at least.
-    assert_eq!(lines(&said(&[(10, "XIN")]), 28)[0], Word { start: TICKS, end: TICKS * 16 / 10, text: String::from("Xin") });
+    assert_eq!(lines(&said(&[(10, "XIN")]), 28)[0], Line { start: TICKS, end: TICKS * 16 / 10, text: String::from("Xin"), words: vec![Word { start: TICKS, end: TICKS * 13 / 10, text: String::from("Xin") }] });
 
     let mut p = sample();
     while let Some(t) = p.track.titles.first() { let id = t.id; p.run(Edit::DeleteTitle { id }); }
@@ -711,7 +712,7 @@ fn caption_lines() {
     p = sample();
     while let Some(t) = p.track.titles.first() { let id = t.id; p.run(Edit::DeleteTitle { id }); }
     // Nothing is put after the end of the clips.
-    let late = vec![Word { start: last, end: last + TICKS, text: String::from("muộn") }];
+    let late = vec![Line { start: last, end: last + TICKS, text: String::from("muộn"), words: Vec::new() }];
     assert!(p.insert_captions(&late, false) == 0 && p.insert_captions(&Vec::new(), false) == 0 && p.track == was);
 }
 
@@ -861,7 +862,7 @@ fn fx_logic() {
     assert!(pj.run(Edit::SetJoins { joins: vec![(1, all_j), (2, all_j)] }));
     assert!(pj.track.clips[1].join == all_j && pj.track.clips[2].join == all_j);
     assert!(pj.undo() && pj.track == before);
-    let v12 = pj.write("").replace("\"version\": 15", "\"version\": 12");
+    let v12 = pj.write("").replace("\"version\": 16", "\"version\": 12");
     assert_eq!(Project::read(&v12).unwrap().track, pj.track);
 }
 
@@ -917,7 +918,7 @@ fn beat_detection() {
     let text = p.write("");
     assert!(text.contains("\"beats\": true"));
     assert_eq!(Project::read(&text).unwrap().track, p.track);
-    let v13 = text.replace("\"version\": 15", "\"version\": 13").replace(", \"beats\": true", "");
+    let v13 = text.replace("\"version\": 16", "\"version\": 13").replace(", \"beats\": true", "");
     assert!(!Project::read(&v13).unwrap().track.music[0].beats);
 }
 
@@ -939,7 +940,7 @@ fn styled_titles() {
     };
     assert!(p.run(Edit::SetTitle { title: styled.clone() }));
     let text = p.write("");
-    assert!(text.contains("\"version\": 15") && text.contains("\"font\": \"Georgia\"") && text.contains("\"bg_alpha\": 80"));
+    assert!(text.contains("\"version\": 16") && text.contains("\"font\": \"Georgia\"") && text.contains("\"bg_alpha\": 80"));
     assert_eq!(Project::read(&text).unwrap().track, p.track);
     // Validation rejects out-of-range fields.
     assert!(!p.run(Edit::SetTitle { title: Title { align: 3, ..styled.clone() } }));
@@ -948,9 +949,34 @@ fn styled_titles() {
     assert!(!p.run(Edit::SetTitle { title: Title { bg_alpha: 101, ..styled.clone() } }));
     assert!(Project::read(&text.replace("\"bg_alpha\": 80", "\"bg_alpha\": 120")).is_err());
     // Backward compatibility: version 14 project opens with default title style.
-    let v14 = plain.replace("\"version\": 15", "\"version\": 14");
+    let v14 = plain.replace("\"version\": 16", "\"version\": 14");
     let q = Project::read(&v14).unwrap();
     assert_eq!(q.track.titles[0], t);
+
+    // Phase 7 Part 2: text animations (Typewriter, FadeOut, Pulse) + karaoke words v16 round-trip & v15 compat.
+    use motion::{Anim, AnimKind, DEFAULT_ANIM, DEFAULT_LOOP};
+    let mut anim_t = styled.clone();
+    anim_t.enter = Some(Anim { kind: AnimKind::Typewriter, len: DEFAULT_ANIM });
+    anim_t.leave = Some(Anim { kind: AnimKind::FadeOut, len: DEFAULT_ANIM });
+    anim_t.loop_ = Some(Anim { kind: AnimKind::Pulse, len: DEFAULT_LOOP });
+    anim_t.highlight = Some(0xFF_D60A);
+    anim_t.words = words::even_words(&anim_t.text, anim_t.len);
+    assert_eq!(anim_t.words.len(), 4);
+    assert!(p.run(Edit::SetTitle { title: anim_t.clone() }));
+    let v16_text = p.write("");
+    assert!(v16_text.contains("\"typewriter\"") && v16_text.contains("\"highlight\": 16766474") && v16_text.contains("\"words\":"));
+    assert_eq!(Project::read(&v16_text).unwrap().track, p.track);
+    assert!(!p.run(Edit::SetTitle { title: Title { enter: Some(Anim { kind: AnimKind::FadeOut, len: DEFAULT_ANIM }), ..anim_t.clone() } }));
+    let v15 = text.replace("\"version\": 16", "\"version\": 15");
+    assert_eq!(Project::read(&v15).unwrap().track.titles[0].enter, None);
+    // Active word byte range matches exact occurrence even with repeated words.
+    let rep = "là một là hai";
+    let rw = words::even_words(rep, 4 * TICKS);
+    let r0 = title::active_word_range(rep, &rw, TICKS / 2);
+    let r2 = title::active_word_range(rep, &rw, TICKS * 5 / 2);
+    assert_eq!(&rep[r0.0..r0.1], "là");
+    assert_eq!(&rep[r2.0..r2.1], "là");
+    assert!(r2.0 > r0.1);
 
     // Recent projects list: push, case-insensitive deduplication, cap at MAX_RECENT, round-trip JSON, remove.
     let mut rec = Vec::new();

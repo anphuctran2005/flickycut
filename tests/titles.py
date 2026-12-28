@@ -40,4 +40,13 @@ yellow_txt = ((crop[:, :, 0] > 180) & (crop[:, :, 1] > 150) & (crop[:, :, 2] < 8
 styled_ok = before_diff == 0 and during_diff > 25000 and yellow_txt > 5000
 print(f'styled title: before_diff={before_diff} during_diff={during_diff} yellow_txt={yellow_txt}: {"ok" if styled_ok else "WRONG"}')
 bad |= not styled_ok
+# Karaoke word-by-word highlight: at 0.5 s (frame 15) left word is yellow & right is white; at 1.5 s (frame 45) swapped!
+rk = subprocess.run(['ffmpeg', '-v', 'error', '-i', 'title_karaoke.mp4', '-frames:v', '55', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True, check=True)
+kar = np.frombuffer(rk.stdout, 'u1').reshape(-1, 720, 1280, 3)
+def yellow_px(img): return ((img[:, :, 0] > 180) & (img[:, :, 1] > 150) & (img[:, :, 2] < 80)).sum()
+f15_l, f15_r = int(yellow_px(kar[15, 260:460, 200:640])), int(yellow_px(kar[15, 260:460, 640:1080]))
+f45_l, f45_r = int(yellow_px(kar[45, 260:460, 200:640])), int(yellow_px(kar[45, 260:460, 640:1080]))
+kar_ok = (f15_l - f45_l) > 4000 and (f45_r - f15_r) > 3000 and f15_r < 200
+print(f'karaoke: dL={f15_l - f45_l} dR={f45_r - f15_r} (f15 L={f15_l} R={f15_r}, f45 L={f45_l} R={f45_r}): {"ok" if kar_ok else "WRONG"}')
+bad |= not kar_ok
 sys.exit(bad)

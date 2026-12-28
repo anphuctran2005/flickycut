@@ -7,6 +7,7 @@ use crate::platform::Quad;
 use crate::player::{drop_pic, SECOND};
 use crate::sequence::{duration, Caption, Pic, Plan, Segment, RUNS};
 use crate::source::Source;
+use crate::timeline::from_100ns;
 use crate::title::Titles;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -112,7 +113,7 @@ fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &st
         quads.clear();
         all.draw(&mut quads, &mut temps, t, &shown, 0.0, 0.0, size.w as f32, size.h as f32);
         for c in captions.iter() {
-            if c.start <= t && t < c.end { titles.draw(&mut quads, &c.title, 0.0, 0.0, size.w as f32, size.h as f32); }
+            if c.start <= t && t < c.end { titles.draw(&mut quads, &c.title, from_100ns(t), 0.0, 0.0, size.w as f32, size.h as f32); }
         }
         mixer.fill(&mut sound, block);
         let length = (i + 1) * SECOND / fps - t;

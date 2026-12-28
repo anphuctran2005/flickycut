@@ -19,3 +19,19 @@
 - **Khởi động tới khung đầu tiên:** `272–519 ms` (giới hạn 1 s).
 - **Bộ test tự động (`tests\run.ps1`):** toàn bộ pass (`0` lỗi, `1m42s`), bao gồm `styled_titles`, `fonts_list` và `titles.py` (`styled title: before_diff=0 during_diff=54886 yellow_txt=18925: ok`).
 - **Bit-exact project cũ (`plain_wide.mp4` vs baseline `64782de`):** `MD5=29ff68ffa333b937ee290ee24f5117a4` trùng khớp tuyệt đối.
+
+## Phần 2 — Chữ động & Phụ đề sáng theo từng từ (Karaoke)
+
+- **Giữ mốc thời gian từng từ (`app/words.rs`):** `words::lines` trả về `Line { start, end, text, words }` lưu mốc từng từ theo offset tương đối với `title.start` (kéo phụ đề trên timeline tự động kéo theo toàn bộ mốc từng từ). Bổ sung `words::even_words` để bật **Sáng từng từ** ngay cả trên chữ tự gõ.
+- **Chữ động & Mô hình v16 (`app/motion.rs`, `app/timeline.rs`, `app/project.rs`):**
+  - Bổ sung kiểu **Đánh máy (`Typewriter`)** cùng bộ chữ động Vào (9 kiểu), Ra (6 kiểu), Lặp (5 kiểu) và `eval_anims`.
+  - Mở rộng `Title` (`project.rs` v16) với `enter`, `leave`, `loop_`, `words`, `highlight`; phụ đề tự động mặc định bật sáng từ vàng (`0xFF_D60A`); tương thích ngược hoàn toàn với project v1–15.
+- **Hiển thị & UI (`app/title.rs`, `app/export.rs`, `app/editor.rs`):**
+  - `Titles::draw(..., at)` áp dụng đồng nhất chữ động và vùng tô sáng `[hl_start..hl_end)` bằng DirectWrite `SetDrawingEffect` (không lệch kerning hay dấu tiếng Việt, dùng chung 1 texture cho cả bóng/viền/chữ sáng) cho cả xem trước và xuất MP4.
+  - Bổ sung tab thứ 4 **Động / Motion** trong bảng Chữ (vừa khít `760 × 672`).
+
+### Số đo kiểm chứng (Phần 2)
+- **Biên dịch:** `0` lỗi, `0` cảnh báo.
+- **Test tự động:** `out\test_logic.exe` (`logic ok`), `out\test_engine.exe titles` (`engine ok`), `tests\titles.py` (`karaoke: dL=6060 dR=4350: ok`).
+- **Bit-exact project cũ:** `MD5=29ff68ffa333b937ee290ee24f5117a4` trùng khớp tuyệt đối baseline `64782de`.
+- **Cửa sổ thật (`tests\drive.ps1`):** tab **Động / Motion** + **Sáng từng từ** hiển thị gọn gàng ở cả `1280×800` và `760×672`.

@@ -75,17 +75,19 @@ pub enum AnimGroup { Enter, Leave, Loop }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum AnimKind {
-    FadeIn, SlideLeft, SlideRight, SlideUp, SlideDown, ZoomIn, SpinIn, SpringIn, BounceIn,
+    FadeIn, SlideLeft, SlideRight, SlideUp, SlideDown, ZoomIn, SpinIn, SpringIn, BounceIn, Typewriter,
     FadeOut, SlideOutLeft, SlideOutRight, SlideOutUp, SlideOutDown, ZoomOut, SpinOut, BounceOut,
     Pulse, Sway, Shake, Rock, Float,
 }
 impl AnimKind {
     pub const ENTER: [AnimKind; 9] = [Self::FadeIn, Self::SlideLeft, Self::SlideRight, Self::SlideUp, Self::SlideDown, Self::ZoomIn, Self::SpinIn, Self::SpringIn, Self::BounceIn];
+    pub const TEXT_ENTER: [AnimKind; 9] = [Self::FadeIn, Self::Typewriter, Self::SlideUp, Self::SlideDown, Self::SlideLeft, Self::SlideRight, Self::ZoomIn, Self::SpringIn, Self::BounceIn];
     pub const LEAVE: [AnimKind; 8] = [Self::FadeOut, Self::SlideOutLeft, Self::SlideOutRight, Self::SlideOutUp, Self::SlideOutDown, Self::ZoomOut, Self::SpinOut, Self::BounceOut];
+    pub const TEXT_LEAVE: [AnimKind; 6] = [Self::FadeOut, Self::SlideOutUp, Self::SlideOutDown, Self::SlideOutLeft, Self::SlideOutRight, Self::ZoomOut];
     pub const LOOP: [AnimKind; 5] = [Self::Pulse, Self::Sway, Self::Shake, Self::Rock, Self::Float];
     pub fn group(self) -> AnimGroup {
         match self {
-            Self::FadeIn | Self::SlideLeft | Self::SlideRight | Self::SlideUp | Self::SlideDown | Self::ZoomIn | Self::SpinIn | Self::SpringIn | Self::BounceIn => AnimGroup::Enter,
+            Self::FadeIn | Self::SlideLeft | Self::SlideRight | Self::SlideUp | Self::SlideDown | Self::ZoomIn | Self::SpinIn | Self::SpringIn | Self::BounceIn | Self::Typewriter => AnimGroup::Enter,
             Self::FadeOut | Self::SlideOutLeft | Self::SlideOutRight | Self::SlideOutUp | Self::SlideOutDown | Self::ZoomOut | Self::SpinOut | Self::BounceOut => AnimGroup::Leave,
             _ => AnimGroup::Loop,
         }
@@ -93,20 +95,20 @@ impl AnimKind {
     pub fn id(self) -> &'static str {
         match self {
             Self::FadeIn => "fade_in", Self::SlideLeft => "slide_left", Self::SlideRight => "slide_right", Self::SlideUp => "slide_up", Self::SlideDown => "slide_down",
-            Self::ZoomIn => "zoom_in", Self::SpinIn => "spin_in", Self::SpringIn => "spring_in", Self::BounceIn => "bounce_in",
+            Self::ZoomIn => "zoom_in", Self::SpinIn => "spin_in", Self::SpringIn => "spring_in", Self::BounceIn => "bounce_in", Self::Typewriter => "typewriter",
             Self::FadeOut => "fade_out", Self::SlideOutLeft => "slide_out_left", Self::SlideOutRight => "slide_out_right", Self::SlideOutUp => "slide_out_up", Self::SlideOutDown => "slide_out_down",
             Self::ZoomOut => "zoom_out", Self::SpinOut => "spin_out", Self::BounceOut => "bounce_out",
             Self::Pulse => "pulse", Self::Sway => "sway", Self::Shake => "shake", Self::Rock => "rock", Self::Float => "float",
         }
     }
     pub fn from_id(s: &str) -> Option<AnimKind> {
-        Self::ENTER.into_iter().chain(Self::LEAVE).chain(Self::LOOP).find(|k| k.id() == s)
+        Self::ENTER.into_iter().chain([Self::Typewriter]).chain(Self::LEAVE).chain(Self::LOOP).find(|k| k.id() == s)
     }
     pub fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::FadeIn => ("Mờ dần", "Fade in"), Self::SlideLeft => ("Trượt trái", "Slide left"), Self::SlideRight => ("Trượt phải", "Slide right"),
             Self::SlideUp => ("Trượt lên", "Slide up"), Self::SlideDown => ("Trượt xuống", "Slide down"), Self::ZoomIn => ("Phóng vào", "Zoom in"),
-            Self::SpinIn => ("Xoay vào", "Spin in"), Self::SpringIn => ("Lò xo", "Spring"), Self::BounceIn => ("Nảy vào", "Bounce in"),
+            Self::SpinIn => ("Xoay vào", "Spin in"), Self::SpringIn => ("Lò xo", "Spring"), Self::BounceIn => ("Nảy vào", "Bounce in"), Self::Typewriter => ("Đánh máy", "Typewriter"),
             Self::FadeOut => ("Mờ dần", "Fade out"), Self::SlideOutLeft => ("Trượt trái", "Slide left"), Self::SlideOutRight => ("Trượt phải", "Slide right"),
             Self::SlideOutUp => ("Trượt lên", "Slide up"), Self::SlideOutDown => ("Trượt xuống", "Slide down"), Self::ZoomOut => ("Thu nhỏ", "Zoom out"),
             Self::SpinOut => ("Xoay ra", "Spin out"), Self::BounceOut => ("Nảy ra", "Bounce out"),
@@ -131,6 +133,7 @@ impl AnimKind {
             Self::SpinIn => { let e = out3(p); Delta { scale: 0.3 + 0.7 * e, angle: -180.0 * (1.0 - e), opacity: (p * 3.0).min(1.0) as f32, ..Delta::PLAIN } }
             Self::SpringIn => { let e = Ease::Spring.at(p) as f32; Delta { scale: (0.2 + 0.8 * e).max(0.05), opacity: (p * 4.0).min(1.0) as f32, ..Delta::PLAIN } }
             Self::BounceIn => { let e = Ease::Bounce.at(p) as f32; Delta { dy: -w * (1.0 - e), opacity: (p * 5.0).min(1.0) as f32, ..Delta::PLAIN } }
+            Self::Typewriter => Delta::PLAIN,
             Self::FadeOut => Delta { opacity: 1.0 - smooth(p), ..Delta::PLAIN },
             Self::SlideOutLeft => Delta { dx: -w * in3(p), ..Delta::PLAIN },
             Self::SlideOutRight => Delta { dx: w * in3(p), ..Delta::PLAIN },
@@ -166,6 +169,23 @@ impl Delta {
     pub fn then(self, o: Delta) -> Delta {
         Delta { dx: self.dx + o.dx, dy: self.dy + o.dy, scale: self.scale * o.scale, angle: self.angle + o.angle, opacity: self.opacity * o.opacity }
     }
+}
+
+/// Evaluates combined enter / leave / loop animations at relative time `rel` within a span of `len` ticks.
+pub fn eval_anims(enter: Option<Anim>, leave: Option<Anim>, loop_: Option<Anim>, rel: i64, len: i64) -> Delta {
+    let mut d = Delta::PLAIN;
+    if let Some(a) = enter {
+        let dur = a.len.min(len).max(1);
+        if rel < dur { d = d.then(a.kind.at(rel as f64 / dur as f64)); }
+    }
+    if let Some(a) = leave {
+        let dur = a.len.min(len).max(1);
+        if rel > len - dur { d = d.then(a.kind.at((rel - (len - dur)) as f64 / dur as f64)); }
+    }
+    if let Some(a) = loop_ {
+        d = d.then(a.kind.at(rel as f64 / a.len.max(1) as f64));
+    }
+    d
 }
 
 /// How a value goes from one key to the next.
