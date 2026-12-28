@@ -31,6 +31,9 @@ pub struct Quad {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct Fx { pub kind: u32, pub strength: f32, pub time: f32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Frame { pub tex: u64, pub pts: i64, pub dur: i64, pub w: u32, pub h: u32, pub tex_w: u32, pub tex_h: u32 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -66,6 +69,7 @@ unsafe extern "C" {
     fn fc_set_title(text: *const u8, len: usize);
     fn fc_set_cursor(kind: u32);
     fn fc_texture_render(quads: *const Quad, n: usize, w: u32, h: u32, clear: u32, tex: *mut u64) -> i32;
+    fn fc_fx_apply(quads: *const Quad, n: usize, w: u32, h: u32, fx: *const Fx, fx_n: usize, tex: *mut u64) -> i32;
     fn fc_media_key_gap(media: u64, time: i64, gap: *mut i64) -> i32;
     fn fc_light_begin(path: *const u8, len: usize, w: u32, h: u32, fps: u32, bitrate: u32, keys: u32) -> i32;
     fn fc_export_begin(path: *const u8, len: usize, w: u32, h: u32, fps: u32, bitrate: u32, hardware: *mut u32) -> i32;
@@ -105,7 +109,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 13 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 14 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -203,6 +207,12 @@ pub fn set_cursor(kind: u32) { unsafe { fc_set_cursor(kind) } }
 pub fn render(quads: &Vec<Quad>, w: u32, h: u32, clear: u32) -> Option<u64> {
     let mut t = 0u64;
     let r = unsafe { fc_texture_render(quads.as_ptr(), quads.len(), w, h, clear, &mut t) };
+    if r == 0 { Some(t) } else { None }
+}
+/// Renders quads into a pooled w x h transparent target, applies `fx`, and returns a premultiplied RGBA texture handle.
+pub fn fx_apply(quads: &[Quad], w: u32, h: u32, fx: &[Fx]) -> Option<u64> {
+    let mut t = 0u64;
+    let r = unsafe { fc_fx_apply(quads.as_ptr(), quads.len(), w, h, fx.as_ptr(), fx.len(), &mut t) };
     if r == 0 { Some(t) } else { None }
 }
 /// Whether the encoder is the GPU's, or `None` if there is none.

@@ -20,6 +20,55 @@ pub const MIN_ANIM: i64 = GRID * 6;
 pub const MAX_ANIM: i64 = TICKS * 5;
 pub const DEFAULT_ANIM: i64 = TICKS / 2;
 pub const DEFAULT_LOOP: i64 = TICKS;
+/// Maximum stacked effects per clip.
+pub const MAX_EFFECTS: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FxGroup { Light, Lens, Style }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FxKind {
+    Bloom, Vignette, Grain, Sharpen,
+    Blur, ZoomBlur, Chromatic, Fisheye,
+    Glitch, Vhs, Shake, Flash,
+}
+impl FxKind {
+    pub const LIGHT: [FxKind; 4] = [Self::Bloom, Self::Vignette, Self::Grain, Self::Sharpen];
+    pub const LENS: [FxKind; 4] = [Self::Blur, Self::ZoomBlur, Self::Chromatic, Self::Fisheye];
+    pub const STYLE: [FxKind; 4] = [Self::Glitch, Self::Vhs, Self::Shake, Self::Flash];
+    pub const ALL: [FxKind; 12] = [Self::Bloom, Self::Vignette, Self::Grain, Self::Sharpen, Self::Blur, Self::ZoomBlur, Self::Chromatic, Self::Fisheye, Self::Glitch, Self::Vhs, Self::Shake, Self::Flash];
+    pub fn group(self) -> FxGroup {
+        match self { Self::Bloom | Self::Vignette | Self::Grain | Self::Sharpen => FxGroup::Light, Self::Blur | Self::ZoomBlur | Self::Chromatic | Self::Fisheye => FxGroup::Lens, _ => FxGroup::Style }
+    }
+    /// Shader kind id matching `FcEffect.kind` in `fc_platform.h`.
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Bloom => 1, Self::Vignette => 2, Self::Grain => 3, Self::Sharpen => 4,
+            Self::Blur => 5, Self::ZoomBlur => 6, Self::Chromatic => 7, Self::Fisheye => 8,
+            Self::Glitch => 9, Self::Vhs => 10, Self::Shake => 11, Self::Flash => 12,
+        }
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Bloom => "bloom", Self::Vignette => "vignette", Self::Grain => "grain", Self::Sharpen => "sharpen",
+            Self::Blur => "blur", Self::ZoomBlur => "zoom_blur", Self::Chromatic => "chromatic", Self::Fisheye => "fisheye",
+            Self::Glitch => "glitch", Self::Vhs => "vhs", Self::Shake => "shake", Self::Flash => "flash",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<FxKind> { Self::ALL.into_iter().find(|k| k.id() == s) }
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Bloom => ("Phát sáng", "Bloom"), Self::Vignette => ("Tối viền", "Vignette"), Self::Grain => ("Nhiễu phim", "Film grain"), Self::Sharpen => ("Sắc nét", "Sharpen"),
+            Self::Blur => ("Mờ Gaussian", "Gaussian blur"), Self::ZoomBlur => ("Mờ phóng", "Zoom blur"), Self::Chromatic => ("Lệch sắc", "Chromatic"), Self::Fisheye => ("Mắt cá", "Fisheye"),
+            Self::Glitch => ("Glitch", "Glitch"), Self::Vhs => ("VHS", "VHS"), Self::Shake => ("Rung máy", "Shake"), Self::Flash => ("Ánh chớp", "Flash"),
+        }
+    }
+    pub fn varies(self) -> bool { matches!(self, Self::Grain | Self::Glitch | Self::Vhs | Self::Shake | Self::Flash) }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Effect { pub kind: FxKind, pub strength: u8 }
+impl Effect { pub fn valid(&self) -> bool { self.strength >= 1 && self.strength <= 100 } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum AnimGroup { Enter, Leave, Loop }
@@ -187,17 +236,33 @@ pub struct View {
     pub loop_: Option<Anim>,
     /// Motion blur strength, 0 (off) to 100.
     pub blur: u8,
+    /// Stacked visual effects, applied in order (up to `MAX_EFFECTS`).
+    pub effects: Vec<Effect>,
 }
 impl View {
-    pub const PLAIN: View = View { look: PLAIN, pose: Pose::PLAIN, keys: Vec::new(), enter: None, leave: None, loop_: None, blur: 0 };
+    pub const PLAIN: View = View { look: PLAIN, pose: Pose::PLAIN, keys: Vec::new(), enter: None, leave: None, loop_: None, blur: 0, effects: Vec::new() };
     pub fn valid(&self) -> bool {
         self.look.iter().all(|x| *x >= -100 && *x <= 100) && self.pose.valid() && self.keys.len() <= MOST_KEYS && self.blur <= 100
+            && self.effects.len() <= MAX_EFFECTS && self.effects.iter().all(|e| e.valid())
+            && self.effects.iter().enumerate().all(|(i, e)| !self.effects[..i].iter().any(|o| o.kind == e.kind))
             && self.enter.is_none_or(|a| a.valid(AnimGroup::Enter)) && self.leave.is_none_or(|a| a.valid(AnimGroup::Leave)) && self.loop_.is_none_or(|a| a.valid(AnimGroup::Loop))
             && self.keys.iter().all(|k| k.prop < PROPS && k.at >= 0 && k.ease.valid() && { let (low, high) = limits(k.prop); k.value >= low * PARTS && k.value <= high * PARTS })
             && self.keys.windows(2).all(|w| (w[0].prop, w[0].at) < (w[1].prop, w[1].at))
     }
     pub fn has_anim(&self) -> bool { self.enter.is_some() || self.leave.is_some() || self.loop_.is_some() }
-    pub fn animates(&self) -> bool { !self.keys.is_empty() || self.has_anim() }
+    pub fn has_fx(&self) -> bool { !self.effects.is_empty() }
+    pub fn animates(&self) -> bool { !self.keys.is_empty() || self.has_anim() || self.effects.iter().any(|e| e.kind.varies()) }
+    pub fn effect(&self, kind: FxKind) -> Option<Effect> { self.effects.iter().copied().find(|e| e.kind == kind) }
+    pub fn with_effect(&self, kind: FxKind, strength: Option<u8>) -> Option<View> {
+        let mut v = self.clone();
+        match (v.effects.iter().position(|e| e.kind == kind), strength) {
+            (Some(i), Some(s)) => v.effects[i].strength = s.max(1).min(100),
+            (Some(i), None) => { v.effects.remove(i); }
+            (None, Some(s)) => { if v.effects.len() >= MAX_EFFECTS { return None; } v.effects.push(Effect { kind, strength: s.max(1).min(100) }); }
+            (None, None) => {}
+        }
+        Some(v)
+    }
     pub fn anim(&self, g: AnimGroup) -> Option<Anim> { match g { AnimGroup::Enter => self.enter, AnimGroup::Leave => self.leave, AnimGroup::Loop => self.loop_ } }
     pub fn with_anim(&self, g: AnimGroup, a: Option<Anim>) -> View {
         let mut v = self.clone();

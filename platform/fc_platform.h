@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 13
+#define FC_ABI 14
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -23,6 +23,9 @@ struct FcEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; floa
 // bx, by, bw, bh, ba: change across the shutter (center, width, height, angle) for motion blur; all zero means none.
 struct FcQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex;
     int8_t look[4]; float angle; float bx, by, bw, bh, ba; };
+// kind: 1 bloom, 2 vignette, 3 grain, 4 sharpen, 5 gaussian blur, 6 zoom blur, 7 chromatic, 8 fisheye, 9 glitch, 10 vhs, 11 shake, 12 flash.
+// strength: 0..1. time: timeline seconds, for time-varying effects.
+struct FcEffect { uint32_t kind; float strength; float time; };
 
 struct FcFrame { uint64_t tex; int64_t pts, dur; uint32_t w, h, tex_w, tex_h; };
 struct FcMediaInfo { int64_t duration; uint32_t w, h, fps_num, fps_den, turns, hardware; };
@@ -71,6 +74,8 @@ FC_API size_t fc_lines_index(const char* text, size_t len, float px, float max_w
 FC_API size_t fc_clipboard(char* out, size_t cap);
 // Draws into a new texture of its own.
 FC_API int32_t fc_texture_render(const FcQuad* quads, size_t n, uint32_t w, uint32_t h, uint32_t clear, uint64_t* tex);
+// Draws quads into a pooled w x h transparent render target, applies fx_n effects in order, and returns a premultiplied RGBA texture handle.
+FC_API int32_t fc_fx_apply(const FcQuad* quads, size_t n, uint32_t w, uint32_t h, const FcEffect* fx, size_t fx_n, uint64_t* tex);
 FC_API int32_t fc_texture_free(uint64_t tex);
 // Another handle to the same texture, to be freed on its own.
 FC_API int32_t fc_texture_again(uint64_t tex, uint64_t* again);

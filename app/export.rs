@@ -87,6 +87,7 @@ fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &st
     let block = (48_000 / fps) as usize;
     let mut sound = vec![0.0f32; block * 2];
     let mut quads: Vec<Quad> = Vec::new();
+    let mut temps: Vec<u64> = Vec::new();
     let mut titles = Titles::new();
     let mut shown: [Option<Pic>; RUNS] = [None; RUNS];
     let mut next: [Option<Pic>; RUNS] = [None; RUNS];
@@ -109,13 +110,15 @@ fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &st
             }
         }
         quads.clear();
-        all.draw(&mut quads, t, &shown, 0.0, 0.0, size.w as f32, size.h as f32);
+        all.draw(&mut quads, &mut temps, t, &shown, 0.0, 0.0, size.w as f32, size.h as f32);
         for c in captions.iter() {
             if c.start <= t && t < c.end { titles.draw(&mut quads, &c.title, 0.0, 0.0, size.w as f32, size.h as f32); }
         }
         mixer.fill(&mut sound, block);
         let length = (i + 1) * SECOND / fps - t;
-        if !platform::export_video(&quads, t, length) || !platform::export_audio(&sound, block, i * block as i64 * 10_000 / 48) {
+        let ok = platform::export_video(&quads, t, length);
+        for tex in temps.drain(..) { platform::free_texture(tex); }
+        if !ok || !platform::export_audio(&sound, block, i * block as i64 * 10_000 / 48) {
             outcome = Outcome::Failed(platform::last_error());
             break;
         }

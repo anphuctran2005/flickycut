@@ -40,3 +40,21 @@ Theo [thiết kế giai đoạn 6](superpowers/specs/2026-12-26-phase6-design.md
 **Hạn chế**
 - Khi đo `--bench 10` ở môi trường cửa sổ bị che/không khóa vsync (`rushed`), Windows ngủ theo nhịp đồng hồ 15,6 ms nên đôi lúc có 1 khung cách 21 ms (bỏ 6–21/600 khung trong 10 giây, không khung nào trễ quá 40 ms). Trong 5 giây cửa sổ hiện bình thường, 0/295 khung bị bỏ và thời gian vẽ khung chỉ 1,6–4,8 ms.
 - Chưa đo trên GPU Intel/AMD hay laptop yếu; chưa có chữ động (giai đoạn 7).
+
+## 3. Hiệu ứng (2026-12-28)
+
+| | Kết quả |
+|---|---|
+| 12 hiệu ứng (Phát sáng, Tối viền, Nhiễu phim, Sắc nét CAS, Mờ Gaussian, Mờ phóng, Lệch sắc, Mắt cá, Glitch, VHS, Rung máy, Ánh chớp) trên ảnh thật | cả 12 chạy đúng, kiểm chứng pixel riêng cho Tối viền, Phát sáng (quầng sáng ngoài mép), Mờ Gaussian (mềm mép hai bên), Lệch sắc (tách kênh R/B) |
+| Xuất 60 khung 720p30 với 3 hiệu ứng chồng nhau (`Phát sáng 90% + Tối viền 80% + Nhiễu phim 60%`), kiểm tra bằng Python (`tests/fx.py`) | tâm sáng `0,988`, quầng bloom ngoài hộp `0,322`, góc tối `0,000`, độ biến thiên hạt giữa các khung `0,0133` — đạt |
+| Bốn project không dùng hiệu ứng (`layers.mp4`, `keys.mp4`, `plain_wide.mp4`, `join_dissolve.mp4`) so với bản `64782de` | hình và tiếng giống từng bit (MD5 trùng nhau) |
+| Phát 1080p60 (`bench60.mp4`) với 3 hiệu ứng chồng nhau (`Phát sáng 70% + Lệch sắc 60% + Nhiễu phim 50%`), 10 giây (`--bench 10`) | 5 giây đầu cửa sổ hiển thị bình thường: bỏ 0/297 khung (trễ tối đa 2,8 ms); cả 10 giây: bỏ 2/597 khung (0 khung quá 40 ms); thời gian vẽ mỗi khung **1,65–1,71 ms**; RAM **70 MB** lúc cuối (đỉnh **86 MB**), VRAM **107 MB**; mở khung đầu **277 ms** |
+| Dung lượng app (`flickycut.exe` + `fc_platform.dll`) | 1,56 MB (giới hạn 20 MB) |
+
+**Cách làm:** `fc_platform.h` thêm `FcEffect` và `fc_fx_apply` (`FC_ABI` lên 14). `platform/render.cpp` giữ một bể render target dùng lại (tối đa 12 slot, cấp phát theo nhu cầu, không tạo/hủy texture mỗi khung) và shader `FX_SHADER` cho cả 12 hiệu ứng (Bloom 4 pass tách trục ở nửa độ phân giải với ngưỡng mềm, Gaussian Blur 2 pass tách trục, Sharpen kiểu CAS). Xem trước và xuất cùng gọi `Plan::placed_fx` với bán kính co giãn theo chiều cao khung hình. File project lên version 12; version 1–11 vẫn mở được.
+
+**Đã thử trên cửa sổ thật** (`tests/drive.ps1`): mở project 1080p60 có 3 hiệu ứng chồng nhau, kiểm tra bảng **Hiệu ứng / Effects** bằng cả tiếng Việt và tiếng Anh, và thu nhỏ tới kích thước tối thiểu `760 × 672` — không tràn, không chồng nút.
+
+**Hạn chế**
+- Chưa có đường hiệu ứng độc lập trên timeline (hiện gắn theo từng clip/lớp đè, xếp chồng tối đa 3 hiệu ứng và có nút **Cho mọi clip**); sẽ cân nhắc thêm khi làm phần 5 (bắt nhịp nhạc).
+- Chưa đo trên GPU Intel/AMD hay laptop yếu; chưa so cạnh nhau với CapCut PC.

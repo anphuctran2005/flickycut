@@ -208,7 +208,7 @@ fn layers() {
     // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
     let q = sample();
     let text = q.write("");
-    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 11"));
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 12"));
     let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
     let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
@@ -216,7 +216,7 @@ fn layers() {
     assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 2"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
-    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 11", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 12", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
     let old = Project::read(&old).unwrap();
     assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
 }
@@ -626,7 +626,7 @@ fn poses() {
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 11", "\"version\": 12")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 12", "\"version\": 13")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
@@ -661,7 +661,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 11", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 12", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -805,6 +805,45 @@ fn motion_anim() {
     assert!(v.keys.len() == 2 && v.enter.is_none() && v.leave.is_none() && v.loop_.is_none() && v.blur == 0);
 }
 
+/// Visual effects: stacking limit (3), no duplicates, split/undo, save/load all 12 kinds, and version 11 files.
+fn fx_logic() {
+    use motion::{Effect, FxKind, View};
+    let mut p = Project::new();
+    let m = p.add_media("a", 10 * TICKS, 1920, 1080, true);
+    assert!(p.insert_media(m, 0) && p.run(Edit::Trim { at: 0, from: 0, len: 4 * TICKS }));
+    let id = p.track.clips[0].id;
+    let mut v = View::PLAIN;
+    for kind in [FxKind::Bloom, FxKind::Vignette, FxKind::Grain] { v = v.with_effect(kind, Some(60)).unwrap(); }
+    assert!(v.with_effect(FxKind::Glitch, Some(50)).is_none()); // max 3
+    assert!(v.with_effect(FxKind::Bloom, Some(80)).unwrap().effect(FxKind::Bloom).unwrap().strength == 80);
+    assert!(p.run(Edit::SetViews { views: vec![(id, v.clone())] }));
+
+    // Split keeps effects on both halves; undo restores cleanly.
+    let before = p.track.clone();
+    assert!(p.split(2 * TICKS));
+    assert_eq!(p.track.clips[0].view.effects, v.effects);
+    assert_eq!(p.track.clips[1].view.effects, v.effects);
+    assert!(p.undo() && p.track == before);
+
+    // Save & reload every kind, and reject invalid files.
+    for kind in FxKind::ALL {
+        let v = View::PLAIN.with_effect(kind, Some(55)).unwrap();
+        assert!(v.valid() && FxKind::from_id(kind.id()) == Some(kind));
+        assert!(p.run(Edit::SetViews { views: vec![(id, v)] }));
+        assert_eq!(Project::read(&p.write("")).unwrap().track, p.track);
+    }
+    let text = p.write("");
+    assert!(Project::read(&text.replace("\"strength\": 55", "\"strength\": 0")).is_err());
+    assert!(Project::read(&text.replace("\"strength\": 55", "\"strength\": 101")).is_err());
+    assert!(!View { effects: vec![Effect { kind: FxKind::Bloom, strength: 50 }, Effect { kind: FxKind::Bloom, strength: 30 }], ..View::PLAIN }.valid());
+    assert!(!View { effects: vec![Effect { kind: FxKind::Bloom, strength: 50 }, Effect { kind: FxKind::Vignette, strength: 50 }, Effect { kind: FxKind::Grain, strength: 50 }, Effect { kind: FxKind::Blur, strength: 50 }], ..View::PLAIN }.valid());
+
+    // Version 11 file (with anim + blur, no effects) opens cleanly.
+    let v11 = "{\"version\": 11, \"frame\": \"16:9\", \"media\": [{\"id\": 1, \"path\": \"a\", \"duration\": 7056000000, \"width\": 1920, \"height\": 1080, \"audio\": true}], \"clips\": [{\"id\": 2, \"media\": 1, \"from\": 0, \"length\": 2116800000, \"muted\": false, \"volume\": 100, \"speed\": 100, \"enter\": {\"kind\": \"fade_in\", \"length\": 352800000}, \"blur\": 50}], \"layers\": [], \"music\": [], \"titles\": []}";
+    let q = Project::read(v11).unwrap();
+    assert!(q.track.clips[0].view.effects.is_empty() && q.track.clips[0].view.blur == 50 && q.track.clips[0].view.enter.is_some());
+}
+
 fn main() {
     caption_lines();
     lanes();
@@ -812,6 +851,7 @@ fn main() {
     poses();
     keys();
     motion_anim();
+    fx_logic();
     joins();
     paths();
     times();

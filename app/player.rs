@@ -113,15 +113,15 @@ impl Player {
         self.shown[match (a, b) { (_, Some(b)) => b, (Some(a), _) => a, _ => 0 }]
     }
     /// Adds what is on the screen to `out`. Returns false if its file is missing.
-    pub fn draw(&self, out: &mut Vec<Quad>, x: f32, y: f32, w: f32, h: f32) -> bool {
+    pub fn draw(&self, out: &mut Vec<Quad>, temps: &mut Vec<u64>, x: f32, y: f32, w: f32, h: f32) -> bool {
         if let Some(r) = self.lone {
-            let q = match self.shown[r] { Some(p) => self.plan.place(r, self.at, &p, x, y, w, h), None => None };
+            let q = match self.shown[r] { Some(p) => self.plan.placed_fx(r, self.at, &p, x, y, w, h, temps), None => None };
             let whole = q.is_some();
             if let Some(q) = q { out.push(q); }
-            self.plan.over(out, self.at, &self.shown, x, y, w, h);
+            self.plan.over(out, temps, self.at, &self.shown, x, y, w, h);
             return whole;
         }
-        self.plan.draw(out, self.at, &self.shown, x, y, w, h)
+        self.plan.draw(out, temps, self.at, &self.shown, x, y, w, h)
     }
     pub fn playing(&self) -> bool { self.shared.state.lock().unwrap().playing }
     pub fn set_playing(&mut self, on: bool) {

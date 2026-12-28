@@ -17,10 +17,10 @@ static Com<IDXGIAdapter1> g_adapter;
 static Com<IDXGISwapChain1> g_swap;
 static HANDLE g_ready;  // signalled when the display can take another frame
 static Com<ID3D11RenderTargetView> g_rtv;
-static Com<ID3D11VertexShader> g_vs;
-static Com<ID3D11PixelShader> g_ps;
+static Com<ID3D11VertexShader> g_vs, g_fx_vs;
+static Com<ID3D11PixelShader> g_ps, g_fx_ps;
 static Com<ID3D11InputLayout> g_layout;
-static Com<ID3D11Buffer> g_inst, g_cb;
+static Com<ID3D11Buffer> g_inst, g_cb, g_fx_cb;
 static Com<ID3D11BlendState> g_blend;
 static Com<ID3D11SamplerState> g_samp;
 static Com<ID3D11RasterizerState> g_rast;
@@ -30,26 +30,32 @@ static uint32_t g_w, g_h;
 bool g_test_lost;
 static const uint32_t MAX_QUADS = 8192;
 
-struct Slot { uint32_t gen = 1; bool used = false; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> a, b; };
+struct Slot { uint32_t gen = 1; bool used = false; int32_t fx = -1; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> a, b; };
 static const uint32_t SLOTS = 2048;
 static Slot g_slots[SLOTS];
 static SRWLOCK g_slot_lock = SRWLOCK_INIT;
+struct FxRt { uint32_t w = 0, h = 0; bool busy = false; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> srv; Com<ID3D11RenderTargetView> rtv; };
+static const uint32_t FX_POOL = 12;
+static FxRt g_fx_pool[FX_POOL];
 
 GpuLock::GpuLock() { g_mt->Enter(); }
 GpuLock::~GpuLock() { g_mt->Leave(); }
 ID3D11Device* gpu() { return g_dev.p; }
 ID3D11DeviceContext* gpu_ctx() { return g_ctx.p; }
 
-uint64_t tex_add(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID3D11ShaderResourceView> b) {
+static uint64_t tex_add_fx(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID3D11ShaderResourceView> b, int32_t fx) {
     Lock l(g_slot_lock);
     for (uint32_t i = 0; i < SLOTS; i++) {
         Slot& s = g_slots[i];
         if (s.used) continue;
-        s.used = true;
+        s.used = true; s.fx = fx;
         s.t = std::move(t); s.a = std::move(a); s.b = std::move(b);
         return ((uint64_t)s.gen << 32) | (i + 1);
     }
     return 0;
+}
+uint64_t tex_add(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID3D11ShaderResourceView> b) {
+    return tex_add_fx(std::move(t), std::move(a), std::move(b), -1);
 }
 static Slot* find(uint64_t h) {
     uint32_t i = (uint32_t)h - 1;
@@ -62,7 +68,8 @@ bool tex_remove(uint64_t h) {
     Lock l(g_slot_lock);
     Slot* s = find(h);
     if (!s) return false;
-    s->used = false; s->gen++;
+    if (s->fx >= 0 && s->fx < (int32_t)FX_POOL) g_fx_pool[s->fx].busy = false;
+    s->used = false; s->fx = -1; s->gen++;
     t = std::move(s->t); a = std::move(s->a); b = std::move(s->b);
     return true;
 }
@@ -204,17 +211,165 @@ float4 ps(O i) : SV_Target {
     return float4(saturate(c.rgb) * c.a, i.kind & 8 ? 0 : c.a);
 })";
 
+static const char FX_SHADER[] = R"(
+cbuffer F : register(b0) { float2 inv; float str; float tm; uint kind; uint pass_; float2 dir; };
+struct V { float4 p : SV_Position; float2 uv : U; };
+V fx_vs(uint id : SV_VertexID) {
+    V o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+Texture2D t0 : register(t0); Texture2D t1 : register(t1); SamplerState s : register(s0);
+float hash12(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+float4 fx_ps(V i) : SV_Target {
+    float2 uv = i.uv;
+    if (kind == 1 && pass_ == 0) {
+        // Soft-knee bright pass for Bloom.
+        float4 c = t0.SampleLevel(s, uv, 0);
+        float l = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+        float th = lerp(0.75, 0.32, str), knee = 0.25;
+        float w = smoothstep(th - knee, th + knee, l);
+        return float4(c.rgb * w, c.a * w);
+    }
+    if ((kind == 1 || kind == 5) && pass_ == 1) {
+        // 13-tap separable Gaussian blur; dir carries step in UV scaled to height.
+        static const float W[7] = { 0.19648255, 0.17571315, 0.12170275, 0.06598397, 0.02800156, 0.00930004, 0.00241732 };
+        float4 acc = t0.SampleLevel(s, uv, 0) * W[0];
+        [unroll]
+        for (int k = 1; k < 7; k++) {
+            float2 o = dir * (float)k;
+            acc += (t0.SampleLevel(s, uv + o, 0) + t0.SampleLevel(s, uv - o, 0)) * W[k];
+        }
+        return acc;
+    }
+    if (kind == 1 && pass_ == 2) {
+        // Additive Bloom composite, keeping premultiplied invariant rgb <= a.
+        float4 o = t0.SampleLevel(s, uv, 0);
+        float4 b = t1.SampleLevel(s, uv, 0);
+        float3 rgb = saturate(o.rgb + b.rgb * (str * 1.45));
+        float a = saturate(max(o.a, max(rgb.r, max(rgb.g, rgb.b))));
+        return float4(rgb, a);
+    }
+    if (kind == 2) {
+        // Vignette.
+        float4 c = t0.SampleLevel(s, uv, 0);
+        float d = length((uv - 0.5) * 1.42);
+        float v = 1.0 - str * 0.85 * smoothstep(0.35, 1.15, d);
+        return float4(c.rgb * v, c.a);
+    }
+    if (kind == 3) {
+        // Luma-weighted film grain at 24 fps cadence.
+        float4 c = t0.SampleLevel(s, uv, 0);
+        float2 px = floor(uv / inv);
+        float n = (hash12(px + floor(tm * 24.0) * 17.31) - 0.5) * 2.0;
+        float l = dot(c.rgb / max(c.a, 0.001), float3(0.2126, 0.7152, 0.0722));
+        float w = 1.0 - 0.6 * abs(l - 0.5) * 2.0;
+        return float4(saturate(c.rgb + n * 0.18 * str * w * c.a), c.a);
+    }
+    if (kind == 4) {
+        // Contrast Adaptive Sharpening (CAS-style) to avoid haloing.
+        float4 c = t0.SampleLevel(s, uv, 0);
+        float3 n = t0.SampleLevel(s, uv + float2(0, -inv.y), 0).rgb;
+        float3 b = t0.SampleLevel(s, uv + float2(0, inv.y), 0).rgb;
+        float3 l = t0.SampleLevel(s, uv + float2(-inv.x, 0), 0).rgb;
+        float3 r = t0.SampleLevel(s, uv + float2(inv.x, 0), 0).rgb;
+        float3 mn = min(c.rgb, min(min(n, b), min(l, r)));
+        float3 mx = max(c.rgb, max(max(n, b), max(l, r)));
+        float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 0.001));
+        float3 w = -sqrt(amp) * (0.20 * str);
+        float3 out_ = (c.rgb + (n + b + l + r) * w) / (1.0 + 4.0 * w);
+        return float4(saturate(out_), c.a);
+    }
+    if (kind == 6) {
+        // Radial zoom blur.
+        float2 d = (uv - 0.5) * (0.12 * str);
+        float4 acc = 0;
+        [unroll]
+        for (int k = 0; k < 16; k++) acc += t0.SampleLevel(s, uv - d * ((float)k / 15.0), 0);
+        return acc / 16.0;
+    }
+    if (kind == 7) {
+        // Radial chromatic aberration.
+        float2 d = (uv - 0.5) * (0.024 * str);
+        float4 cr = t0.SampleLevel(s, uv + d, 0);
+        float4 cg = t0.SampleLevel(s, uv, 0);
+        float4 cb = t0.SampleLevel(s, uv - d, 0);
+        return float4(cr.r, cg.g, cb.b, saturate((cr.a + cg.a + cb.a) / 3.0));
+    }
+    if (kind == 8) {
+        // Fisheye barrel distortion.
+        float2 p = uv * 2.0 - 1.0;
+        float r2 = dot(p, p);
+        float k = str * 0.45;
+        float2 u = 0.5 + 0.5 * p * (1.0 + k * r2) / (1.0 + k);
+        float2 ed = min(u, 1.0 - u) / max(inv, 1e-5);
+        float cov = saturate(min(ed.x, ed.y));
+        return t0.SampleLevel(s, saturate(u), 0) * cov;
+    }
+    if (kind == 9) {
+        // Horizontal slice glitch + RGB split.
+        float qt = floor(tm * 15.0);
+        float band = floor(uv.y * 18.0);
+        float rnd = hash12(float2(band, qt));
+        float active = step(0.62 - 0.25 * str, rnd);
+        float shift = (hash12(float2(band + 13.7, qt)) - 0.5) * 0.10 * str * active;
+        float split = 0.014 * str * (0.4 + 0.6 * active);
+        float4 cr = t0.SampleLevel(s, float2(uv.x + shift + split, uv.y), 0);
+        float4 cg = t0.SampleLevel(s, float2(uv.x + shift, uv.y), 0);
+        float4 cb = t0.SampleLevel(s, float2(uv.x + shift - split, uv.y), 0);
+        return float4(cr.r, cg.g, cb.b, cg.a);
+    }
+    if (kind == 10) {
+        // VHS retro: gentle tracking wave, chroma bleed, scanlines, subtle grain.
+        float wave = sin(uv.y * 28.0 + tm * 7.0) * 0.0025 * str;
+        float2 u = float2(uv.x + wave, uv.y);
+        float bleed = 0.006 * str;
+        float4 cr = t0.SampleLevel(s, u + float2(bleed, 0), 0);
+        float4 cg = t0.SampleLevel(s, u, 0);
+        float4 cb = t0.SampleLevel(s, u - float2(bleed, 0), 0);
+        float scan = 1.0 - 0.16 * str * (0.5 + 0.5 * sin(uv.y * 360.0 * 3.14159265));
+        float n = (hash12(floor(uv / inv) + floor(tm * 30.0) * 11.1) - 0.5) * 0.08 * str;
+        return float4(saturate(float3(cr.r, cg.g, cb.b) * scan + n * cg.a), cg.a);
+    }
+    if (kind == 11) {
+        // Organic multi-frequency camera shake with slight zoom-in to keep borders covered.
+        float z = 1.0 / (1.0 + 0.08 * str);
+        float2 off = float2(sin(tm * 17.3) * 0.6 + sin(tm * 31.1) * 0.4, cos(tm * 19.7) * 0.6 + sin(tm * 27.3) * 0.4) * (0.025 * str);
+        float ang = (sin(tm * 13.7) * 0.6 + cos(tm * 23.1) * 0.4) * (0.04 * str);
+        float sn, cn; sincos(ang, sn, cn);
+        float2 p = (uv - 0.5) * z;
+        float2 u = float2(p.x * cn - p.y * sn, p.x * sn + p.y * cn) + 0.5 + off;
+        return t0.SampleLevel(s, saturate(u), 0);
+    }
+    if (kind == 12) {
+        // Smooth rhythmic flash (2 beats/s).
+        float4 c = t0.SampleLevel(s, uv, 0);
+        float pulse = pow(0.5 + 0.5 * sin(tm * 12.5663706), 4.0);
+        return float4(saturate(c.rgb + c.a * pulse * str * 0.65), c.a);
+    }
+    return t0.SampleLevel(s, uv, 0);
+})";
+
 static int32_t make_shaders() {
     HMODULE lib = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!lib) return fail("d3dcompiler_47", HRESULT_FROM_WIN32(GetLastError()));
     auto compile = (pD3DCompile)(void*)GetProcAddress(lib, "D3DCompile");
     HRESULT hr = E_FAIL;
     {
-        Com<ID3DBlob> v, p, e;
+        Com<ID3DBlob> v, p, fv, fp, e;
         hr = compile(SHADER, sizeof SHADER - 1, nullptr, nullptr, nullptr, "vs", "vs_5_0", 0, 0, v.put(), e.put());
         if (SUCCEEDED(hr)) hr = compile(SHADER, sizeof SHADER - 1, nullptr, nullptr, nullptr, "ps", "ps_5_0", 0, 0, p.put(), e.put());
+        if (SUCCEEDED(hr)) hr = compile(FX_SHADER, sizeof FX_SHADER - 1, nullptr, nullptr, nullptr, "fx_vs", "vs_5_0", 0, 0, fv.put(), e.put());
+        if (SUCCEEDED(hr)) hr = compile(FX_SHADER, sizeof FX_SHADER - 1, nullptr, nullptr, nullptr, "fx_ps", "ps_5_0", 0, 0, fp.put(), e.put());
         if (SUCCEEDED(hr)) hr = g_dev->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, g_vs.put());
         if (SUCCEEDED(hr)) hr = g_dev->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, g_ps.put());
+        if (SUCCEEDED(hr)) hr = g_dev->CreateVertexShader(fv->GetBufferPointer(), fv->GetBufferSize(), nullptr, g_fx_vs.put());
+        if (SUCCEEDED(hr)) hr = g_dev->CreatePixelShader(fp->GetBufferPointer(), fp->GetBufferSize(), nullptr, g_fx_ps.put());
         const auto F4 = DXGI_FORMAT_R32G32B32A32_FLOAT;
         const auto PI = D3D11_INPUT_PER_INSTANCE_DATA;
         D3D11_INPUT_ELEMENT_DESC el[] = {
@@ -263,6 +418,8 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
     b.ByteWidth = 16;
     b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(hr = g_dev->CreateBuffer(&b, nullptr, g_cb.put()))) return fail("buffer", hr);
+    b.ByteWidth = 32;
+    if (FAILED(hr = g_dev->CreateBuffer(&b, nullptr, g_fx_cb.put()))) return fail("buffer", hr);
     D3D11_BLEND_DESC bl{};
     bl.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD,
         D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
@@ -283,9 +440,10 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
 }
 
 void render_destroy() {
-    for (Slot& s : g_slots) if (s.used) { s.used = false; s.gen++; s.t.reset(); s.a.reset(); s.b.reset(); }
-    g_dw.reset(); g_d2d.reset(); g_rast.reset(); g_samp.reset(); g_blend.reset(); g_cb.reset(); g_inst.reset();
-    g_layout.reset(); g_ps.reset(); g_vs.reset(); g_rtv.reset(); g_swap.reset();
+    for (Slot& s : g_slots) if (s.used) { s.used = false; s.fx = -1; s.gen++; s.t.reset(); s.a.reset(); s.b.reset(); }
+    for (FxRt& r : g_fx_pool) { r.w = r.h = 0; r.busy = false; r.rtv.reset(); r.srv.reset(); r.t.reset(); }
+    g_dw.reset(); g_d2d.reset(); g_rast.reset(); g_samp.reset(); g_blend.reset(); g_fx_cb.reset(); g_cb.reset(); g_inst.reset();
+    g_layout.reset(); g_fx_ps.reset(); g_fx_vs.reset(); g_ps.reset(); g_vs.reset(); g_rtv.reset(); g_swap.reset();
     if (g_ready) CloseHandle(g_ready);
     g_ready = nullptr;
     g_adapter.reset(); g_mt.reset();
@@ -294,10 +452,10 @@ void render_destroy() {
     g_w = g_h = 0;
 }
 
-HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const FcQuad* q, size_t n, uint32_t clear) {
+static HRESULT draw_quads_ex(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const FcQuad* q, size_t n, uint32_t clear, bool clear_alpha) {
     if (n > MAX_QUADS) n = MAX_QUADS;
     HRESULT hr;
-    float c[4] = {(clear & 255) / 255.f, (clear >> 8 & 255) / 255.f, (clear >> 16 & 255) / 255.f, 1};
+    float c[4] = {(clear & 255) / 255.f, (clear >> 8 & 255) / 255.f, (clear >> 16 & 255) / 255.f, clear_alpha ? 0.f : 1.f};
     g_ctx->OMSetRenderTargets(1, &to, nullptr);
     g_ctx->ClearRenderTargetView(to, c);
     D3D11_MAPPED_SUBRESOURCE m;
@@ -338,6 +496,98 @@ HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const FcQ
     g_ctx->PSSetShaderResources(0, 2, none);
     g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
     return S_OK;
+}
+HRESULT draw_quads(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, const FcQuad* q, size_t n, uint32_t clear) {
+    return draw_quads_ex(to, w, h, q, n, clear, false);
+}
+
+static int32_t fx_acquire(uint32_t w, uint32_t h) {
+    int32_t pick = -1;
+    {
+        Lock l(g_slot_lock);
+        for (uint32_t i = 0; i < FX_POOL; i++) if (!g_fx_pool[i].busy && g_fx_pool[i].w == w && g_fx_pool[i].h == h) { g_fx_pool[i].busy = true; return (int32_t)i; }
+        for (uint32_t i = 0; i < FX_POOL; i++) if (!g_fx_pool[i].busy && !g_fx_pool[i].t) { g_fx_pool[i].busy = true; pick = (int32_t)i; break; }
+        if (pick < 0) for (uint32_t i = 0; i < FX_POOL; i++) if (!g_fx_pool[i].busy) { g_fx_pool[i].busy = true; pick = (int32_t)i; break; }
+    }
+    if (pick < 0) return -1;
+    FxRt& r = g_fx_pool[pick];
+    r.rtv.reset(); r.srv.reset(); r.t.reset(); r.w = r.h = 0;
+    D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, r.t.put());
+    if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(r.t.p, nullptr, r.srv.put());
+    if (SUCCEEDED(hr)) hr = g_dev->CreateRenderTargetView(r.t.p, nullptr, r.rtv.put());
+    if (FAILED(hr)) { r.rtv.reset(); r.srv.reset(); r.t.reset(); Lock l(g_slot_lock); r.busy = false; return -1; }
+    r.w = w; r.h = h;
+    return pick;
+}
+static void fx_release(int32_t idx) { if (idx >= 0) { Lock l(g_slot_lock); g_fx_pool[idx].busy = false; } }
+static HRESULT fx_pass(ID3D11RenderTargetView* to, uint32_t w, uint32_t h, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, uint32_t kind, uint32_t pass_, float str, float tm, float dx, float dy) {
+    struct Cb { float ix, iy, str, tm; uint32_t kind, pass_; float dx, dy; } cb{1.f / w, 1.f / h, str, tm, kind, pass_, dx, dy};
+    D3D11_MAPPED_SUBRESOURCE m;
+    HRESULT hr = g_ctx->Map(g_fx_cb.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    if (FAILED(hr)) return hr;
+    memcpy(m.pData, &cb, sizeof cb);
+    g_ctx->Unmap(g_fx_cb.p, 0);
+    D3D11_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1};
+    g_ctx->OMSetRenderTargets(1, &to, nullptr);
+    g_ctx->RSSetViewports(1, &vp);
+    g_ctx->RSSetState(g_rast.p);
+    g_ctx->OMSetBlendState(nullptr, nullptr, ~0u);
+    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_ctx->IASetInputLayout(nullptr);
+    g_ctx->VSSetShader(g_fx_vs.p, nullptr, 0);
+    g_ctx->PSSetShader(g_fx_ps.p, nullptr, 0);
+    g_ctx->PSSetConstantBuffers(0, 1, &g_fx_cb.p);
+    g_ctx->PSSetSamplers(0, 1, &g_samp.p);
+    ID3D11ShaderResourceView* srvs[2] = {a, b};
+    g_ctx->PSSetShaderResources(0, 2, srvs);
+    g_ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* none[2] = {};
+    g_ctx->PSSetShaderResources(0, 2, none);
+    g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    return S_OK;
+}
+FC_API int32_t fc_fx_apply(const FcQuad* q, size_t n, uint32_t w, uint32_t h, const FcEffect* fx, size_t fx_n, uint64_t* tex) {
+    *tex = 0;
+    if (!g_dev) return FC_LOST;
+    if (!w || !h || w > 4096 || h > 4096) return FC_FAIL;
+    int32_t cur = fx_acquire(w, h), tmp = fx_n ? fx_acquire(w, h) : -1;
+    if (cur < 0 || (fx_n && tmp < 0)) { fx_release(cur); fx_release(tmp); return FC_BUSY; }
+    HRESULT hr = S_OK;
+    {
+        GpuLock g;
+        hr = draw_quads_ex(g_fx_pool[cur].rtv.p, w, h, q, n, 0, true);
+        float scale = (float)h / 720.f;
+        for (size_t i = 0; SUCCEEDED(hr) && i < fx_n; i++) {
+            const FcEffect& e = fx[i];
+            if (e.strength <= 0.f) continue;
+            if (e.kind == 1) {
+                uint32_t hw = w > 1 ? w / 2 : 1, hh = h > 1 ? h / 2 : 1;
+                int32_t ha = fx_acquire(hw, hh), hb = fx_acquire(hw, hh);
+                if (ha < 0 || hb < 0) { fx_release(ha); fx_release(hb); hr = E_OUTOFMEMORY; break; }
+                float step = (2.0f + 4.0f * e.strength) * scale;
+                hr = fx_pass(g_fx_pool[ha].rtv.p, hw, hh, g_fx_pool[cur].srv.p, nullptr, 1, 0, e.strength, e.time, 0, 0);
+                if (SUCCEEDED(hr)) hr = fx_pass(g_fx_pool[hb].rtv.p, hw, hh, g_fx_pool[ha].srv.p, nullptr, 1, 1, e.strength, e.time, step / hw, 0);
+                if (SUCCEEDED(hr)) hr = fx_pass(g_fx_pool[ha].rtv.p, hw, hh, g_fx_pool[hb].srv.p, nullptr, 1, 1, e.strength, e.time, 0, step / hh);
+                if (SUCCEEDED(hr)) hr = fx_pass(g_fx_pool[tmp].rtv.p, w, h, g_fx_pool[cur].srv.p, g_fx_pool[ha].srv.p, 1, 2, e.strength, e.time, 0, 0);
+                fx_release(ha); fx_release(hb);
+                std::swap(cur, tmp);
+            } else if (e.kind == 5) {
+                float step = (4.5f * e.strength) * scale;
+                hr = fx_pass(g_fx_pool[tmp].rtv.p, w, h, g_fx_pool[cur].srv.p, nullptr, 5, 1, e.strength, e.time, step / w, 0);
+                if (SUCCEEDED(hr)) hr = fx_pass(g_fx_pool[cur].rtv.p, w, h, g_fx_pool[tmp].srv.p, nullptr, 5, 1, e.strength, e.time, 0, step / h);
+            } else {
+                hr = fx_pass(g_fx_pool[tmp].rtv.p, w, h, g_fx_pool[cur].srv.p, nullptr, e.kind, 0, e.strength, e.time, 0, 0);
+                std::swap(cur, tmp);
+            }
+        }
+    }
+    fx_release(tmp);
+    if (FAILED(hr)) { fx_release(cur); return fail("fx", hr); }
+    *tex = tex_add_fx(g_fx_pool[cur].t, g_fx_pool[cur].srv, {}, cur);
+    if (!*tex) { fx_release(cur); return FC_BUSY; }
+    return FC_OK;
 }
 
 static int32_t frame_draw(const FcQuad* q, size_t n, uint32_t clear, uint32_t vsync) {

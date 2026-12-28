@@ -3,7 +3,7 @@
 use crate::json;
 use crate::json::Json;
 use crate::lang::tr;
-use crate::motion::{Anim, AnimKind, Ease, Key, View};
+use crate::motion::{Anim, AnimKind, Ease, Effect, FxKind, Key, View};
 use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, LAYERS, PLAIN, STILL, STILL_LEN, TICKS, WHOLE};
 use crate::words::Word;
 
@@ -209,7 +209,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 11,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 12,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -249,7 +249,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) | Some(10) | Some(11) => {}
+            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) | Some(10) | Some(11) | Some(12) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -331,7 +331,7 @@ impl Project {
 fn write_clip(c: &Clip, s: &mut String) {
     s.push_str(&format!("\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"speed\": {}", c.id, c.media, c.from, c.len, c.muted, c.volume, c.speed));
     if let Some(j) = c.join { s.push_str(&format!(", \"join\": \"{}\", \"join_length\": {}", match j.kind { Kind::Dissolve => "dissolve", Kind::Black => "black" }, j.len)); }
-    let View { look, pose: p, keys, enter, leave, loop_, blur } = &c.view;
+    let View { look, pose: p, keys, enter, leave, loop_, blur, effects } = &c.view;
     if *look != PLAIN { s.push_str(&format!(", \"look\": [{}, {}, {}, {}]", look[0], look[1], look[2], look[3])); }
     if *p != Pose::PLAIN {
         s.push_str(&format!(", \"pose\": {{\"x\": {}, \"y\": {}, \"scale\": {}, \"angle\": {}, \"opacity\": {}, \"crop\": [{}, {}, {}, {}], \"flip\": [{}, {}]}}",
@@ -353,6 +353,10 @@ fn write_clip(c: &Clip, s: &mut String) {
         if let Some(a) = a { s.push_str(&format!(", \"{}\": {{\"kind\": \"{}\", \"length\": {}}}", name, a.kind.id(), a.len)); }
     }
     if *blur > 0 { s.push_str(&format!(", \"blur\": {}", blur)); }
+    for (i, e) in effects.iter().enumerate() {
+        s.push_str(&format!("{}{{\"kind\": \"{}\", \"strength\": {}}}", if i == 0 { ", \"effects\": [" } else { ", " }, e.kind.id(), e.strength));
+    }
+    if !effects.is_empty() { s.push(']'); }
     s.push('}');
 }
 /// What a key is of, in the order of `motion::Values`.
@@ -387,13 +391,23 @@ fn blur(j: &Json) -> Option<u8> {
     let n = j.int()?;
     if n >= 0 && n <= 100 { Some(n as u8) } else { None }
 }
+/// Empty from before version 12.
+fn effects(j: &Json) -> Option<Vec<Effect>> {
+    if let Json::Null = j { return Some(Vec::new()); }
+    j.list()?.iter().map(|e| {
+        let kind = FxKind::from_id(e.get("kind").text()?)?;
+        let s = e.get("strength").int()?;
+        if s < 1 || s > 100 { return None; }
+        Some(Effect { kind, strength: s as u8 })
+    }).collect()
+}
 fn read_clip(c: &Json, version: i64) -> Option<Clip> {
     Some(Clip {
         id: small(c.get("id"))?, media: small(c.get("media"))?,
         from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?,
         volume: volume(c.get("volume"))?, speed: if version >= 4 { small(c.get("speed"))? } else { 100 }, join: join(c)?,
         view: View { look: look(c.get("look"))?, pose: pose(c.get("pose"))?, keys: keys(c.get("keys"))?,
-            enter: anim(c.get("enter"))?, leave: anim(c.get("leave"))?, loop_: anim(c.get("loop"))?, blur: blur(c.get("blur"))? },
+            enter: anim(c.get("enter"))?, leave: anim(c.get("leave"))?, loop_: anim(c.get("loop"))?, blur: blur(c.get("blur"))?, effects: effects(c.get("effects"))? },
     })
 }
 /// The way from a folder to a file, or `None` if they have no drive or share in common.

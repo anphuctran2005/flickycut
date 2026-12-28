@@ -57,3 +57,25 @@ Trạng thái: hướng đi và thứ tự đã duyệt 2026-12-26 ([lộ trình
 - **Tay nắm trên xem trước:** khung chọn vẽ theo hình đã cộng clip động; khi kéo dời/phóng/xoay thì cộng/nhân vào tư thế gốc quanh tâm hình đang thấy nên không nhảy và ghi đúng vị trí gốc.
 
 **Đạt khi:** project không dùng tính năng mới xuất giống bản `64782de` từng bit; độ dài và hướng vệt nhòe khớp tính riêng bằng Python; hình đứng yên không đổi điểm ảnh nào; phát ba lớp 1080p60 có clip động và nhòe không bỏ khung và RAM trong giới hạn; đủ test cho tách/hoàn tác, đổi tốc độ, clip ngắn, hòa tan, lưu/mở và version 10; đã thử trên cửa sổ thật cả hai ngôn ngữ và cỡ nhỏ nhất.
+
+## 3. Hiệu ứng
+
+**Dùng**
+- Nút **H.ứng / FX** ngay dưới khung xem trước, gắn theo từng clip hoặc lớp đè, xếp chồng tối đa **3 hiệu ứng** mỗi clip, có nút **Bỏ hết** và **Cho mọi clip**, hoàn tác được.
+- 12 hiệu ứng tự viết shader chia 3 nhóm:
+  - **Ánh sáng (4):** Phát sáng (Bloom), Tối viền (Vignette), Nhiễu phim (Film Grain), Sắc nét (CAS Sharpen).
+  - **Quang học (4):** Mờ Gaussian (Gaussian Blur), Mờ phóng (Zoom Blur), Lệch sắc (Chromatic), Mắt cá (Fisheye).
+  - **Phong cách (4):** Glitch, VHS, Rung máy (Camera Shake), Ánh chớp (Flash).
+- Mỗi hiệu ứng bật lên có sẵn thanh **Độ mạnh (1–100%)** (mặc định 50%), hiện đủ danh sách hiệu ứng đang bật ngay trong bảng để chỉnh trực tiếp hoặc bấm **×** để bỏ.
+
+**Kỹ thuật và dữ liệu**
+- `View` thêm `effects: Vec<Effect>` (tối đa 3 hiệu ứng khác loại). File project lên **version 12** (version 1–11 vẫn mở được; chỉ ghi `"effects"` khi không rỗng).
+- **Không dùng thì không tốn:** clip không có hiệu ứng đi đúng nhánh `draw_quads` cũ, không cấp phát render target, không đổi điểm ảnh nào.
+- **Pipeline GPU (`fc_platform.h`, `platform/render.cpp`, `FC_ABI` lên 14):**
+  - Thêm struct `FcEffect { kind, strength, time }` và hàm `fc_fx_apply`: vẽ quad của clip vào render target trong suốt có kích thước đúng khung hình (`w × h`), chạy lần lượt các pass hiệu ứng qua bộ render target dùng lại (ping-pong pool, cấp phát theo nhu cầu, không tạo/hủy texture mỗi khung), rồi trả texture kết quả để ghép vào khung hình chính (giữ đúng alpha, hòa tan `ADDS` và lớp đè).
+  - Bloom dùng ngưỡng sáng mềm (*soft knee*) + blur tách trục H/V ở nửa độ phân giải cộng tuyến tính; Gaussian Blur dùng 2 pass tách trục H/V; Sharpen dùng thuật toán thích ứng tương phản kiểu CAS để hạn chế viền trắng. Bán kính hiệu ứng co giãn theo chiều cao khung hình nên xem trước và xuất ra cùng một hình (trừ độ phân giải).
+  - Các hiệu ứng biến thiên theo thời gian (Nhiễu phim, Glitch, VHS, Rung máy, Ánh chớp) dùng thời gian timeline; `Player::advance` tự cập nhật mượt 60 fps kể cả trên ảnh tĩnh và video 30 fps.
+
+**Đạt khi:** project không có hiệu ứng xuất giống bản trước từng bit; cả 12 hiệu ứng có kiểm chứng tự động (pixel/Python cho Bloom, Gaussian Blur, Vignette, Chromatic); phát 1080p60 với 3 hiệu ứng chồng nhau không bỏ khung trên máy phát triển và RAM < 400 MB; mở được file version 11; đã thử cửa sổ thật cả hai ngôn ngữ và cỡ nhỏ nhất.
+
+**Không làm trong phần này:** đường hiệu ứng độc lập trên timeline (xem xét ở phần 5 bắt nhịp nhạc), hiệu ứng cho chữ (giai đoạn chữ).

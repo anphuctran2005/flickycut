@@ -1,7 +1,7 @@
 //! The track as the decoder and the mixer need it: files, and times in the platform's units.
 
 use crate::motion::{Values, View, COLORS};
-use crate::platform::{Frame, Quad};
+use crate::platform::{self, Frame, Fx, Quad};
 use crate::project::{Media, Project};
 use crate::timeline::{from_100ns, to_100ns, to_samples, Clip, Kind, Pose, Title, LAYERS, WHOLE};
 use std::sync::Arc;
@@ -94,7 +94,19 @@ impl Plan {
             }
         }
         // One that moves is seldom on whole pixels, where its edges would jump from one to the next.
-        Some(Quad { look: look(&v), kind: if s.view.animates() { q.kind | SOFT } else { q.kind }, ..q })
+        Some(Quad { look: look(&v), kind: if !s.view.keys.is_empty() || s.view.has_anim() { q.kind | SOFT } else { q.kind }, ..q })
+    }
+    /// Like `place`, but applies the clip's stacked GPU effects into a temporary texture when any are set.
+    pub fn placed_fx(&self, run: usize, t: i64, pic: &Pic, x: f32, y: f32, w: f32, h: f32, temps: &mut Vec<u64>) -> Option<Quad> {
+        let s = match self.on(run, t) { Some(s) => s, None => return pic.fit(x, y, w, h) };
+        if s.view.effects.is_empty() { return self.place(run, t, pic, x, y, w, h); }
+        let (rt_w, rt_h) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+        let q = self.place(run, t, pic, 0.0, 0.0, rt_w as f32, rt_h as f32)?;
+        let time = (t as f64 / 10_000_000.0) as f32;
+        let fx: Vec<Fx> = s.view.effects.iter().map(|e| Fx { kind: e.kind.code(), strength: e.strength as f32 / 100.0, time }).collect();
+        let tex = platform::fx_apply(&[q], rt_w, rt_h, &fx)?;
+        temps.push(tex);
+        Some(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 5, turns: 0, tex, look: [0; 4], angle: 0.0, blur: [0.0; 5] })
     }
     /// The clips' runs with a picture at a time, the one that goes under the other first.
     pub fn order(&self, t: i64) -> (Option<usize>, Option<usize>) {
@@ -107,14 +119,14 @@ impl Plan {
     }
     /// Adds what is seen at a time in a frame, from the picture that each run has then. Returns false if the file of a clip is missing; a layer
     /// without one isn't seen.
-    pub fn draw(&self, out: &mut Vec<Quad>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32) -> bool {
+    pub fn draw(&self, out: &mut Vec<Quad>, temps: &mut Vec<u64>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32) -> bool {
         let (under, over) = self.order(t);
         let mut whole = true;
         let cross = self.crosses.iter().find(|c| c.start <= t && t < c.end);
         let part = match cross { Some(c) => (t - c.start) as f32 / (c.end - c.start) as f32, None => 1.0 };
-        if let Some(r) = under { if let Some(p) = pics[r] { match self.place(r, t, &p, x, y, w, h) { Some(q) => out.push(q), None => whole = false } } }
+        if let Some(r) = under { if let Some(p) = pics[r] { match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => out.push(q), None => whole = false } } }
         if let Some(r) = over {
-            let q = match pics[r] { Some(p) => match self.place(r, t, &p, x, y, w, h) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
+            let q = match pics[r] { Some(p) => match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
             if let Some(q) = q {
                 // The black around it dissolves as well: first the frame gets darker, then the picture's light is added.
                 out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(part), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
@@ -125,14 +137,14 @@ impl Plan {
             let dark = 1.0 - (part * 2.0 - 1.0).abs();
             out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(dark), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
         } }
-        self.over(out, t, pics, x, y, w, h);
+        self.over(out, temps, t, pics, x, y, w, h);
         whole
     }
     /// The layers alone.
-    pub fn over(&self, out: &mut Vec<Quad>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32) {
+    pub fn over(&self, out: &mut Vec<Quad>, temps: &mut Vec<u64>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32) {
         for r in 2..RUNS {
             // While one drags the playhead, the picture may still be that of another layer, for which this place isn't meant.
-            if let (Some(s), Some(p)) = (self.on(r, t), pics[r]) { if p.at + 1000 >= s.start && p.at < s.end { if let Some(q) = self.place(r, t, &p, x, y, w, h) { out.push(q); } } }
+            if let (Some(s), Some(p)) = (self.on(r, t), pics[r]) { if p.at + 1000 >= s.start && p.at < s.end { if let Some(q) = self.placed_fx(r, t, &p, x, y, w, h, temps) { out.push(q); } } }
         }
     }
 }

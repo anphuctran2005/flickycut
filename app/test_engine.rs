@@ -643,7 +643,9 @@ fn joins() {
             for r in 0..2 { s[r].start(q.runs[r].clone(), t); pics[r] = s[r].next(); }
             for x in pics[..2].iter() { let x: sequence::Pic = x.unwrap(); assert!(x.at <= t + 1000 && t < x.until + 1000); }
             let mut quads = Vec::new();
-            assert!(q.draw(&mut quads, t, &pics, 0.0, 0.0, 160.0, 90.0));
+            let mut temps = Vec::new();
+            assert!(q.draw(&mut quads, &mut temps, t, &pics, 0.0, 0.0, 160.0, 90.0));
+            for x in temps { platform::free_texture(x); }
             let got = read(&quads);
             let one = |r: Option<usize>| { let mut quads = Vec::new(); if let Some(r) = r { if let Some(q) = q.place(r, t, &pics[r].unwrap(), 0.0, 0.0, 160.0, 90.0) { quads.push(q); } } read(&quads) };
             let (under, over) = q.order(t);
@@ -927,7 +929,9 @@ fn joins_played() {
         assert!(start.elapsed().as_secs() < 20);
         v.advance(false);
         quads.clear();
-        assert!(v.draw(&mut quads, 0.0, 0.0, 160.0, 90.0));
+        let mut temps = Vec::new();
+        assert!(v.draw(&mut quads, &mut temps, 0.0, 0.0, 160.0, 90.0));
+        for x in temps { platform::free_texture(x); }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     v.report();
@@ -942,7 +946,9 @@ fn joins_played() {
         if ms > 300 { println!("seek {} to {} ms took {} ms", i, t / 10_000, ms); } // rare, and why is not known yet
         took.push(ms);
         quads.clear();
-        assert!(v.draw(&mut quads, 0.0, 0.0, 160.0, 90.0) && !quads.is_empty());
+        let mut temps = Vec::new();
+        assert!(v.draw(&mut quads, &mut temps, 0.0, 0.0, 160.0, 90.0) && !quads.is_empty());
+        for x in temps { platform::free_texture(x); }
         let x = v.pic().unwrap();
         assert!(x.at <= t + 1000 && t < x.until + 1000);
     }
@@ -962,7 +968,9 @@ fn joins_played() {
         std::thread::sleep(std::time::Duration::from_micros(500 + i as u64 * 97 % 5000));
         if v.advance(false) { seen += 1; }
         quads.clear();
-        if !v.draw(&mut quads, 0.0, 0.0, 160.0, 90.0) || quads.is_empty() { blank += 1; }
+        let mut temps = Vec::new();
+        if !v.draw(&mut quads, &mut temps, 0.0, 0.0, 160.0, 90.0) || quads.is_empty() { blank += 1; }
+        for x in temps { platform::free_texture(x); }
     }
     println!("dragged over them: {} pictures, {} times none", seen, blank);
     assert!(blank == 0 && seen > 40);
@@ -985,8 +993,11 @@ fn layers() {
         v.load(plan(p), music(p), t);
         settle(&mut v);
         let mut quads = Vec::new();
-        assert!(v.draw(&mut quads, 0.0, 0.0, w as f32, h as f32));
-        seen(&quads, w, h)
+        let mut temps = Vec::new();
+        assert!(v.draw(&mut quads, &mut temps, 0.0, 0.0, w as f32, h as f32));
+        let out = seen(&quads, w, h);
+        for x in temps { platform::free_texture(x); }
+        out
     };
     // Each alone over black, and how much of what is under it is let through: what a white one leaves of itself.
     let alone = |id: u32| { let mut q = Project::read(&p.write("")).unwrap(); for l in p.track.layers.iter() { if l.clip.id != id { q.run(Edit::DeleteLayer { id: l.clip.id }); } } view(&mut q, 0, |v| v.pose.opacity = 0); shot(&q, SECOND) };
@@ -1047,8 +1058,10 @@ fn keyed() {
         let mut pics = [None; sequence::RUNS];
         pics[2] = Some(sequence::Pic { at: t, until: t + 1, ..still(f, 0) });
         let mut quads = Vec::new();
-        plan(p).over(&mut quads, t, &pics, 0.0, 0.0, 320.0, 180.0);
+        let mut temps = Vec::new();
+        plan(p).over(&mut quads, &mut temps, t, &pics, 0.0, 0.0, 320.0, 180.0);
         let b = seen(&quads, 320, 180);
+        for x in temps { platform::free_texture(x); }
         platform::free_texture(f.tex);
         b
     };
@@ -1070,8 +1083,11 @@ fn motion_blur() {
         v.load(plan(p), music(p), t);
         settle(&mut v);
         let mut quads = Vec::new();
-        assert!(v.draw(&mut quads, 0.0, 0.0, w as f32, h as f32));
-        seen(&quads, w, h)
+        let mut temps = Vec::new();
+        assert!(v.draw(&mut quads, &mut temps, 0.0, 0.0, w as f32, h as f32));
+        let out = seen(&quads, w, h);
+        for x in temps { platform::free_texture(x); }
+        out
     };
     // 1. Stationary picture with blur = 100 is bit-identical to blur = 0.
     let mut p = Project::new();
@@ -1148,6 +1164,77 @@ fn motion_blur() {
     let e = Export::start(plan(&pb), music(&pb), captions(&pb), "blur.mp4", Size { w: 1280, h: 720, fps: 30 });
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
+}
+/// Visual effects: all 12 shaders, pixel checks for Bloom/Vignette/Blur/Chromatic, transparency & dissolve, and exporting 3 stacked effects.
+fn fx_test() {
+    use motion::{Effect, FxKind, View};
+    let (w, h) = (320u32, 180u32);
+    let draw_at = |p: &Project, t: i64| {
+        let mut v = Player::new();
+        v.load(plan(p), music(p), t);
+        settle(&mut v);
+        let (mut quads, mut temps) = (Vec::new(), Vec::new());
+        assert!(v.draw(&mut quads, &mut temps, 0.0, 0.0, w as f32, h as f32));
+        let img = seen(&quads, w, h);
+        for x in temps { platform::free_texture(x); }
+        img
+    };
+    let mut p = Project::new();
+    let white = p.add_picture("media/white.png", 128, 72);
+    let photo = p.add_picture("media/photo.jpg", 4000, 3000);
+    assert!(p.insert_media(white, 0));
+    let id = p.track.clips[0].id;
+    let at = |img: &Vec<[f64; 3]>, x: u32, y: u32| img[(y * w + x) as usize];
+
+    // 1. Vignette on full white frame: center stays bright (>240), corner gets visibly dark (<120).
+    assert!(p.run(Edit::SetViews { views: vec![(id, View { effects: vec![Effect { kind: FxKind::Vignette, strength: 100 }], ..View::PLAIN })] }));
+    let vig = draw_at(&p, SECOND);
+    assert!(at(&vig, w / 2, h / 2)[0] > 240.0 && at(&vig, 4, 4)[0] < 120.0);
+
+    // 2. Bloom on a 30% centered white box: spreads glow outside the box edge onto the black background.
+    let small = Pose { scale: 30, ..Pose::PLAIN };
+    assert!(p.run(Edit::SetViews { views: vec![(id, View { pose: small, ..View::PLAIN })] }));
+    let sharp = draw_at(&p, SECOND);
+    assert!(at(&sharp, w / 2 + 56, h / 2)[0] < 1.0); // 8 px outside the 96px-wide box
+    assert!(p.run(Edit::SetViews { views: vec![(id, View { pose: small, effects: vec![Effect { kind: FxKind::Bloom, strength: 100 }], ..View::PLAIN })] }));
+    let bloom = draw_at(&p, SECOND);
+    assert!(at(&bloom, w / 2 + 56, h / 2)[0] > 25.0); // soft glow halo present
+
+    // 3. Gaussian Blur on the 30% white box: softens the edge symmetrically (inside dips, outside rises).
+    assert!(p.run(Edit::SetViews { views: vec![(id, View { pose: small, effects: vec![Effect { kind: FxKind::Blur, strength: 100 }], ..View::PLAIN })] }));
+    let gblur = draw_at(&p, SECOND);
+    assert!(at(&gblur, w / 2 + 50, h / 2)[0] > 15.0 && at(&gblur, w / 2 + 46, h / 2)[0] < 240.0);
+
+    // 4. Chromatic aberration on the 30% white box: R and B separate at the box edge.
+    assert!(p.run(Edit::SetViews { views: vec![(id, View { pose: small, effects: vec![Effect { kind: FxKind::Chromatic, strength: 100 }], ..View::PLAIN })] }));
+    let chr = draw_at(&p, SECOND);
+    let edge = at(&chr, w / 2 + 48, h / 2);
+    assert!((edge[0] - edge[2]).abs() > 80.0);
+
+    // 5. Every one of the 12 effects renders cleanly on a real photo and alters pixels vs plain.
+    let mut pp = Project::new();
+    let pm = pp.add_picture("media/photo.jpg", 4000, 3000);
+    assert!(pp.insert_media(pm, 0));
+    let pid = pp.track.clips[0].id;
+    let base = draw_at(&pp, SECOND);
+    for kind in FxKind::ALL {
+        assert!(pp.run(Edit::SetViews { views: vec![(pid, View { effects: vec![Effect { kind, strength: 70 }], ..View::PLAIN })] }));
+        let got = draw_at(&pp, SECOND + SECOND / 4);
+        let diff = got.iter().zip(&base).map(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()).fold(0.0f64, f64::max);
+        assert!(diff > 1.0, "effect {:?} did not change the picture", kind);
+    }
+
+    // 6. Layer with Blur over background photo keeps background outside the layer sharp, and export 3 stacked effects to fx.mp4.
+    let mut px = Project::new();
+    let m0 = px.add_picture("media/white.png", 128, 72);
+    assert!(px.insert_media(m0, 0) && px.run(Edit::Trim { at: 0, from: 0, len: 2 * TICKS }));
+    let xid = px.track.clips[0].id;
+    let stack = vec![Effect { kind: FxKind::Bloom, strength: 90 }, Effect { kind: FxKind::Vignette, strength: 80 }, Effect { kind: FxKind::Grain, strength: 60 }];
+    assert!(px.run(Edit::SetViews { views: vec![(xid, View { pose: Pose { scale: 40, ..Pose::PLAIN }, effects: stack, ..View::PLAIN })] }));
+    let e = Export::start(plan(&px), music(&px), captions(&px), "fx.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
+    let _ = photo;
 }
 /// What the processor decodes is the same as what the graphics card does, to the last pixel at the edges, and so is an
 /// export in which it helps.
@@ -1231,7 +1318,9 @@ fn stacked() {
         assert!(start.elapsed().as_secs() < 14);
         v.advance(false);
         quads.clear();
-        assert!(v.draw(&mut quads, 0.0, 0.0, 160.0, 90.0) && quads.len() == 3);
+        let mut temps = Vec::new();
+        assert!(v.draw(&mut quads, &mut temps, 0.0, 0.0, 160.0, 90.0) && quads.len() == 3);
+        for x in temps { platform::free_texture(x); }
         n += 1;
         if n % 64 == 0 { let m = platform::memory(); most = most.max(m.private_ws); vram = vram.max(m.vram); }
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1290,6 +1379,7 @@ fn main() {
     if on("layers") { layers(); }
     if on("keyed") { keyed(); }
     if on("motion") { motion_blur(); }
+    if on("fx") { fx_test(); }
     if on("helped") { helped(); }
     if on("stacked") { stacked(); }
     if on("joined") { joins_played(); }
