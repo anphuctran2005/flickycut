@@ -13,3 +13,15 @@
 - **Test tự động:** `out\test_logic.exe` (`logic ok`), `out\test_engine.exe titles` (`engine ok`, xác minh xuất thật `aspect_1_1.mp4` đúng `720×720` và `aspect_4_5.mp4` đúng `720×900` qua `fc_media_info`).
 - **Bit-exact project cũ:** `MD5=29ff68ffa333b937ee290ee24f5117a4` trùng khớp tuyệt đối baseline `64782de`.
 - **Cửa sổ thật (`tests\drive.ps1`):** chụp và kiểm tra trực tiếp hộp thoại Xuất video với 4 nút tỉ lệ `16:9 / 9:16 / 1:1 / 4:5`.
+
+## Phần 2 — Chép / Dán (`Ctrl+C`, `Ctrl+V`, `Ctrl+D`) & Chọn nhiều (`Ctrl+Click`)
+
+- **`Edit::Batch` nguyên tử (`app/timeline.rs`, `app/project.rs`):** cho phép gom nhiều thao tác (xóa nhiều mục, dán nhiều mục) thành **1 bước Undo/Redo duy nhất** và tự rollback nguyên khối nếu một thao tác con thất bại.
+- **Clipboard nội bộ & Chọn nhiều (`app/editor.rs`):**
+  - `Ctrl+Click` chọn/bỏ chọn nhiều clip chính, lớp đè, chữ và âm thanh cùng lúc (viền sáng vàng trên mọi mục được chọn).
+  - `Delete` xóa toàn bộ mục đang chọn trong 1 bước `Ctrl+Z`; `Ctrl+C` chép (giữ nguyên màu, pose, keyframe, clip động, hiệu ứng, kiểu chữ); `Ctrl+V` dán tại đầu phát (tự tìm khoảng trống); `Ctrl+D` nhân đôi nhanh.
+
+### Số đo kiểm chứng (Phần 2)
+- **Biên dịch:** `0` lỗi, `0` cảnh báo.
+- **Test tự động:** `out\test_logic.exe` (`logic ok`, kiểm tra `Edit::Batch` apply/undo/redo và rollback khi 1 mục lỗi).
+- **Cửa sổ thật (`tests\drive.ps1`):** kiểm chứng `Ctrl+D` nhân đôi clip trên timeline kèm toast `"Đã nhân đôi"`.

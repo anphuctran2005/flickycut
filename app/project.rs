@@ -109,6 +109,7 @@ impl Project {
             Edit::AddSound { sound } | Edit::SetSound { sound } => self.heard(sound.media) && self.inside(sound.media, sound.from, sound.len),
             Edit::Trim { at, from, len } => *at < self.track.clips.len() && self.shown(&Clip { from: *from, len: *len, ..self.track.clips[*at].clone() }),
             Edit::SetSpeed { at, speed, len } => *at < self.track.clips.len() && self.shown(&Clip { speed: *speed, len: *len, ..self.track.clips[*at].clone() }),
+            Edit::Batch(all) => !all.is_empty() && all.iter().all(|e| self.fits(e)),
             _ => true,
         }
     }

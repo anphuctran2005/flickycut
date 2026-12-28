@@ -1054,6 +1054,22 @@ fn styled_titles() {
     assert_eq!(Aspect::Square.size(true), (1080, 1080));
     assert_eq!(Aspect::Portrait.size(true), (1080, 1350));
     assert_eq!(Aspect::Portrait.size(false), (720, 900));
+
+    // Phase 8 Part 2: Edit::Batch atomic multi-delete/paste, undo/redo, and rollback on failure.
+    let mut pb = Project::new();
+    let mb = pb.add_media("v", 10 * TICKS, 1920, 1080, true);
+    assert!(pb.insert_media(mb, 0) && pb.insert_media(mb, 1));
+    let t1 = pb.insert_title("A", 0).unwrap();
+    let t2 = pb.insert_title("B", 4 * TICKS).unwrap();
+    let before = pb.track.clone();
+    // Rollback when one sub-edit fails (deleting nonexistent title 9999).
+    assert!(!pb.run(Edit::Batch(vec![Edit::DeleteTitle { id: t1 }, Edit::DeleteTitle { id: 9999 }])));
+    assert_eq!(pb.track, before);
+    // Atomic multi-delete of 2 titles + 1 clip in a single undo step.
+    assert!(pb.run(Edit::Batch(vec![Edit::DeleteTitle { id: t1 }, Edit::DeleteTitle { id: t2 }, Edit::Delete { at: 1 }])));
+    assert!(pb.track.titles.is_empty() && pb.track.clips.len() == 1);
+    assert!(pb.undo() && pb.track == before);
+    assert!(pb.redo() && pb.track.titles.is_empty() && pb.track.clips.len() == 1);
 }
 
 fn main() {

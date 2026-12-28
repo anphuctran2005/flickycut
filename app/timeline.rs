@@ -345,11 +345,17 @@ pub enum Edit {
     SplitLayer { id: u32, offset: i64, new: u32 },
     /// Undoes a split.
     JoinLayer { id: u32 },
+    /// Multiple edits applied and undone atomically as one history step (for multi-select delete/paste).
+    Batch(Vec<Edit>),
 }
 impl Edit {
     /// Whether the player can go on as it is: no picture or sound comes from elsewhere in a file.
     pub fn light(&self) -> bool {
-        match self { Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetViews { .. } => true, _ => false }
+        match self {
+            Edit::AddTitle { .. } | Edit::DeleteTitle { .. } | Edit::SetTitle { .. } | Edit::SwapTitles { .. } | Edit::SetViews { .. } => true,
+            Edit::Batch(all) => all.iter().all(|e| e.light()),
+            _ => false,
+        }
     }
 }
 
@@ -623,6 +629,21 @@ impl Track {
                 self.layers[at].clip.len += rest.clip.len;
                 self.layers[at].clip.view.leave = rest.clip.view.leave;
                 Some(Edit::SplitLayer { id, offset, new })
+            }
+            Edit::Batch(edits) => {
+                if edits.is_empty() { return None; }
+                let mut back = Vec::with_capacity(edits.len());
+                for e in edits {
+                    match self.apply(e) {
+                        Some(inv) => back.push(inv),
+                        None => {
+                            for inv in back.into_iter().rev() { let _ = self.apply(inv); }
+                            return None;
+                        }
+                    }
+                }
+                back.reverse();
+                Some(Edit::Batch(back))
             }
         }
     }

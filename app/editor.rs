@@ -135,6 +135,10 @@ enum Part { Left, Middle, Right }
 #[derive(Clone, Copy, PartialEq)]
 enum Screen { Intro, Home, Editor }
 #[derive(Clone, Copy, PartialEq)]
+enum Pick { Clip(u32), Layer(u32), Sound(u32), Title(u32) }
+#[derive(Clone)]
+enum Copied { Clip(Clip), Layer(Layer), Sound(Sound), Title(Title) }
+#[derive(Clone, Copy, PartialEq)]
 enum Dialog { None, Options, Exporting, Captions }
 /// What to do with a file once it has been looked into.
 #[derive(Clone, Copy)]
@@ -181,6 +185,10 @@ pub struct Editor {
     sound: Option<u32>,
     /// The id of the title that is selected, alone too.
     title: Option<u32>,
+    /// Extra items selected with Ctrl+Click for batch delete/copy/paste.
+    multi: Vec<Pick>,
+    /// Internal clipboard for Ctrl+C / Ctrl+V / Ctrl+D.
+    copied: Vec<Copied>,
     /// The id of the clip whose transition is selected, alone too.
     join: Option<u32>,
     /// The moment of the selected clip whose keys are selected, in the file's time.
@@ -250,7 +258,7 @@ impl Editor {
         let recovery = match &dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.flicky", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
-            loaded: 0, selected: None, layer: None, sound: None, title: None, join: None, key: None, side: Side::Files, anim_tab: AnimGroup::Enter, fx_tab: FxGroup::Light,
+            loaded: 0, selected: None, layer: None, sound: None, title: None, multi: Vec::new(), copied: Vec::new(), join: None, key: None, side: Side::Files, anim_tab: AnimGroup::Enter, fx_tab: FxGroup::Light,
             title_tab: TitleTab::Style, font_tab: FontTab::Quick, font_scroll: 0.0, sys_fonts: Vec::new(), font_fetch: None,
             screen: Screen::Intro, intro_start: Instant::now(), logo_tex: 0, recents, home_scroll: 0.0,
             sticker_tab: StickerTab::Builtin, sticker_scroll: 0.0, sticker_tex: [0; 16], sticker_fetch: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
@@ -663,6 +671,28 @@ impl Editor {
         Some((at, self.project.track.clips[at].join?))
     }
     fn delete(&mut self) {
+        if !self.multi.is_empty() {
+            let items = std::mem::take(&mut self.multi);
+            let mut edits: Vec<Edit> = Vec::new();
+            let mut clip_idx: Vec<usize> = Vec::new();
+            for p in items {
+                match p {
+                    Pick::Title(id) => if self.project.track.title(id).is_some() { edits.push(Edit::DeleteTitle { id }); }
+                    Pick::Sound(id) => if self.project.track.sound(id).is_some() { edits.push(Edit::DeleteSound { id }); }
+                    Pick::Layer(id) => if self.project.track.layer(id).is_some() { edits.push(Edit::DeleteLayer { id }); }
+                    Pick::Clip(id) => if let Some(at) = self.clip_at(id) { clip_idx.push(at); }
+                }
+            }
+            clip_idx.sort_unstable();
+            clip_idx.dedup();
+            for at in clip_idx.into_iter().rev() { edits.push(Edit::Delete { at }); }
+            self.pick(None, None, None);
+            if !edits.is_empty() && self.project.run(Edit::Batch(edits)) {
+                let t = self.playhead().min(self.project.track.duration());
+                self.reload(t);
+            }
+            return;
+        }
         if let (Some(at), Some(c)) = (self.key.take(), self.chosen_clip()) {
             if c.view.moments().contains(&at) { self.drop_keys(&c, at); return; }
         }
@@ -706,13 +736,126 @@ impl Editor {
             None => self.say(tr("Không còn chỗ cho lớp đè ở đây", "There is no room for a layer here")),
         }
     }
+    fn is_picked(&self, p: Pick) -> bool { self.multi.contains(&p) }
+    fn toggle_pick(&mut self, p: Pick) {
+        // Promote current primary selection into `multi` on first Ctrl+Click.
+        if self.multi.is_empty() {
+            if let Some(at) = self.selected { if let Some(c) = self.project.track.clips.get(at) { self.multi.push(Pick::Clip(c.id)); } }
+            if let Some(id) = self.layer { self.multi.push(Pick::Layer(id)); }
+            if let Some(id) = self.sound { self.multi.push(Pick::Sound(id)); }
+            if let Some(id) = self.title { self.multi.push(Pick::Title(id)); }
+        }
+        if let Some(i) = self.multi.iter().position(|x| *x == p) { self.multi.remove(i); } else { self.multi.push(p); }
+        let n = self.multi.len();
+        if n > 1 { self.say(&format!("{} {}", n, tr("mục đã chọn (Delete xóa, Ctrl+C chép)", "items selected (Delete to remove, Ctrl+C to copy)"))); }
+    }
+    fn selected_items(&self) -> Vec<Copied> {
+        let mut out = Vec::new();
+        if !self.multi.is_empty() {
+            for &p in self.multi.iter() {
+                match p {
+                    Pick::Clip(id) => if let Some(at) = self.clip_at(id) { out.push(Copied::Clip(self.project.track.clips[at].clone())); }
+                    Pick::Layer(id) => if let Some(at) = self.project.track.layer(id) { out.push(Copied::Layer(self.project.track.layers[at].clone())); }
+                    Pick::Sound(id) => if let Some(at) = self.project.track.sound(id) { out.push(Copied::Sound(self.project.track.music[at])); }
+                    Pick::Title(id) => if let Some(at) = self.project.track.title(id) { out.push(Copied::Title(self.project.track.titles[at].clone())); }
+                }
+            }
+            return out;
+        }
+        if let Some(at) = self.selected { if let Some(c) = self.project.track.clips.get(at) { out.push(Copied::Clip(c.clone())); } }
+        else if let Some(l) = self.chosen_layer() { out.push(Copied::Layer(l)); }
+        else if let Some(s) = self.chosen_sound() { out.push(Copied::Sound(s)); }
+        else if let Some(t) = self.chosen_title() { out.push(Copied::Title(t)); }
+        out
+    }
+    fn copy(&mut self) {
+        let items = self.selected_items();
+        if items.is_empty() { return; }
+        let n = items.len();
+        self.copied = items;
+        self.say(&format!("{} {} {}", tr("Đã chép", "Copied"), n, tr("mục (Ctrl+V để dán)", "item(s) (Ctrl+V to paste)")));
+    }
+    fn paste(&mut self) {
+        if self.copied.is_empty() { return; }
+        let items = self.copied.clone();
+        self.paste_items(&items, to_grid(self.playhead()), false);
+    }
+    fn duplicate(&mut self) {
+        let items = self.selected_items();
+        if items.is_empty() { return; }
+        let t = to_grid(self.playhead());
+        self.paste_items(&items, t, true);
+    }
+    fn paste_items(&mut self, items: &[Copied], at_time: i64, dup: bool) {
+        let mut edits: Vec<Edit> = Vec::new();
+        let mut slot = if dup && items.len() == 1 {
+            match &items[0] { Copied::Clip(c) => self.clip_at(c.id).map(|i| i + 1).unwrap_or_else(|| self.project.track.clips.len()), _ => self.project.track.slot(at_time) }
+        } else { self.project.track.slot(at_time) };
+        let mut temp_layers = self.project.track.layers.clone();
+        let mut temp_titles = self.project.track.titles.clone();
+        let mut temp_music = self.project.track.music.clone();
+        let mut last_clip: Option<usize> = None;
+        let mut last_layer: Option<u32> = None;
+        let mut last_sound: Option<u32> = None;
+        let mut last_title: Option<u32> = None;
+        for item in items {
+            match item {
+                Copied::Clip(c) => {
+                    let mut nc = c.clone();
+                    nc.id = self.project.id();
+                    nc.join = None;
+                    edits.push(Edit::Insert { at: slot, clip: nc });
+                    last_clip = Some(slot);
+                    slot += 1;
+                }
+                Copied::Layer(l) => {
+                    let mut nl = l.clone();
+                    nl.clip.id = self.project.id();
+                    let want = if dup { l.end() } else { at_time };
+                    let lane_items: Vec<Layer> = temp_layers.iter().filter(|x| x.lane == nl.lane).cloned().collect();
+                    nl.start = room(&lane_items, want, nl.clip.len, 0);
+                    temp_layers.push(nl.clone());
+                    last_layer = Some(nl.clip.id);
+                    edits.push(Edit::AddLayer { layer: nl });
+                }
+                Copied::Sound(s) => {
+                    let mut ns = *s;
+                    ns.id = self.project.id();
+                    let want = if dup { s.end() } else { at_time };
+                    ns.start = room(&temp_music, want, ns.len, 0);
+                    temp_music.push(ns);
+                    last_sound = Some(ns.id);
+                    edits.push(Edit::AddSound { sound: ns });
+                }
+                Copied::Title(t) => {
+                    let mut nt = t.clone();
+                    nt.id = self.project.id();
+                    let want = if dup { t.end() } else { at_time };
+                    let lane_items: Vec<Title> = temp_titles.iter().filter(|x| x.lane == nt.lane).cloned().collect();
+                    nt.start = room(&lane_items, want, nt.len, 0);
+                    temp_titles.push(nt.clone());
+                    last_title = Some(nt.id);
+                    edits.push(Edit::AddTitle { title: nt });
+                }
+            }
+        }
+        if edits.is_empty() { return; }
+        let edit = if edits.len() == 1 { edits.pop().unwrap() } else { Edit::Batch(edits) };
+        if self.project.run(edit) {
+            if let Some(i) = last_clip { self.pick(Some(i), None, None); }
+            else if let Some(id) = last_layer { self.pick_layer(id); }
+            else if let Some(id) = last_sound { self.pick(None, Some(id), None); }
+            else if let Some(id) = last_title { self.pick(None, None, Some(id)); }
+            self.say(if dup { tr("Đã nhân đôi", "Duplicated") } else { tr("Đã dán", "Pasted") });
+        }
+    }
     fn pick_layer(&mut self, id: u32) {
         let side = if self.side == Side::Crop || self.side == Side::Curve { Side::Picture } else { self.side };
         self.pick(None, None, None);
         self.layer = Some(id);
         self.side = side;
     }
-    fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.layer = None; self.sound = sound; self.title = title; self.join = None; self.key = None; self.side = match (clip, self.side) { (None, _) => Side::Files, (_, Side::Crop | Side::Curve) => Side::Picture, (_, s) => s }; }
+    fn pick(&mut self, clip: Option<usize>, sound: Option<u32>, title: Option<u32>) { self.selected = clip; self.layer = None; self.sound = sound; self.title = title; self.multi.clear(); self.join = None; self.key = None; self.side = match (clip, self.side) { (None, _) => Side::Files, (_, Side::Crop | Side::Curve) => Side::Picture, (_, s) => s }; }
     fn chosen_title(&self) -> Option<Title> { Some(self.title_now(self.project.track.title(self.title?)?)) }
     /// A title as it is to be shown, with what is being done to it.
     fn title_now(&self, at: usize) -> Title {
@@ -974,6 +1117,9 @@ impl Editor {
             (false, 0x2E) | (false, 0x08) => self.delete(),
             (false, 0x4D) => self.mute(),
             (true, 0x42) => self.split(),
+            (true, 0x43) => self.copy(),
+            (true, 0x56) => self.paste(),
+            (true, 0x44) => self.duplicate(),
             (true, 0x5A) => self.history(!shift),
             (true, 0x59) => self.history(false),
             (true, 0x53) => { self.save(shift); }
@@ -1457,7 +1603,7 @@ impl Editor {
         }
         let over_stage = free && self.canvas.over(stage);
         if let Some((t, b)) = on {
-            let chosen = self.title == Some(t.id);
+            let chosen = self.title == Some(t.id) || self.is_picked(Pick::Title(t.id));
             let over = over_stage && b.has(self.canvas.mx, self.canvas.my);
             if chosen || over {
                 let line = if k > 1.5 { 2.0 } else { 1.0 };
@@ -2576,7 +2722,7 @@ impl Editor {
             if x1 < 0.0 || x0 > r.w { continue; }
             let box_ = Rect::new(x0 + 1.0, r.y + k, x1 - x0 - 2.0, r.h - 2.0 * k);
             let (name, duration, missing) = match self.project.find(c.media) { Some(m) => (String::from(m.name()), m.duration, m.missing), None => continue };
-            let chosen = self.layer == Some(c.id);
+            let chosen = self.layer == Some(c.id) || self.is_picked(Pick::Layer(c.id));
             if chosen { self.canvas.rect(box_.inset(-2.0 * k), ACCENT, 7.0 * k); }
             self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF2C_4E6A }, 5.0 * k);
             let h = box_.h - 4.0 * k;
@@ -2600,9 +2746,12 @@ impl Editor {
             if let Drag::None = self.drag { self.canvas.cursor = if part == Part::Middle { 2 } else { 1 }; }
             if self.canvas.pressed {
                 hit = true;
-                self.pick_layer(c.id);
-                self.player.set_playing(false);
-                self.drag = Drag::Layer { old: l.clone(), now: l, part, x: mx, y: self.canvas.my, mark: self.playhead(), sideways: true };
+                if self.canvas.ctrl { self.toggle_pick(Pick::Layer(c.id)); }
+                else {
+                    self.pick_layer(c.id);
+                    self.player.set_playing(false);
+                    self.drag = Drag::Layer { old: l.clone(), now: l, part, x: mx, y: self.canvas.my, mark: self.playhead(), sideways: true };
+                }
             }
         }
         hit
@@ -2647,7 +2796,7 @@ impl Editor {
             let (x0, x1) = (self.x_of(t.start), self.x_of(t.end()));
             if x1 < 0.0 || x0 > r.w { continue; }
             let box_ = Rect::new(x0 + 1.0, r.y + 2.0 * k, x1 - x0 - 2.0, r.h - 4.0 * k);
-            let chosen = self.title == Some(t.id);
+            let chosen = self.title == Some(t.id) || self.is_picked(Pick::Title(t.id));
             if chosen { self.canvas.rect(box_.inset(-2.0 * k), ACCENT, 7.0 * k); }
             self.canvas.rect(box_, 0xFF7A_3F6B, 5.0 * k);
             let left = if box_.x < 0.0 { 8.0 * k } else { box_.x + 8.0 * k };
@@ -2666,9 +2815,12 @@ impl Editor {
             if let Drag::None = self.drag { self.canvas.cursor = if part == Part::Middle { 2 } else { 1 }; }
             if self.canvas.pressed {
                 hit = true;
-                self.pick(None, None, Some(t.id));
-                self.player.set_playing(false);
-                self.drag = Drag::Title { id: t.id, was: (t.start, t.len), now: (t.start, t.len), part, x: mx, y: self.canvas.my, lane: t.lane, sideways: true };
+                if self.canvas.ctrl { self.toggle_pick(Pick::Title(t.id)); }
+                else {
+                    self.pick(None, None, Some(t.id));
+                    self.player.set_playing(false);
+                    self.drag = Drag::Title { id: t.id, was: (t.start, t.len), now: (t.start, t.len), part, x: mx, y: self.canvas.my, lane: t.lane, sideways: true };
+                }
             }
         }
         hit
@@ -2691,7 +2843,7 @@ impl Editor {
             if x1 < 0.0 || x0 > r.w { continue; }
             let box_ = Rect::new(x0 + 1.0, r.y + 2.0 * k, x1 - x0 - 2.0, r.h - 4.0 * k);
             let (name, missing) = match self.project.find(s.media) { Some(m) => (String::from(m.name()), m.missing), None => continue };
-            let chosen = self.sound == Some(s.id);
+            let chosen = self.sound == Some(s.id) || self.is_picked(Pick::Sound(s.id));
             if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), ACCENT, 7.0 * k); }
             self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF4C_5A20 }, 5.0 * k);
             // One bar for each 3 pixels, as high as the loudest sample in them.
@@ -2742,9 +2894,12 @@ impl Editor {
             if let Drag::None = self.drag { self.canvas.cursor = if part == Part::Middle { 2 } else { 1 }; }
             if self.canvas.pressed {
                 hit = true;
-                self.pick(None, Some(s.id), None);
-                self.player.set_playing(false);
-                self.drag = Drag::Sound { old: s, now: s, part, x: mx };
+                if self.canvas.ctrl { self.toggle_pick(Pick::Sound(s.id)); }
+                else {
+                    self.pick(None, Some(s.id), None);
+                    self.player.set_playing(false);
+                    self.drag = Drag::Sound { old: s, now: s, part, x: mx };
+                }
             }
         }
         hit
@@ -2858,7 +3013,7 @@ impl Editor {
             if x1 < 0.0 || x0 > r.w { continue; }
             let box_ = Rect::new(x0 + 1.0, r.y, x1 - x0 - 2.0, r.h);
             let (name, duration, missing) = match self.project.find(c.media) { Some(m) => (String::from(m.name()), m.duration, m.missing), None => continue };
-            let chosen = self.selected == Some(i);
+            let chosen = self.selected == Some(i) || self.is_picked(Pick::Clip(c.id));
             if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), ACCENT, 7.0 * k); }
             self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF6A_4E2C }, 5.0 * k);
             let view = self.view_now(&c);
@@ -2891,11 +3046,14 @@ impl Editor {
             if let Drag::None = self.drag { self.canvas.cursor = if on_left || on_right { 1 } else { 2 }; }
             if self.canvas.pressed {
                 hit = true;
-                self.pick(Some(i), None, None);
-                self.player.set_playing(false);
-                let mark = self.playhead();
-                self.drag = if on_left || on_right { Drag::Trim { at: i, old: c, left: on_left, x: mx, mark } }
-                    else { Drag::Clip { at: i, grab: mx - x0, x: mx, moved: false } };
+                if self.canvas.ctrl { self.toggle_pick(Pick::Clip(c.id)); }
+                else {
+                    self.pick(Some(i), None, None);
+                    self.player.set_playing(false);
+                    let mark = self.playhead();
+                    self.drag = if on_left || on_right { Drag::Trim { at: i, old: c, left: on_left, x: mx, mark } }
+                        else { Drag::Clip { at: i, grab: mx - x0, x: mx, moved: false } };
+                }
             }
         }
         for (i, b) in buttons.iter() {
