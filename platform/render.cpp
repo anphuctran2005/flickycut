@@ -875,6 +875,67 @@ FC_API size_t fc_lines_index(const char* text, size_t len, float px, float max_w
     return fc_title_index(text, len, "", 0, px, max_w, kind == 1 ? 1u : (1u << 2), x, y);
 }
 
+FC_API int32_t fc_logo_raster(uint32_t size, uint64_t* tex) {
+    *tex = 0;
+    if (size < 16 || size > 1024 || !g_dev || !g_d2d) return FC_FAIL;
+    HRESULT hr;
+    D3D11_TEXTURE2D_DESC d{size, size, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    Com<ID3D11Texture2D> t;
+    Com<ID3D11ShaderResourceView> v;
+    Com<IDXGISurface> surf;
+    Com<ID2D1RenderTarget> rt;
+    if (FAILED(hr = g_dev->CreateTexture2D(&d, nullptr, t.put()))) return fail("logo tex", hr);
+    if (FAILED(hr = g_dev->CreateShaderResourceView(t.p, nullptr, v.put()))) return fail("logo view", hr);
+    if (FAILED(hr = t.as(surf))) return fail("logo surf", hr);
+    GpuLock g;
+    D2D1_RENDER_TARGET_PROPERTIES p{D2D1_RENDER_TARGET_TYPE_DEFAULT, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED},
+        96, 96, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT};
+    if (FAILED(hr = g_d2d->CreateDxgiSurfaceRenderTarget(surf.p, &p, rt.put()))) return fail("logo rt", hr);
+    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    float s = (float)size, h = s * 0.5f;
+    auto pt = [&](float nx, float ny) { return D2D1_POINT_2F{h + nx * h, h + ny * h}; };
+    // Background gradient + gold rim + play triangle + diagonal cut slit + spark line.
+    D2D1_GRADIENT_STOP bg_stops[2] = {{0.f, {38/255.f, 34/255.f, 30/255.f, 1.f}}, {1.f, {19/255.f, 17/255.f, 15/255.f, 1.f}}};
+    D2D1_GRADIENT_STOP gold_stops[2] = {{0.f, {252/255.f, 224/255.f, 120/255.f, 1.f}}, {1.f, {220/255.f, 156/255.f, 34/255.f, 1.f}}};
+    Com<ID2D1GradientStopCollection> bg_sc, gold_sc;
+    Com<ID2D1LinearGradientBrush> bg_br, gold_br;
+    Com<ID2D1SolidColorBrush> rim_br, slit_br, spark_br;
+    Com<ID2D1PathGeometry> tri;
+    Com<ID2D1GeometrySink> sink;
+    Com<ID2D1StrokeStyle> round_cap;
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES lp_bg{pt(0, -0.9f), pt(0, 0.9f)};
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES lp_gold{pt(-0.4f, -0.45f), pt(0.5f, 0.45f)};
+    if (FAILED(hr = rt->CreateGradientStopCollection(bg_stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, bg_sc.put()))) return fail("logo stops", hr);
+    if (FAILED(hr = rt->CreateLinearGradientBrush(&lp_bg, nullptr, bg_sc.p, bg_br.put()))) return fail("logo bg", hr);
+    if (FAILED(hr = rt->CreateGradientStopCollection(gold_stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, gold_sc.put()))) return fail("logo gstops", hr);
+    if (FAILED(hr = rt->CreateLinearGradientBrush(&lp_gold, nullptr, gold_sc.p, gold_br.put()))) return fail("logo gold", hr);
+    D2D1_COLOR_F c_rim{224/255.f, 180/255.f, 58/255.f, 0.72f}, c_slit{24/255.f, 21/255.f, 19/255.f, 1.f}, c_spark{1.f, 0.97f, 0.86f, 0.95f}, clear{0, 0, 0, 0};
+    if (FAILED(hr = rt->CreateSolidColorBrush(&c_rim, nullptr, rim_br.put()))) return fail("logo rim", hr);
+    if (FAILED(hr = rt->CreateSolidColorBrush(&c_slit, nullptr, slit_br.put()))) return fail("logo slit", hr);
+    if (FAILED(hr = rt->CreateSolidColorBrush(&c_spark, nullptr, spark_br.put()))) return fail("logo spark", hr);
+    D2D1_STROKE_STYLE_PROPERTIES sp{}; sp.startCap = sp.endCap = D2D1_CAP_STYLE_ROUND; sp.lineJoin = D2D1_LINE_JOIN_ROUND;
+    if (FAILED(hr = g_d2d->CreateStrokeStyle(&sp, nullptr, 0, round_cap.put()))) return fail("logo stroke", hr);
+    if (FAILED(hr = g_d2d->CreatePathGeometry(tri.put())) || FAILED(hr = tri->Open(sink.put()))) return fail("logo path", hr);
+    sink->BeginFigure(pt(-0.34f, -0.46f), D2D1_FIGURE_BEGIN_FILLED);
+    sink->AddLine(pt(0.50f, 0.0f));
+    sink->AddLine(pt(-0.34f, 0.46f));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    D2D1_ROUNDED_RECT rr{{s * 0.05f, s * 0.05f, s * 0.95f, s * 0.95f}, s * 0.22f, s * 0.22f};
+    rt->BeginDraw();
+    rt->Clear(&clear);
+    rt->FillRoundedRectangle(&rr, bg_br.p);
+    rt->DrawRoundedRectangle(&rr, rim_br.p, s * 0.028f);
+    rt->FillGeometry(tri.p, gold_br.p);
+    rt->DrawGeometry(tri.p, gold_br.p, s * 0.045f, round_cap.p);
+    rt->DrawLine(pt(-0.52f, 0.44f), pt(0.56f, -0.46f), slit_br.p, s * 0.115f, round_cap.p);
+    rt->DrawLine(pt(-0.44f, 0.37f), pt(0.48f, -0.39f), spark_br.p, s * 0.032f, round_cap.p);
+    if (FAILED(hr = rt->EndDraw())) return fail("logo draw", hr);
+    *tex = tex_add(t, v, {});
+    return *tex ? FC_OK : FC_BUSY;
+}
+
 FC_API size_t fc_adapter_name(char* out, size_t cap) {
     DXGI_ADAPTER_DESC1 d{};
     if (g_adapter) g_adapter->GetDesc1(&d);

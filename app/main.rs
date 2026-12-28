@@ -20,6 +20,7 @@ mod mp4;
 mod platform;
 mod player;
 mod project;
+mod recent;
 mod sequence;
 mod source;
 mod stretch;
@@ -73,6 +74,7 @@ fn run(o: &Options, started: Instant) -> i32 {
     let measuring = o.bench > 0 || o.seeks > 0 || o.idle > 0 || o.export.is_some();
     let mut e = Editor::new();
     if measuring { e.measure(); }
+    if measuring || !o.files.is_empty() { e.start_editor(); }
     e.frame();
     platform::draw(&e.canvas.quads, canvas::BACK, false);
     println!("adapter: {}", platform::adapter_name());
@@ -107,18 +109,19 @@ fn run(o: &Options, started: Instant) -> i32 {
     let mut rushed = false;
     loop {
         let playing = e.player.playing();
+        let anim = e.animating();
         let busy = playing || e.exporting() || e.captioning();
         if busy != awake {
             awake = busy;
             if !platform::keep_awake(awake) { println!("error: {}", platform::last_error()); }
         }
         // Idle: sleep until something happens. The other threads wake this one when they have something to show.
-        let wait = if dirty { 0 } else if playing && rushed { 2 } else { e.wait() };
+        let wait = if dirty { 0 } else if playing && rushed { 2 } else if anim && rushed { 16 } else if anim { 0 } else { e.wait() };
         platform::wait_events(&mut events, if o.idle > 0 && wait > 200 { 200 } else { wait });
         for x in events.iter() { dirty = true; e.event(x); if e.quit { return 0; } }
         if e.tick() { dirty = true; }
         if e.player.advance(hidden) { dirty = true; }
-        if dirty || (playing && !rushed) {
+        if dirty || (playing && !rushed) || anim {
             let t = Instant::now();
             e.frame();
             let drawn = platform::draw(&e.canvas.quads, canvas::BACK, true);

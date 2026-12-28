@@ -9,6 +9,7 @@ mod mp3;
 mod mp4;
 mod platform;
 mod project;
+mod recent;
 mod sequence;
 mod timeline;
 mod words;
@@ -950,6 +951,26 @@ fn styled_titles() {
     let v14 = plain.replace("\"version\": 15", "\"version\": 14");
     let q = Project::read(&v14).unwrap();
     assert_eq!(q.track.titles[0], t);
+
+    // Recent projects list: push, case-insensitive deduplication, cap at MAX_RECENT, round-trip JSON, remove.
+    let mut rec = Vec::new();
+    for i in 0..10u32 {
+        recent::push(&mut rec, recent::Recent {
+            path: format!("D:\\Videos\\Proj{}.flicky", i), name: format!("Proj{}", i),
+            tall: i % 2 == 1, duration: i as i64 * TICKS, clips: i, opened: 1_700_000_000 + i as u64 * 60,
+        });
+    }
+    assert_eq!(rec.len(), recent::MAX_RECENT);
+    assert_eq!(rec[0].name, "Proj9");
+    recent::push(&mut rec, recent::Recent {
+        path: String::from("d:\\videos\\proj5.flicky"), name: String::from("Proj5"),
+        tall: true, duration: 5 * TICKS, clips: 5, opened: 1_700_009_999,
+    });
+    assert_eq!(rec.len(), recent::MAX_RECENT);
+    assert_eq!(rec[0].name, "Proj5");
+    assert_eq!(recent::parse(&recent::format(&rec)), rec);
+    recent::remove(&mut rec, "D:\\VIDEOS\\PROJ5.FLICKY");
+    assert_eq!(rec.len(), recent::MAX_RECENT - 1);
 }
 
 fn main() {

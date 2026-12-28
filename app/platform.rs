@@ -86,6 +86,7 @@ unsafe extern "C" {
         text_color: u32, hl_start: usize, hl_end: usize, hl_color: u32, tex: *mut u64, w: *mut u32, h: *mut u32) -> i32;
     fn fc_title_caret(text: *const u8, len: usize, font: *const u8, font_len: usize, px: f32, max_w: f32, flags: u32, at: usize, x: *mut f32, y: *mut f32, h: *mut f32) -> i32;
     fn fc_title_index(text: *const u8, len: usize, font: *const u8, font_len: usize, px: f32, max_w: f32, flags: u32, x: f32, y: f32) -> usize;
+    fn fc_logo_raster(size: u32, tex: *mut u64) -> i32;
     fn fc_clipboard(out: *mut u8, cap: usize) -> usize;
     fn fc_texture_free(tex: u64) -> i32;
     fn fc_media_open(path: *const u8, len: usize, want: u32, out: *mut u64) -> i32;
@@ -112,7 +113,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 15 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 16 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -257,6 +258,11 @@ pub fn raster(s: &str, px: f32) -> Option<(u64, f32, f32)> {
     let mut h = 0u32;
     let r = unsafe { fc_text_raster(s.as_ptr(), s.len(), px, &mut t, &mut w, &mut h) };
     if r == 0 { Some((t, w as f32, h as f32)) } else { None }
+}
+/// Renders the vector FlickyCut logo as a `size x size` premultiplied RGBA texture (Quad kind 5).
+pub fn logo(size: u32) -> Option<u64> {
+    let mut t = 0u64;
+    if unsafe { fc_logo_raster(size, &mut t) } == 0 { Some(t) } else { None }
 }
 /// Lists all installed system fonts plus any private fonts loaded from `%LOCALAPPDATA%\FlickyCut\fonts\`.
 pub fn fonts_list() -> Vec<String> {

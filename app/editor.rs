@@ -17,6 +17,8 @@ use crate::platform;
 use crate::platform::{Event, Lines, Quad};
 use crate::player::{Player, SECOND};
 use crate::project::{joined, Project};
+use crate::recent;
+use crate::recent::Recent;
 use crate::sequence::{captions, look, music, placed, plan, Plan};
 use crate::timeline::*;
 use crate::title::Titles;
@@ -124,6 +126,8 @@ const SPEEDS: [u32; 19] = [25, 30, 40, 50, 60, 70, 75, 80, 90, 100, 110, 125, 15
 #[derive(Clone, Copy, PartialEq)]
 enum Part { Left, Middle, Right }
 #[derive(Clone, Copy, PartialEq)]
+enum Screen { Intro, Home, Editor }
+#[derive(Clone, Copy, PartialEq)]
 enum Dialog { None, Options, Exporting, Captions }
 /// What to do with a file once it has been looked into.
 #[derive(Clone, Copy)]
@@ -182,6 +186,11 @@ pub struct Editor {
     font_scroll: f32,
     sys_fonts: Vec<String>,
     font_fetch: Option<FontFetch>,
+    screen: Screen,
+    intro_start: Instant,
+    logo_tex: u64,
+    recents: Vec<Recent>,
+    home_scroll: f32,
     /// Temporary effect textures rendered for the current frame, freed at the next frame.
     fx_temps: Vec<u64>,
     /// How the clips look, as the player has it.
@@ -226,11 +235,13 @@ impl Editor {
         let chosen = match &language { Some(p) => std::fs::read_to_string(p).unwrap_or_default(), None => String::new() };
         lang::choose(match chosen.trim() { "en" => true, "vi" => false, _ => !platform::speaks_vietnamese() });
         if let Some(d) = &dir { fonts::load_local(d); }
+        let recents = match &dir { Some(d) => recent::load(d), None => Vec::new() };
         let recovery = match &dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.flicky", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
             loaded: 0, selected: None, layer: None, sound: None, title: None, join: None, key: None, side: Side::Files, anim_tab: AnimGroup::Enter, fx_tab: FxGroup::Light,
-            title_tab: TitleTab::Style, font_tab: FontTab::Quick, font_scroll: 0.0, sys_fonts: Vec::new(), font_fetch: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
+            title_tab: TitleTab::Style, font_tab: FontTab::Quick, font_scroll: 0.0, sys_fonts: Vec::new(), font_fetch: None,
+            screen: Screen::Intro, intro_start: Instant::now(), logo_tex: 0, recents, home_scroll: 0.0, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, replacing: false, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
@@ -238,11 +249,29 @@ impl Editor {
     }
     /// What the user may have there to recover is left alone, and nothing is done on the side.
     pub fn measure(&mut self) { self.recovery = None; self.measuring = true; }
+    /// Skips Intro and Home (used when files are passed on the CLI or during benchmarks).
+    pub fn start_editor(&mut self) { self.screen = Screen::Editor; }
+    /// Whether smooth UI animations or the startup intro need continuous 60 fps redraws.
+    pub fn animating(&self) -> bool { self.screen == Screen::Intro || self.canvas.animating() }
+    fn remember_recent(&mut self, path: &str) {
+        let item = Recent {
+            path: String::from(path), name: self.name(), tall: self.project.tall(),
+            duration: self.project.track.duration(), clips: self.project.track.clips.len() as u32, opened: recent::now_secs(),
+        };
+        recent::push(&mut self.recents, item);
+        if let Some(d) = &self.folder { recent::save(d, &self.recents); }
+    }
+    fn new_project(&mut self, tall: bool) {
+        let mut p = Project::new();
+        p.set_tall(tall);
+        self.take(p, None);
+        self.screen = Screen::Editor;
+    }
     pub fn offer_recovery(&mut self) {
         let path = match &self.recovery { Some(p) => p.clone(), None => return };
         if let Ok(text) = std::fs::read_to_string(&path) {
             if platform::ask(tr("Lần trước FlickyCut đóng đột ngột. Khôi phục phần chưa lưu?", "FlickyCut closed unexpectedly last time. Recover the unsaved work?")) {
-                match Project::read(&text) { Ok(p) => { self.take(p, None); self.saved = u64::MAX; } Err(e) => platform::tell(e) }
+                match Project::read(&text) { Ok(p) => { self.take(p, None); self.saved = u64::MAX; self.screen = Screen::Editor; } Err(e) => platform::tell(e) }
             } else { let _ = std::fs::remove_file(&path); }
         }
     }
@@ -310,6 +339,7 @@ impl Editor {
         self.drop_pictures();
         self.fx_temps.clear();
         self.canvas.forget();
+        self.logo_tex = 0;
         self.titles = Titles::new();
         self.waves.retain(|w| !w.peaks.is_empty()); // the others are asked for again
         let mut there = false;
@@ -333,7 +363,10 @@ impl Editor {
     }
     pub fn open(&mut self, path: &str) {
         match std::fs::read_to_string(path) {
-            Ok(text) => match Project::read(&text) { Ok(p) => self.take(p, Some(String::from(path))), Err(e) => platform::tell(e) },
+            Ok(text) => match Project::read(&text) {
+                Ok(p) => { self.take(p, Some(String::from(path))); self.remember_recent(path); self.screen = Screen::Editor; }
+                Err(e) => platform::tell(e),
+            },
             Err(e) => platform::tell(&format!("{}: {}", tr("Không mở được project", "Could not open the project"), e)),
         }
     }
@@ -346,8 +379,9 @@ impl Editor {
             platform::tell(&format!("{}: {}", tr("Không lưu được", "Could not save"), e));
             return false;
         }
-        self.path = Some(path);
+        self.path = Some(path.clone());
         self.saved = self.project.revision;
+        self.remember_recent(&path);
         self.clear_recovery();
         self.say(tr("Đã lưu", "Saved"));
         true
@@ -859,6 +893,10 @@ impl Editor {
         if e.kind == platform::DROP {
             let mut all = Vec::new();
             while let Some(p) = platform::take_drop() { all.push(p); }
+            if self.screen != Screen::Editor {
+                if !all.is_empty() { self.screen = Screen::Editor; self.add_files(all, None, 0); }
+                return;
+            }
             if self.dialog == Dialog::None {
                 let time = self.time_at(self.canvas.mx);
                 let at = if self.canvas.my > self.canvas.h - self.foot() * self.canvas.k { Some(self.project.track.slot(time)) } else { None };
@@ -867,6 +905,23 @@ impl Editor {
                     _ => self.add_files(all, at, time),
                 }
             }
+        }
+        if self.screen == Screen::Intro {
+            if e.kind == platform::DOWN || e.kind == platform::KEY { self.screen = Screen::Home; }
+            return;
+        }
+        if self.screen == Screen::Home {
+            if e.kind == platform::KEY && self.canvas.ctrl && e.code == 0x4F { self.choose_project(); return; }
+            self.canvas.pressed = e.kind == platform::DOWN;
+            self.canvas.released = e.kind == platform::UP;
+            if self.canvas.pressed { self.canvas.held = true; }
+            if self.canvas.released { self.canvas.held = false; }
+            self.canvas.wheel = if e.kind == platform::WHEEL { e.wheel } else { 0.0 };
+            self.frame();
+            self.canvas.pressed = false;
+            self.canvas.released = false;
+            self.canvas.wheel = 0.0;
+            return;
         }
         if e.kind == platform::DOWN && !self.field.has(self.canvas.mx, self.canvas.my) { self.end_typing(); }
         if e.kind == platform::KEY { self.key(e.code, e.mods); }
@@ -1060,9 +1115,12 @@ impl Editor {
 
     pub fn frame(&mut self) {
         for t in self.fx_temps.drain(..) { platform::free_texture(t); }
+        if self.logo_tex == 0 { self.logo_tex = platform::logo(256).unwrap_or(0); }
         self.canvas.begin();
         let (w, h, k) = (self.canvas.w, self.canvas.h, self.canvas.k);
         if w < 1.0 || h < 1.0 { return; }
+        if self.screen == Screen::Intro { self.intro_screen(); self.canvas.end(); return; }
+        if self.screen == Screen::Home { self.home_screen(); self.canvas.end(); return; }
         self.canvas.live = self.dialog == Dialog::None;
         self.canvas.quiet = self.typing.is_some();
         let bar = 44.0 * k;
@@ -1078,26 +1136,188 @@ impl Editor {
         if self.dialog != Dialog::None { self.toast = None; self.dialogs(); }
         if let Some((s, _)) = &self.toast {
             let s = s.clone();
+            let a = self.canvas.anim_from(id_hash(&s, 0.0, 0.0) ^ 0x9911, 0.0, 1.0, 16.0);
             let tw = self.canvas.width(&s, 14.0) + 32.0 * k;
-            let r = Rect::new((w - tw) / 2.0, h - foot - 96.0 * k, tw, 36.0 * k);
-            self.canvas.rect(r, 0xF00C_0A09, 8.0 * k);
-            self.canvas.centered(&s, 14.0, r, TEXT);
+            let slide = (1.0 - a) * 10.0 * k;
+            let r = Rect::new((w - tw) / 2.0, h - foot - 96.0 * k + slide, tw, 36.0 * k);
+            self.canvas.box_border(r, with_alpha(0xF20C_0A09, a), with_alpha(BORDER, a), 8.0 * k);
+            self.canvas.centered(&s, 14.0, r, with_alpha(TEXT, a));
         }
+        // Subtle fade-in when entering the editor from Home.
+        let fade = self.canvas.anim_from(0xED17_0001, 1.0, 0.0, 14.0);
+        if fade > 0.01 { self.canvas.rect(Rect::new(0.0, 0.0, w, h), with_alpha(BACK, fade), 0.0); }
         self.canvas.end();
+    }
+
+    /// Fast, non-blocking 680 ms brand logo reveal; click or press any key to skip immediately.
+    fn intro_screen(&mut self) {
+        let (w, h, k) = (self.canvas.w, self.canvas.h, self.canvas.k);
+        let t = self.intro_start.elapsed().as_secs_f32();
+        let dur = 0.68f32;
+        if t >= dur { self.screen = Screen::Home; self.home_screen(); return; }
+        let p = ease_out((t / 0.42).min(1.0));
+        let out = if t > 0.52 { 1.0 - (t - 0.52) / (dur - 0.52) } else { 1.0 };
+        let alpha = (p * out).clamp(0.0, 1.0);
+        let size = (86.0 + 18.0 * p) * k;
+        let cx = w / 2.0;
+        let cy = h / 2.0 - 26.0 * k;
+        let glow = size * 1.48;
+        self.canvas.rect(Rect::new(cx - glow / 2.0, cy - glow / 2.0, glow, glow), with_alpha(ACCENT, 0.10 * alpha), glow * 0.34);
+        self.canvas.sprite(self.logo_tex, Rect::new(cx - size / 2.0, cy - size / 2.0, size, size), alpha);
+        let title_a = ease_out(((t - 0.08) / 0.30).clamp(0.0, 1.0)) * out;
+        let slide = (1.0 - ease_out(((t - 0.08) / 0.30).clamp(0.0, 1.0))) * 10.0 * k;
+        self.canvas.centered("FlickyCut", 26.0, Rect::new(0.0, cy + size / 2.0 + 18.0 * k + slide, w, 34.0 * k), with_alpha(TEXT, title_a));
+        self.canvas.centered(tr("Nhanh · Nhẹ · Mượt", "Fast · Light · Smooth"), 13.0, Rect::new(0.0, cy + size / 2.0 + 52.0 * k + slide, w, 20.0 * k), with_alpha(DIM, title_a * 0.85));
+        let bar_w = 132.0 * k;
+        let bar_y = cy + size / 2.0 + 84.0 * k;
+        self.canvas.rect(Rect::new(cx - bar_w / 2.0, bar_y, bar_w, 3.0 * k), with_alpha(RAISED, out), 1.5 * k);
+        self.canvas.rect(Rect::new(cx - bar_w / 2.0, bar_y, bar_w * (t / dur).clamp(0.0, 1.0), 3.0 * k), with_alpha(ACCENT, out), 1.5 * k);
+    }
+
+    /// Start Hub: create a new project (16:9, 9:16, import media, open .flicky) or resume recent projects.
+    fn home_screen(&mut self) {
+        let (w, h, k) = (self.canvas.w, self.canvas.h, self.canvas.k);
+        let enter = self.canvas.anim_from(0x404E_0001, 0.0, 1.0, 12.0);
+        let shift = (1.0 - enter) * 14.0 * k;
+        let top_h = 56.0 * k;
+        self.canvas.rect(Rect::new(0.0, 0.0, w, top_h), PANEL, 0.0);
+        self.canvas.rect(Rect::new(0.0, top_h - 1.0, w, 1.0), BORDER, 0.0);
+        self.canvas.sprite(self.logo_tex, Rect::new(20.0 * k, 12.0 * k, 32.0 * k, 32.0 * k), enter);
+        self.canvas.label("FlickyCut", 18.0, 62.0 * k, top_h / 2.0, 160.0 * k, with_alpha(TEXT, enter));
+        self.canvas.label(tr("Dựng video nhẹ & mượt", "Fast & lightweight video editor"), 12.0, 162.0 * k, top_h / 2.0 + 1.0 * k, 240.0 * k, with_alpha(DIM, enter));
+        if self.canvas.button(Rect::new(w - 56.0 * k, 14.0 * k, 40.0 * k, 28.0 * k), tr("EN", "VI"), tr("Switch to English", "Chuyển sang tiếng Việt"), true, false) {
+            lang::choose(!lang::is_english());
+            if let Some(p) = &self.language { let _ = write_whole(p, tr("vi", "en")); }
+        }
+
+        let max_w = (w - 48.0 * k).min(920.0 * k);
+        let ox = ((w - max_w) / 2.0).floor();
+        let mut y = top_h + 28.0 * k + shift;
+
+        self.canvas.label(tr("Bắt đầu công việc mới", "Start something new"), 16.0, ox, y, max_w, with_alpha(TEXT, enter));
+        y += 22.0 * k;
+
+        let cols = if max_w >= 760.0 * k { 4 } else { 2 };
+        let gap = 12.0 * k;
+        let cw = (max_w - gap * (cols - 1) as f32) / cols as f32;
+        let ch = if cols == 4 { 104.0 * k } else { 82.0 * k };
+        let actions: [(&str, &str, &str, &str, &str, &str, bool); 4] = [
+            ("new169", "16:9", "Video ngang", "Wide video", "YouTube · 1080p", "YouTube · 1080p", true),
+            ("new916", "9:16", "Video dọc", "Tall video", "TikTok · Reels · Shorts", "TikTok · Reels · Shorts", true),
+            ("import", "+", "Nhập file ngay", "Import media", "Video · Ảnh · Nhạc", "Video · Photo · Audio", false),
+            ("open", "↗", "Mở dự án", "Open project", "File .flicky", ".flicky project", false),
+        ];
+        for (i, &(tag, badge, vn, en, sub_vn, sub_en, accent_badge)) in actions.iter().enumerate() {
+            let cx = ox + (i % cols) as f32 * (cw + gap);
+            let cy = y + (i / cols) as f32 * (ch + gap);
+            let card = Rect::new(cx, cy, cw, ch);
+            let (clicked, hv) = self.canvas.card(tag, card, 10.0 * k, i < 2);
+            let lift = -hv * 2.0 * k;
+            let b_rect = Rect::new(cx + 14.0 * k, cy + 14.0 * k + lift, 44.0 * k, 24.0 * k);
+            let b_fill = if accent_badge { lerp_color(ACCENT, ACCENT_HI, hv) } else { lerp_color(RAISED, HOVER, hv) };
+            self.canvas.rect(b_rect, b_fill, 6.0 * k);
+            self.canvas.centered(badge, 12.0, b_rect, if accent_badge { 0xFF14_1210 } else { TEXT });
+            self.canvas.label(tr(vn, en), 14.0, cx + 14.0 * k, cy + ch - 34.0 * k + lift, cw - 28.0 * k, TEXT);
+            self.canvas.label(tr(sub_vn, sub_en), 11.5, cx + 14.0 * k, cy + ch - 16.0 * k + lift, cw - 28.0 * k, DIM);
+            if clicked {
+                match i {
+                    0 => { self.new_project(false); return; }
+                    1 => { self.new_project(true); return; }
+                    2 => {
+                        let files = platform::open_videos();
+                        if !files.is_empty() { self.new_project(false); self.add_files(files, None, 0); return; }
+                    }
+                    _ => { self.choose_project(); if self.screen == Screen::Editor { return; } }
+                }
+            }
+        }
+        let rows = (4 + cols - 1) / cols;
+        y += rows as f32 * (ch + gap) + 18.0 * k;
+
+        self.canvas.label(tr("Dự án gần đây", "Recent projects"), 16.0, ox, y, max_w, with_alpha(TEXT, enter));
+        y += 22.0 * k;
+        let list_h = (h - y - 24.0 * k).max(80.0 * k);
+        let list_r = Rect::new(ox, y, max_w, list_h);
+        if self.recents.is_empty() {
+            let mid = Rect::new(ox, y, max_w, list_h.min(130.0 * k));
+            self.canvas.box_border(mid, PANEL, BORDER, 10.0 * k);
+            self.canvas.centered(tr("Chưa có dự án gần đây", "No recent projects yet"), 14.0, Rect::new(mid.x, mid.y + mid.h / 2.0 - 22.0 * k, mid.w, 22.0 * k), TEXT);
+            self.canvas.centered(tr("Kéo thả video hoặc file .flicky vào cửa sổ này để bắt đầu ngay", "Drop a video or .flicky file onto this window to start right away"), 12.0, Rect::new(mid.x, mid.y + mid.h / 2.0 + 4.0 * k, mid.w, 20.0 * k), DIM);
+        } else {
+            let row_h = 56.0 * k;
+            let total = self.recents.len() as f32 * (row_h + 8.0 * k);
+            let max_s = (total - list_h).max(0.0);
+            if self.canvas.over(list_r) && self.canvas.wheel != 0.0 { self.home_scroll = limit(self.home_scroll - self.canvas.wheel * 48.0 * k, 0.0, max_s); }
+            let now = recent::now_secs();
+            let mut open_path: Option<String> = None;
+            let mut remove_path: Option<String> = None;
+            for i in 0..self.recents.len() {
+                let ry = y + i as f32 * (row_h + 8.0 * k) - self.home_scroll;
+                if ry + row_h < y || ry > y + list_h { continue; }
+                let r_card = Rect::new(ox, ry, max_w, row_h);
+                let del_r = Rect::new(ox + max_w - 38.0 * k, ry + (row_h - 24.0 * k) / 2.0, 24.0 * k, 24.0 * k);
+                let over_del = self.canvas.over(del_r);
+                let (clicked, hv) = self.canvas.card(&self.recents[i].path.clone(), r_card, 8.0 * k, false);
+                let lift = -hv * 2.0 * k;
+                let rec = &self.recents[i];
+                let badge = Rect::new(ox + 12.0 * k, ry + 15.0 * k + lift, 42.0 * k, 26.0 * k);
+                self.canvas.rect(badge, RAISED, 5.0 * k);
+                self.canvas.centered(if rec.tall { "9:16" } else { "16:9" }, 11.5, badge, ACCENT);
+                self.canvas.label(&rec.name.clone(), 14.0, ox + 66.0 * k, ry + 20.0 * k + lift, max_w - 220.0 * k, TEXT);
+                let meta = format!("{} clip · {} · {}", rec.clips, time(rec.duration), recent::ago(rec.opened, now));
+                self.canvas.label(&meta, 11.5, ox + 66.0 * k, ry + 39.0 * k + lift, max_w - 220.0 * k, DIM);
+                let del_clicked = self.canvas.button(Rect::new(del_r.x, del_r.y + lift, del_r.w, del_r.h), "×", tr("Gỡ khỏi danh sách gần đây", "Remove from recent"), true, false);
+                if del_clicked { remove_path = Some(self.recents[i].path.clone()); }
+                else if clicked && !over_del { open_path = Some(self.recents[i].path.clone()); }
+            }
+            if let Some(p) = remove_path {
+                recent::remove(&mut self.recents, &p);
+                if let Some(d) = &self.folder { recent::save(d, &self.recents); }
+            } else if let Some(p) = open_path {
+                if std::fs::metadata(&p).is_ok() { self.open(&p); }
+                else {
+                    recent::remove(&mut self.recents, &p);
+                    if let Some(d) = &self.folder { recent::save(d, &self.recents); }
+                    self.say(tr("File dự án không còn tồn tại trên máy", "The project file is no longer on disk"));
+                }
+            }
+        }
+        if let Some((s, _)) = &self.toast {
+            let s = s.clone();
+            let a = self.canvas.anim_from(id_hash(&s, 1.0, 1.0) ^ 0x9922, 0.0, 1.0, 16.0);
+            let tw = self.canvas.width(&s, 14.0) + 32.0 * k;
+            let r = Rect::new((w - tw) / 2.0, h - 56.0 * k + (1.0 - a) * 10.0 * k, tw, 36.0 * k);
+            self.canvas.box_border(r, with_alpha(0xF20C_0A09, a), with_alpha(BORDER, a), 8.0 * k);
+            self.canvas.centered(&s, 14.0, r, with_alpha(TEXT, a));
+        }
     }
 
     fn top(&mut self, r: Rect) {
         let k = self.canvas.k;
         self.canvas.rect(r, PANEL, 0.0);
+        self.canvas.rect(Rect::new(0.0, r.h - 1.0, r.w, 1.0), BORDER, 0.0);
         let b = |x: f32, w: f32| Rect::new(x * k, 8.0 * k, w * k, 28.0 * k);
-        if self.canvas.button(b(12.0, 52.0), tr("Mở", "Open"), tr("Mở project (Ctrl+O)", "Open a project (Ctrl+O)"), true, false) { self.choose_project(); }
-        if self.canvas.button(b(70.0, 52.0), tr("Lưu", "Save"), tr("Lưu project (Ctrl+S)", "Save the project (Ctrl+S)"), true, false) { self.save(false); }
+        let home_r = b(10.0, 30.0);
+        let over_home = self.canvas.over(home_r);
+        let hv = self.canvas.anim(0x404E_B777, if over_home { 1.0 } else { 0.0 }, 18.0);
+        if hv > 0.01 { self.canvas.rect(home_r, with_alpha(HOVER, hv * 0.8), 6.0 * k); }
+        self.canvas.sprite(self.logo_tex, Rect::new(home_r.x + 3.0 * k, home_r.y + 2.0 * k, 24.0 * k, 24.0 * k), 1.0);
+        self.canvas.tip(home_r, tr("Về trang chủ", "Back to Home"));
+        if over_home { self.canvas.cursor = 2; }
+        if self.canvas.click(home_r) && self.may_leave() {
+            self.player.set_playing(false);
+            self.end_typing();
+            self.screen = Screen::Home;
+            return;
+        }
+        if self.canvas.button(b(46.0, 52.0), tr("Mở", "Open"), tr("Mở project (Ctrl+O)", "Open a project (Ctrl+O)"), true, false) { self.choose_project(); }
+        if self.canvas.button(b(104.0, 52.0), tr("Lưu", "Save"), tr("Lưu project (Ctrl+S)", "Save the project (Ctrl+S)"), true, false) { self.save(false); }
         let name = format!("{}{}", self.name(), if self.unsaved() { " *" } else { "" });
-        let room = r.w - 552.0 * k;
-        self.canvas.label(&name, 13.0, 136.0 * k, r.h / 2.0, room, DIM);
+        let room = r.w - 586.0 * k;
+        self.canvas.label(&name, 13.0, 168.0 * k, r.h / 2.0, room, DIM);
         if let Some(p) = self.percent {
             let used = self.canvas.width(&name, 13.0) + 24.0 * k;
-            self.canvas.label(&format!("{} {}%", tr("Đang tạo bản xem nhẹ", "Making a light copy"), p), 12.0, 136.0 * k + used, r.h / 2.0, room - used, DIM);
+            self.canvas.label(&format!("{} {}%", tr("Đang tạo bản xem nhẹ", "Making a light copy"), p), 12.0, 168.0 * k + used, r.h / 2.0, room - used, DIM);
         }
         let right = r.w / k;
         let some = !self.project.track.clips.is_empty();
@@ -2937,9 +3157,11 @@ impl Editor {
         let (w, h, k) = (self.canvas.w, self.canvas.h, self.canvas.k);
         self.canvas.live = true;
         self.canvas.cursor = 0;
-        self.canvas.rect(Rect::new(0.0, 0.0, w, h), 0xA000_0000, 0.0);
-        let r = Rect::new(w / 2.0 - 190.0 * k, h / 2.0 - 142.0 * k, 380.0 * k, 284.0 * k);
-        self.canvas.rect(r, PANEL, 12.0 * k);
+        let a = self.canvas.anim_from(0xD1A1_0001, 0.0, 1.0, 16.0);
+        self.canvas.rect(Rect::new(0.0, 0.0, w, h), with_alpha(0xA800_0000, a), 0.0);
+        let slide = (1.0 - a) * 12.0 * k;
+        let r = Rect::new(w / 2.0 - 190.0 * k, h / 2.0 - 142.0 * k + slide, 380.0 * k, 284.0 * k);
+        self.canvas.box_border(r, PANEL, BORDER, 12.0 * k);
         let at = |x: f32, y: f32, w: f32| Rect::new(r.x + x * k, r.y + y * k, w * k, 34.0 * k);
         if self.dialog == Dialog::Options {
             self.canvas.label(tr("Xuất video", "Export the video"), 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
@@ -2972,7 +3194,10 @@ impl Editor {
     }
 }
 impl Drop for Editor {
-    fn drop(&mut self) { for t in self.fx_temps.drain(..) { platform::free_texture(t); } }
+    fn drop(&mut self) {
+        for t in self.fx_temps.drain(..) { platform::free_texture(t); }
+        if self.logo_tex != 0 { platform::free_texture(self.logo_tex); }
+    }
 }
 
 /// Which part of a box on the timeline the mouse is on.

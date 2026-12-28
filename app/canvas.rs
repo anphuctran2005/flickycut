@@ -1,16 +1,20 @@
-//! Drawing and input for an immediate-mode interface: the program calls these for each frame, and gets quads.
+//! Drawing, input, and frame-rate-independent smooth UI animations for an immediate-mode interface.
 //! Positions are in pixels; `k` is the display's scale.
 
 use crate::platform;
 use crate::platform::Quad;
+use std::time::Instant;
 
-pub const BACK: u32 = 0xFF17_1513;
-pub const PANEL: u32 = 0xFF24_211F;
-pub const RAISED: u32 = 0xFF3A_3532;
-pub const HOVER: u32 = 0xFF50_4945;
+pub const BACK: u32 = 0xFF14_1210;
+pub const PANEL: u32 = 0xFF1F_1C1A;
+pub const CARD: u32 = 0xFF28_2421;
+pub const RAISED: u32 = 0xFF34_302D;
+pub const HOVER: u32 = 0xFF49_433F;
+pub const BORDER: u32 = 0xFF3F_3A36;
 pub const ACCENT: u32 = 0xFFE0_B43A;
-pub const TEXT: u32 = 0xFFF2_F0EE;
-pub const DIM: u32 = 0xFFA8_A09A;
+pub const ACCENT_HI: u32 = 0xFFED_C65A;
+pub const TEXT: u32 = 0xFFF4_F2F0;
+pub const DIM: u32 = 0xFFA4_9C96;
 pub const WARN: u32 = 0xFF5A_6BF0;
 /// Texts kept as textures; the one used longest ago goes first.
 const TEXTS: usize = 160;
@@ -23,10 +27,43 @@ impl Rect {
     pub fn inset(&self, d: f32) -> Rect { Rect { x: self.x + d, y: self.y + d, w: self.w - 2.0 * d, h: self.h - 2.0 * d } }
 }
 struct Text { s: String, px: f32, tex: u64, w: f32, h: f32, used: u64 }
+struct AnimVal { id: u64, val: f32, seen: u64 }
+
+/// Linearly blends two 0xAABBGGRR colors by `t` in 0..1.
+pub fn lerp_color(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |sh: u32| {
+        let ca = ((a >> sh) & 255) as f32;
+        let cb = ((b >> sh) & 255) as f32;
+        ((ca + (cb - ca) * t).round() as u32) << sh
+    };
+    ch(0) | ch(8) | ch(16) | ch(24)
+}
+/// Multiplies the alpha channel of a 0xAABBGGRR color by `mul` in 0..1.
+pub fn with_alpha(c: u32, mul: f32) -> u32 {
+    let a = (((c >> 24) & 255) as f32 * mul.clamp(0.0, 1.0)).round() as u32;
+    (c & 0x00FF_FFFF) | (a << 24)
+}
+/// Smooth cubic ease-out in 0..1.
+pub fn ease_out(t: f32) -> f32 { let u = 1.0 - t.clamp(0.0, 1.0); 1.0 - u * u * u }
+/// Fast FNV-1a hash for stable immediate-mode animation IDs.
+pub fn id_hash(tag: &str, x: f32, y: f32) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in tag.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(0x100_0000_01b3); }
+    let qx = (x / 12.0).round() as i32 as u64;
+    let qy = (y / 12.0).round() as i32 as u64;
+    h ^= qx.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ qy.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h
+}
 
 pub struct Canvas {
     pub quads: Vec<Quad>,
     texts: Vec<Text>,
+    anims: Vec<AnimVal>,
+    frame_id: u64,
+    last_frame: Instant,
+    dt: f32,
+    moving: bool,
     tick: u64,
     pub w: f32, pub h: f32, pub k: f32,
     pub mx: f32, pub my: f32,
@@ -43,7 +80,8 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new() -> Canvas {
-        Canvas { quads: Vec::new(), texts: Vec::new(), tick: 0, w: 0.0, h: 0.0, k: 1.0, mx: -1.0, my: -1.0,
+        Canvas { quads: Vec::new(), texts: Vec::new(), anims: Vec::new(), frame_id: 0, last_frame: Instant::now(), dt: 1.0 / 60.0, moving: false,
+            tick: 0, w: 0.0, h: 0.0, k: 1.0, mx: -1.0, my: -1.0,
             pressed: false, released: false, held: false, wheel: 0.0, ctrl: false, live: true, quiet: false, cursor: 0, tip: None }
     }
     /// Lets go of every texture. They are made again when they are needed.
@@ -52,6 +90,13 @@ impl Canvas {
         self.quads.clear();
     }
     pub fn begin(&mut self) {
+        let now = Instant::now();
+        self.dt = now.duration_since(self.last_frame).as_secs_f32().clamp(0.001, 0.05);
+        self.last_frame = now;
+        self.frame_id += 1;
+        let keep_from = self.frame_id.saturating_sub(3);
+        self.anims.retain(|a| a.seen >= keep_from);
+        self.moving = false;
         let (w, h, k) = platform::window_size();
         self.w = w; self.h = h; self.k = k;
         self.quads.clear();
@@ -59,6 +104,29 @@ impl Canvas {
         self.cursor = 0;
         self.live = true;
     }
+    /// Exponentially smooths a value toward `target` (frame-rate independent). Stops redrawing once settled.
+    pub fn anim(&mut self, id: u64, target: f32, speed: f32) -> f32 { self.anim_from(id, target, target, speed) }
+    /// Same as `anim`, starting at `start` the first frame `id` appears (for fade/slide-in transitions).
+    pub fn anim_from(&mut self, id: u64, start: f32, target: f32, speed: f32) -> f32 {
+        let f = 1.0 - (-speed * self.dt).exp();
+        for a in self.anims.iter_mut() {
+            if a.id == id {
+                a.seen = self.frame_id;
+                if (target - a.val).abs() > 0.004 {
+                    a.val += (target - a.val) * f;
+                    self.moving = true;
+                } else {
+                    a.val = target;
+                }
+                return a.val;
+            }
+        }
+        let val = if (target - start).abs() > 0.004 { self.moving = true; start + (target - start) * f } else { target };
+        self.anims.push(AnimVal { id, val, seen: self.frame_id });
+        val
+    }
+    /// Whether any UI animation is still in motion (the main loop draws at 60 fps only while true).
+    pub fn animating(&self) -> bool { self.moving }
     pub fn over(&self, r: Rect) -> bool { self.live && r.has(self.mx, self.my) }
     pub fn click(&self, r: Rect) -> bool { self.pressed && self.over(r) }
 
@@ -66,6 +134,18 @@ impl Canvas {
         if r.w <= 0.0 || r.h <= 0.0 { return; }
         let radius = if radius > r.w / 2.0 { r.w / 2.0 } else { radius };
         self.quads.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color, radius, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
+    }
+    /// Draws a rounded box with a crisp 1px outer border.
+    pub fn box_border(&mut self, r: Rect, fill: u32, border: u32, radius: f32) {
+        let b = if self.k > 1.5 { 1.5 } else { 1.0 };
+        self.rect(r, border, radius);
+        self.rect(r.inset(b), fill, (radius - b).max(0.0));
+    }
+    /// Draws a premultiplied RGBA texture (`kind = 5`, e.g., vector logo) with smooth alpha.
+    pub fn sprite(&mut self, tex: u64, r: Rect, alpha: f32) {
+        if tex == 0 || alpha <= 0.004 || r.w <= 0.0 || r.h <= 0.0 { return; }
+        self.quads.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0,
+            color: with_alpha(0xFFFF_FFFF, alpha), radius: 0.0, kind: 5, turns: 0, tex, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
     }
     pub fn line(&mut self, from: (f32, f32), to: (f32, f32), thick: f32, color: u32) {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
@@ -132,29 +212,54 @@ impl Canvas {
     }
     pub fn tip(&mut self, r: Rect, s: &str) { if self.over(r) && !self.held && !self.quiet { self.tip = Some((String::from(s), r)); } }
 
+    /// Interactive elevated card with smooth hover glow and subtle lift; returns `(clicked, hover_t)`.
+    pub fn card(&mut self, tag: &str, r: Rect, radius: f32, highlight: bool) -> (bool, f32) {
+        let over = self.over(r);
+        let id = id_hash(tag, r.x, r.y);
+        let hv = self.anim(id, if over { 1.0 } else { 0.0 }, 16.0);
+        let pr = self.anim(id ^ 0x55AA, if over && self.held { 1.0 } else { 0.0 }, 24.0);
+        let draw_r = Rect::new(r.x, r.y - hv * 2.0 * self.k + pr * 1.0 * self.k, r.w, r.h);
+        let fill = lerp_color(CARD, RAISED, hv * 0.65);
+        let border = if highlight { lerp_color(with_alpha(ACCENT, 0.55), ACCENT, hv) } else { lerp_color(BORDER, ACCENT, hv * 0.85) };
+        self.box_border(draw_r, fill, border, radius);
+        if over { self.cursor = 2; }
+        (self.click(r), hv)
+    }
+
     pub fn button(&mut self, r: Rect, name: &str, tip: &str, on: bool, strong: bool) -> bool {
         let over = self.over(r);
-        let back = if strong && on { ACCENT } else if over && on { HOVER } else { RAISED };
-        self.rect(r, back, 6.0 * self.k);
-        let color = if !on { 0xFF70_6A66 } else if strong { 0xFF17_1513 } else { TEXT };
-        self.centered(name, 13.0, r, color);
+        let id = id_hash(name, r.x, r.y);
+        let hv = self.anim(id, if over && on { 1.0 } else { 0.0 }, 18.0);
+        let pr = self.anim(id ^ 0x33CC, if over && on && self.held { 1.0 } else { 0.0 }, 26.0);
+        let draw_r = if pr > 0.01 { r.inset(pr * 0.8 * self.k) } else { r };
+        let back = if !on { 0xFF28_2523 }
+            else if strong { lerp_color(ACCENT, ACCENT_HI, hv) }
+            else { lerp_color(RAISED, HOVER, hv) };
+        let border = if !on { 0xFF30_2C29 }
+            else if strong { lerp_color(ACCENT, ACCENT_HI, hv) }
+            else { lerp_color(BORDER, 0xFF60_5852, hv) };
+        self.box_border(draw_r, back, border, 6.0 * self.k);
+        let color = if !on { 0xFF70_6A66 } else if strong { 0xFF14_1210 } else { TEXT };
+        self.centered(name, 13.0, draw_r, color);
         if !tip.is_empty() { self.tip(r, tip); }
         if over && on { self.cursor = 2; }
         on && self.click(r)
     }
-    /// Tooltips go over everything, so they are drawn last.
+    /// Tooltips go over everything, so they are drawn last, with smooth fade-in.
     pub fn end(&mut self) {
         if let Some((s, r)) = self.tip.take() {
             let k = self.k;
+            let a = self.anim_from(id_hash(&s, r.x, r.y) ^ 0x7777, 0.0, 1.0, 18.0);
             let w = self.width(&s, 12.0) + 16.0 * k;
             let x = r.x + r.w / 2.0 - w / 2.0;
             let x = if x + w > self.w - 4.0 { self.w - 4.0 - w } else { x };
             let x = if x < 4.0 { 4.0 } else { x };
             let below = r.y + r.h + 34.0 * k < self.h;
-            let y = if below { r.y + r.h + 6.0 * k } else { r.y - 32.0 * k };
+            let slide = (1.0 - a) * 4.0 * k;
+            let y = if below { r.y + r.h + 6.0 * k - slide } else { r.y - 32.0 * k + slide };
             let b = Rect::new(x, y, w, 26.0 * k);
-            self.rect(b, 0xFF0C_0A09, 5.0 * k);
-            self.centered(&s, 12.0, b, TEXT);
+            self.box_border(b, with_alpha(0xFF0C_0A09, a), with_alpha(BORDER, a), 5.0 * k);
+            self.centered(&s, 12.0, b, with_alpha(TEXT, a));
         }
         platform::set_cursor(self.cursor);
     }

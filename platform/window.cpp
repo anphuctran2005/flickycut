@@ -2,6 +2,7 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <psapi.h>
 #include <deque>
 #include <vector>
@@ -99,16 +100,21 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 int32_t window_create(uint32_t w, uint32_t h, bool visible) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    WNDCLASSW c{};
+    WNDCLASSEXW c{};
+    c.cbSize = sizeof c;
     c.lpfnWndProc = proc;
     c.hInstance = GetModuleHandleW(nullptr);
     c.hCursor = g_cursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+    c.hIcon = (HICON)LoadImageW(c.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+    c.hIconSm = (HICON)LoadImageW(c.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     c.lpszClassName = L"FlickyCut";
-    RegisterClassW(&c);
+    RegisterClassExW(&c);
     UINT dpi = GetDpiForSystem();
     g_hwnd = CreateWindowExW(0, c.lpszClassName, L"FlickyCut", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
         MulDiv(w, dpi, 96), MulDiv(h, dpi, 96), nullptr, nullptr, c.hInstance, nullptr);
     if (!g_hwnd) return fail("CreateWindow", HRESULT_FROM_WIN32(GetLastError()));
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(g_hwnd, 20, &dark, sizeof dark); // DWMWA_USE_IMMERSIVE_DARK_MODE on Windows 11/10
     DragAcceptFiles(g_hwnd, TRUE);
     if (visible) ShowWindow(g_hwnd, SW_SHOWDEFAULT);
     return FC_OK;
