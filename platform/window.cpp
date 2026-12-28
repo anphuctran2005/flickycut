@@ -230,6 +230,7 @@ FC_API void fc_set_language(uint32_t vietnamese) { g_vietnamese = vietnamese != 
 static const wchar_t* videos() { return g_vietnamese ? L"Video, \u1ea3nh v\u00e0 nh\u1ea1c" FILES L"T\u1ea5t c\u1ea3\0*.*\0" : L"Videos, pictures and music" FILES L"All files\0*.*\0"; }
 static const wchar_t* projects() { return g_vietnamese ? L"Project FlickyCut\0*.flicky\0" : L"FlickyCut project\0*.flicky\0"; }
 static const wchar_t* mp4() { return g_vietnamese ? L"Video MP4\0*.mp4\0" : L"MP4 video\0*.mp4\0"; }
+static const wchar_t* srt() { return g_vietnamese ? L"Ph\u1ee5 \u0111\u1ec1 SRT\0*.srt\0" : L"SRT subtitles\0*.srt\0"; }
 static wchar_t g_path[32768];
 
 FC_API int32_t fc_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len) {
@@ -238,7 +239,7 @@ FC_API int32_t fc_open_dialog(uint32_t kind, char* out, size_t cap, size_t* len)
     OPENFILENAMEW o{};
     o.lStructSize = sizeof o;
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter = kind ? projects() : videos();
+    o.lpstrFilter = kind == 3 ? srt() : kind ? projects() : videos();
     o.lpstrFile = g_path;
     o.nMaxFile = 32768;
     o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER | (kind ? 0 : OFN_ALLOWMULTISELECT);
@@ -261,8 +262,8 @@ FC_API int32_t fc_save_dialog(uint32_t kind, const char* name, size_t name_len, 
     OPENFILENAMEW o{};
     o.lStructSize = sizeof o;
     o.hwndOwner = g_hwnd;
-    o.lpstrFilter = kind == 2 ? mp4() : projects();
-    o.lpstrDefExt = kind == 2 ? L"mp4" : L"flicky";
+    o.lpstrFilter = kind == 3 ? srt() : kind == 2 ? mp4() : projects();
+    o.lpstrDefExt = kind == 3 ? L"srt" : kind == 2 ? L"mp4" : L"flicky";
     o.lpstrFile = g_path;
     o.nMaxFile = 32768;
     o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;

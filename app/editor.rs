@@ -20,6 +20,7 @@ use crate::project::{joined, Project};
 use crate::recent;
 use crate::recent::Recent;
 use crate::sequence::{captions, look, music, placed, plan, Plan};
+use crate::srt;
 use crate::stickers;
 use crate::stickers::StickerFetch;
 use crate::timeline::*;
@@ -421,7 +422,9 @@ impl Editor {
     pub fn add_files(&mut self, paths: Vec<String>, at: Option<usize>, time: i64) {
         let at = if at.is_none() && self.project.track.clips.is_empty() { Some(0) } else { at };
         for (i, p) in paths.iter().enumerate() {
-            if p.to_lowercase().ends_with(".flicky") { if self.may_leave() { self.open(p); } return; }
+            let low = p.to_lowercase();
+            if low.ends_with(".flicky") { if self.may_leave() { self.open(p); } return; }
+            if low.ends_with(".srt") { self.import_srt(p); continue; }
             self.import(p, match at { Some(n) => Some(n + i), None => None }, time);
         }
     }
@@ -1672,7 +1675,12 @@ impl Editor {
                         self.project.run(Edit::SetTitle { title: Title { color, stroke_color, stroke_width, shadow, bg_color, bg_alpha, ..t.clone() } });
                     }
                 }
-                if r.h > 286.0 * k { self.canvas.label(tr("Kéo chữ trên video để đổi chỗ", "Drag the title on the video to move it"), 11.0, r.x + 12.0 * k, r.y + 274.0 * k, r.w - 24.0 * k, DIM); }
+                if self.canvas.button(b(0, 2, 262.0, 26.0), tr("Nhập SRT…", "Import SRT…"), tr("Nhập phụ đề từ file .srt (hoặc kéo thả .srt vào cửa sổ)", "Import subtitles from a .srt file (or drag & drop .srt)"), !self.project.track.clips.is_empty(), false) {
+                    if let Some(p) = platform::open_srt() { self.import_srt(&p); }
+                }
+                if self.canvas.button(b(1, 2, 262.0, 26.0), tr("Xuất SRT…", "Export SRT…"), tr("Xuất toàn bộ chữ và phụ đề ra file .srt", "Export all titles and captions to a .srt file"), !self.project.track.titles.is_empty(), false) {
+                    self.export_srt();
+                }
             }
             TitleTab::Decor => {
                 // Outline width slider + 6 color dots.
@@ -2241,6 +2249,31 @@ impl Editor {
         self.player.set_playing(false);
     }
 
+    fn import_srt(&mut self, path: &str) {
+        if self.project.track.clips.is_empty() { self.say(tr("Hãy thêm video vào timeline trước khi nhập SRT", "Add a video to the timeline before importing SRT")); return; }
+        let text = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => { platform::tell(&format!("{}: {}", tr("Không đọc được file SRT", "Could not read the SRT file"), e)); return; }
+        };
+        let parsed = srt::parse(&text);
+        if parsed.is_empty() { self.say(tr("Không tìm thấy dòng phụ đề hợp lệ trong file SRT", "No valid subtitle lines found in the SRT file")); return; }
+        let replace = if self.project.captions() > 0 {
+            match platform::ask_or_cancel(tr("Đã có phụ đề trên timeline. Thay thế bộ phụ đề cũ bằng file SRT này?", "There are captions on the timeline already. Replace them with this SRT file?")) {
+                Some(r) => r,
+                None => return,
+            }
+        } else { false };
+        let n = self.project.insert_captions(&parsed, replace);
+        if n > 0 { self.say(&format!("{} {}", n, tr("dòng phụ đề từ SRT. Ctrl+Z để hoàn tác", "subtitle lines imported from SRT. Ctrl+Z to undo"))); }
+        else { self.say(tr("Không còn đường chữ nào trống hoặc phụ đề nằm ngoài độ dài video", "No free title lane or subtitles fall past the video length")); }
+    }
+    fn export_srt(&mut self) {
+        if self.project.track.titles.is_empty() { self.say(tr("Chưa có chữ hay phụ đề nào để xuất SRT", "No titles or captions to export as SRT")); return; }
+        let Some(path) = platform::save_dialog(platform::SRT, &format!("{}.srt", self.name())) else { return };
+        let text = srt::format(&self.project.track.titles);
+        if let Err(e) = write_whole(&path, &text) { platform::tell(&format!("{}: {}", tr("Không lưu được file SRT", "Could not save the SRT file"), e)); }
+        else { self.say(tr("Đã xuất file phụ đề SRT", "Exported SRT subtitle file")); }
+    }
     fn place_sticker_builtin(&mut self, id: u32) {
         if self.project.track.clips.is_empty() { self.say(tr("Hãy thêm video vào timeline trước", "Add a video to the timeline first")); return; }
         let media = self.project.add_picture(&format!("sticker:{}", id), 512, 512);

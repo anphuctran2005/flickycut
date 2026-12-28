@@ -11,6 +11,7 @@ mod platform;
 mod project;
 mod recent;
 mod sequence;
+mod srt;
 mod timeline;
 mod title;
 mod words;
@@ -1012,6 +1013,29 @@ fn styled_titles() {
     }
     assert_eq!(ps.track.layers.len(), 4);
     assert_eq!(Project::read(&ps.write("")).unwrap().track, ps.track);
+
+    // Phase 7 Part 4: SRT parser (UTF-8 BOM, CRLF, dot/comma ms, multi-line, HTML/SSA tags, malformed cues) & formatter round-trip.
+    let raw_srt = "\u{FEFF}1\r\n00:00:01,250 --> 00:00:03,500\r\n<i>Xin chào</i> {\\an8}Việt Nam!\r\nDòng thứ hai\r\n\r\nBAD BLOCK\r\nnot a timestamp\r\n\r\n2\n00:01:02.50 --> 00:01:05.000\n<font color=\"#fff\">Tiếp theo</font>\n\n3\n00:00:05,000 --> 00:00:02,000\nReversed ignored\n";
+    let parsed = srt::parse(raw_srt);
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].text, "Xin chào Việt Nam!\nDòng thứ hai");
+    assert_eq!(parsed[0].start, 1250 * (TICKS / 1000));
+    assert_eq!(parsed[0].end, 3500 * (TICKS / 1000));
+    assert_eq!(parsed[1].text, "Tiếp theo");
+    assert_eq!(parsed[1].start, 62_500 * (TICKS / 1000));
+    assert_eq!(parsed[1].end, 65_000 * (TICKS / 1000));
+    let mut psrt = Project::new();
+    let mv = psrt.add_media("v", 120 * TICKS, 1920, 1080, true);
+    assert!(psrt.insert_media(mv, 0));
+    assert_eq!(psrt.insert_captions(&parsed, false), 2);
+    let exported = srt::format(&psrt.track.titles);
+    let reparsed = srt::parse(&exported);
+    assert_eq!(reparsed.len(), 2);
+    assert_eq!(reparsed[0].text, parsed[0].text);
+    assert_eq!(reparsed[1].text, parsed[1].text);
+    // Tolerance <= 1 grid frame (~16.7 ms) because insert_captions snaps to 60fps grid.
+    assert!((reparsed[0].start - parsed[0].start).abs() <= GRID);
+    assert!((reparsed[1].end - parsed[1].end).abs() <= GRID);
 }
 
 fn main() {

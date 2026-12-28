@@ -48,3 +48,26 @@
 - **Test tự động:** `out\test_logic.exe` (`logic ok`, kiểm tra `LAYERS = 4`, lưu/mở `"sticker:4"`), `out\test_engine.exe titles` (`engine ok`, kiểm tra render không rỗng cho cả 16 sticker Direct2D + xuất `sticker_layer.mp4`), `tests\titles.py` pass toàn bộ.
 - **Bit-exact project cũ:** `MD5=29ff68ffa333b937ee290ee24f5117a4` trùng khớp tuyệt đối baseline `64782de`.
 - **Cửa sổ thật (`tests\drive.ps1`):** đã chụp và kiểm tra lưới 4×4 sticker vector ở `1280×800` & `760×672` và danh sách 14 sticker 3D (MIT).
+
+## Phần 4 — Nhập & Xuất phụ đề SRT
+
+- **Parser & Formatter thuần Rust (`app/srt.rs`):** hỗ trợ UTF-8 BOM, CRLF/LF, mili-giây dấu `,` và `.`, nhiều dòng chữ, tự bỏ thẻ HTML/SSA (`<i>`, `<b>`, `<font>`, `{\an8}`), bỏ qua khối lỗi không panic, tự chia mốc từng từ để dùng ngay với sáng từng từ; xuất `.srt` sắp theo thời gian bắt đầu.
+- **Hộp thoại & Kéo thả (`platform/window.cpp`, `app/platform.rs`, `app/editor.rs`):**
+  - Thêm bộ lọc `kind = 3` (`*.srt`) cho `fc_open_dialog` / `fc_save_dialog`.
+  - Nút **Nhập SRT…** / **Xuất SRT…** ngay trong bảng **Chữ** (tab Kiểu) + kéo thả file `.srt` trực tiếp vào cửa sổ, hoàn tác 1 bước `Ctrl+Z` qua `Edit::SwapTitles`, hỏi thay bộ cũ hay giữ lại nếu đã có phụ đề.
+
+---
+
+## Tổng kết nghiệm thu toàn Giai đoạn 7
+
+- **Bộ test tự động (`tests\run.ps1`):** toàn bộ pass (`0` lỗi, `1m50s`), gồm `ffi`, `logic` (SRT, `LAYERS = 4`, v15/v16, `recent.rs`), `titles` (phông, viền, bóng, nền, karaoke, 16 sticker Direct2D), `speeds`, `joins`, `layers`, `keys`, `motion`, `fx`, `light`.
+- **Bit-exact project cũ (so với baseline `64782de`):**
+  - `plain_wide.mp4`: `True` (`MD5=29ff68ffa333b937ee290ee24f5117a4`)
+  - `layers.mp4`: `True` (`MD5=4559f387fc6b661374f234ff6d3f8e5d`)
+  - `keys.mp4`: `True` (`MD5=f6cae3c9edace653ac5285d542d2abc1`)
+  - `join_dissolve.mp4`: `True` (`MD5=6175a6496ac6a23bfde4a1090c427a99`)
+- **Hiệu năng & Ngân sách (`media\bench60.mp4 --bench 10`):**
+  - Dung lượng app (`flickycut.exe` + `fc_platform.dll`): **`1,69 MB`** (giới hạn `20 MB`).
+  - Khởi động tới khung hình đầu tiên: **`277–455 ms`** (giới hạn `1 s`).
+  - RAM khi phát 1080p60: **`64–93 MB`** private working set (giới hạn `150 MB`).
+  - Phát 1080p60 trong 10 giây: `595/596` khung, lệch hình–tiếng tối đa `12,6 ms` (`0` lần quá `40 ms`).

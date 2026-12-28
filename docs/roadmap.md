@@ -9,12 +9,12 @@ So với CapCut 9.8.0 cài trên máy phát triển. Danh sách tính năng lấ
 | Nhóm | FlickyCut đã có | Còn thiếu so với CapCut |
 |---|---|---|
 | Timeline | Cắt, tách, xếp lại, hít mép, hoàn tác, tự lưu | Chép/dán, chọn nhiều, nhóm, đánh dấu, clip ghép, nhiều máy quay |
-| Hình | Một đường video và ảnh, hai đường lớp đè, 16:9 và 9:16, phóng/dời/xoay/cắt khung/lật, độ mờ | 1:1 và 4:5, trộn lớp, mặt nạ, phông xanh |
+| Hình | Một đường video và ảnh, bốn đường lớp đè (kèm sticker), 16:9 và 9:16, phóng/dời/xoay/cắt khung/lật, độ mờ | 1:1 và 4:5, trộn lớp, mặt nạ, phông xanh |
 | Chuyển động | Tốc độ 0,25-4x, keyframe cho hình và màu với đường cong, nhòe chuyển động thật, 22 kiểu clip động (vào, ra, lặp) | Tốc độ theo đường cong, tua ngược, dừng hình, chống rung, bám theo vật |
 | Chuyển cảnh, hiệu ứng | 12 chuyển cảnh (hòa tan, qua đen, chớp trắng, trượt 4 hướng, phóng/thu, xoay, xóa mờ, glitch); 12 hiệu ứng GPU (xếp chồng tối đa 3/clip) | Bộ lọc màu nâng cao |
 | Màu | Sáng, tương phản, đậm, ấm; 4 mẫu | Đường cong, HSL, bánh xe màu, LUT, lớp chỉnh màu |
-| Chữ | 3 đường chữ, cỡ, màu, vị trí | **Phông, viền, bóng, nền**, chữ động, sticker |
-| Phụ đề | Tự động tiếng Việt, không cần mạng | Tiếng khác, nhập/xuất SRT, dịch |
+| Chữ | 3 đường chữ, 8 phông nhanh + mọi phông máy + tải thêm Google Fonts (OFL), đậm/nghiêng, canh lề, viền, bóng, hộp nền, 4 mẫu nhanh, chữ động (gồm đánh máy), 16 sticker vector + tải thêm 3D (MIT) | Mẫu chữ hoạt hình phức tạp |
+| Phụ đề | Tự động tiếng Việt không cần mạng, sáng theo từng từ (karaoke), nhập/xuất SRT (kèm kéo thả) | Tiếng khác, dịch |
 | Tiếng | Một đường nhạc, âm lượng, nhỏ dần cuối, bắt nhịp nhạc (hít mép) | **Nhiều đường tiếng**, to dần đầu, ghi âm, khử ồn, cân độ to, đọc chữ thành tiếng |
 | Xuất | MP4 H.264, 720p/1080p, 30/60 | 4K, HEVC, chọn bitrate, 24/25/50, chỉ xuất tiếng |
 
@@ -26,7 +26,7 @@ Phần nào nhiều phần khác cần tới thì làm trước. Mỗi giai đo�
 |---|---|---|
 | 5, [xong](phase5-results.md) | Ảnh; phóng, dời, xoay, cắt khung, lật, độ mờ; hai đường lớp đè | Thiếu nó thì chưa làm được video TikTok bình thường. Keyframe, mặt nạ, phông xanh, sticker đều cần nó |
 | 6, [xong](phase6-results.md) | Keyframe và đường cong; nhòe chuyển động, clip động; hiệu ứng; chuyển cảnh; bắt nhịp nhạc | Hiệu ứng là chỗ phải hơn CapCut thì người dùng mới có lý do đổi app |
-| 7 | Chữ: phông, viền, bóng, nền, chữ động, sticker, phụ đề sáng theo từng từ, SRT | Video ngắn nào cũng có chữ |
+| 7, [xong](phase7-results.md) | Chữ: phông (hệ thống + tải thêm OFL), viền, bóng, nền, chữ động, 16 sticker vector + tải thêm 3D (MIT), phụ đề sáng từng từ, SRT; logo/icon, Intro & Home Hub | Video ngắn nào cũng có chữ |
 | 8 | Chép/dán, chọn nhiều, nhiều đường tiếng, to dần đầu, ghi âm, dừng hình, tua ngược, 1:1 và 4:5 | Việc hằng ngày của mọi người dùng |
 | 9 | Phông xanh, mặt nạ, trộn lớp, tốc độ đường cong, đường cong màu, LUT, lớp chỉnh màu, 4K, HEVC, bitrate | Cho dân chuyên |
 | 10 | Khử ồn, chống rung, tách nền, clip ghép, nhiều máy quay | Khó và nặng; bộ nào lớn thì tải riêng khi cần, như phụ đề |

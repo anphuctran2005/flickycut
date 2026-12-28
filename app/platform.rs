@@ -200,8 +200,15 @@ pub fn open_project() -> Option<String> {
     unsafe { fc_open_dialog(1, b.as_mut_ptr(), PATH_CAP, &mut n); }
     if n == 0 { None } else { Some(text(b, n)) }
 }
+pub fn open_srt() -> Option<String> {
+    let mut b = vec![0u8; PATH_CAP];
+    let mut n = 0usize;
+    unsafe { fc_open_dialog(3, b.as_mut_ptr(), PATH_CAP, &mut n); }
+    if n == 0 { None } else { Some(text(b, n)) }
+}
 pub const PROJECT: u32 = 1;
 pub const MP4: u32 = 2;
+pub const SRT: u32 = 3;
 pub fn save_dialog(kind: u32, name: &str) -> Option<String> {
     let mut b = vec![0u8; PATH_CAP];
     let mut n = 0usize;
