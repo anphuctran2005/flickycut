@@ -60,7 +60,7 @@ fn view(p: &mut Project, at: usize, how: impl Fn(&mut View)) -> bool {
 fn posed(p: &mut Project, id: u32, pose: Pose) -> bool { p.run(Edit::SetViews { views: vec![(id, View { pose, ..View::PLAIN })] }) }
 fn segments(p: &Project) -> Vec<sequence::Segment> { plan(p).runs[0].to_vec() }
 fn only(all: &Arc<Vec<sequence::Segment>>) -> sequence::Plan { let mut q = sequence::Plan::new(); q.runs[0] = all.clone(); q }
-fn none() -> Arc<Vec<sequence::Segment>> { Arc::new(Vec::new()) }
+fn none() -> [Arc<Vec<sequence::Segment>>; timeline::SOUNDS] { std::array::from_fn(|_| Arc::new(Vec::new())) }
 
 fn pictures(p: &Project) {
     let all = Arc::new(segments(p));
@@ -187,7 +187,7 @@ fn with_music() {
             if split { p.split_sound(id, 3 * TICKS).unwrap(); }
             else { p.run(Edit::SetSound { sound: Sound { volume, ..p.track.music[0] } }); }
             let mut m = mixer::Mixer::new();
-            m.start(&plan(&p), Arc::new(music(&p)), 0);
+            m.start(&plan(&p), music(&p).map(Arc::new), 0);
             let mut b = vec![0.0f32; 288_000 * 2];
             m.fill(&mut b, 288_000);
             let loud: Vec<usize> = (0..288_000).filter(|i| b[*i * 2].abs() > 0.4 * volume as f32 / 1000.0).collect();
@@ -222,7 +222,7 @@ fn fading() {
         let s = p.track.music[0];
         assert!(p.run(Edit::SetSound { sound: Sound { fade, len, ..s } }));
         let mut m = mixer::Mixer::new();
-        m.start(&plan(&p), Arc::new(music(&p)), 0);
+        m.start(&plan(&p), music(&p).map(Arc::new), 0);
         let mut b = vec![0.0f32; 300_000 * 2];
         m.fill(&mut b, 300_000);
         heard.push(b);
@@ -237,6 +237,45 @@ fn fading() {
         if left < 90_000 && plain.abs() > 0.1 { loud += 1; }
     }
     assert!(loud > 1000);
+    // Phase 8 Part 3: verify audio fade-in (`rise`) ramps linearly from 0 to full over 2 seconds, and 2 lanes sum cleanly.
+    let mut pr = Project::new();
+    let vr = add(&mut pr, "media/vfr_silent.mp4");
+    let md = from_100ns(platform::Media::open("media/music.wav", 2).ok().unwrap().info().duration);
+    let mr = pr.add_media("media/music.wav", md, 0, 0, true);
+    assert!(pr.insert_media(vr, 0));
+    let s1 = pr.insert_music(mr, 0).unwrap();
+    let s = pr.track.music[pr.track.sound(s1).unwrap()];
+    assert!(pr.run(Edit::SetSound { sound: Sound { from: 2 * TICKS, len: 3 * TICKS, rise: FADE, ..s } }));
+    let mut m_plain = mixer::Mixer::new();
+    let mut m_rise = mixer::Mixer::new();
+    let mut p0 = Project::read(&pr.write("")).unwrap();
+    let s0 = p0.track.music[0];
+    assert!(p0.run(Edit::SetSound { sound: Sound { rise: 0, ..s0 } }));
+    m_plain.start(&plan(&p0), music(&p0).map(Arc::new), 0);
+    m_rise.start(&plan(&pr), music(&pr).map(Arc::new), 0);
+    let mut b0 = vec![0.0f32; 48_000 * 6];
+    let mut b1 = vec![0.0f32; 48_000 * 6];
+    m_plain.fill(&mut b0, 48_000 * 3);
+    m_rise.fill(&mut b1, 48_000 * 3);
+    for i in 0..48_000 * 3 {
+        let want = if i < 96_000 { b0[i * 2] * i as f32 / 96_000.0 } else { b0[i * 2] };
+        assert!((b1[i * 2] - want).abs() < 1e-5);
+    }
+    // Second audio lane sums cleanly with lane 0.
+    let s2 = pr.insert_music(mr, 0).unwrap();
+    let s2v = pr.track.music[pr.track.sound(s2).unwrap()];
+    assert!(s2v.lane == 1 && pr.run(Edit::SetSound { sound: Sound { from: 2 * TICKS, len: 3 * TICKS, rise: 0, ..s2v } }));
+    let mut m_two = mixer::Mixer::new();
+    m_two.start(&plan(&pr), music(&pr).map(Arc::new), 0);
+    let mut b2 = vec![0.0f32; 48_000 * 6];
+    m_two.fill(&mut b2, 48_000 * 3);
+    let mut summed = 0;
+    for i in 96_000..48_000 * 3 {
+        let want = (b0[i * 2] * 2.0).clamp(-1.0, 1.0);
+        assert!((b2[i * 2] - want).abs() < 1e-5);
+        if b0[i * 2].abs() > 0.05 { summed += 1; }
+    }
+    assert!(summed > 1000);
 }
 /// Exports the silent file with a title from 1 to 2 s, upright and lying. `tests/titles.py` looks at them.
 fn with_titles() {
@@ -363,7 +402,7 @@ fn long_mp3() {
     p.insert_music(b, 0).unwrap();
     let mut out = vec![0.0f32; 48_000];
     for t in [1i64, 20, 51, 52, 77, 104, 133, 147] {
-        v.start(&plan(&p), Arc::new(music(&p)), t * 48_000 - 14_400);
+        v.start(&plan(&p), music(&p).map(Arc::new), t * 48_000 - 14_400);
         v.fill(&mut out, 24_000);
         let left: Vec<f32> = (0..24_000).map(|i| out[i * 2]).collect();
         let d = (onset(&left) - 14_400).abs();
@@ -473,7 +512,7 @@ fn playing(p: &mut Project) {
     let took = start.elapsed().as_millis();
     println!("6 s played in {} ms", took);
     assert!(took > 5_900 && took < 6_900);
-    v.load(sequence::Plan::new(), Vec::new(), 0);
+    v.load(sequence::Plan::new(), sequence::empty_music(), 0);
     while !v.settled() { std::thread::sleep(std::time::Duration::from_millis(1)); v.advance(false); }
     assert!(v.pic().is_none() && !v.playing());
     p.undo();
@@ -1094,7 +1133,7 @@ fn layers() {
     let mut p = Project::new();
     let (v, m) = (add(&mut p, "media/bench60.mp4"), add(&mut p, "media/voice.mp4"));
     assert!(p.insert_media(v, 0) && p.run(Edit::Trim { at: 0, from: 0, len: 6 * TICKS }));
-    let mixed = |p: &Project| { let mut x = mixer::Mixer::new(); let mut out = vec![0.0f32; 48_000 * 12]; x.start(&plan(p), Arc::new(music(p)), 0); x.fill(&mut out, 48_000 * 6); out };
+    let mixed = |p: &Project| { let mut x = mixer::Mixer::new(); let mut out = vec![0.0f32; 48_000 * 12]; x.start(&plan(p), music(p).map(Arc::new), 0); x.fill(&mut out, 48_000 * 6); out };
     let plain = mixed(&p);
     let mut q = Project::read(&p.write("")).unwrap();
     let s = q.insert_music(m, TICKS).unwrap();

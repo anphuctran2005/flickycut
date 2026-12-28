@@ -1,8 +1,10 @@
 #include "internal.h"
 #include <atomic>
+#include <math.h>
 #include <mmreg.h>
 #include <audioclient.h>
 #include <mmdeviceapi.h>
+#include <thread>
 
 static Com<IMMDeviceEnumerator> g_all;
 static Com<IAudioClient> g_client;
@@ -155,4 +157,90 @@ void audio_test(uint32_t what) {
     if (what == 3) g_test_none = true;
     if (what == 4) g_test_none = false;
 }
-void audio_stop_all() { fc_audio_close(); g_all.reset(); }
+
+// ---- WASAPI microphone voiceover capture (48 kHz stereo 16-bit PCM WAV)
+static std::thread g_rec_thread;
+static std::atomic<bool> g_rec_stop_flag{false};
+static std::atomic<bool> g_rec_active{false};
+static std::atomic<float> g_rec_peak{0.0f};
+
+static void write_wav_header(HANDLE f, uint32_t data_bytes) {
+    uint8_t h[44] = {'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ',
+        16,0,0,0, 1,0, 2,0, 0x80,0xBB,0,0, 0x00,0xEE,0x02,0, 4,0, 16,0, 'd','a','t','a', 0,0,0,0};
+    uint32_t riff = 36 + data_bytes;
+    memcpy(h + 4, &riff, 4);
+    memcpy(h + 40, &data_bytes, 4);
+    DWORD w = 0;
+    SetFilePointer(f, 0, nullptr, FILE_BEGIN);
+    WriteFile(f, h, 44, &w, nullptr);
+}
+
+FC_API int32_t fc_rec_start(const char* path, size_t len) {
+    fc_rec_stop();
+    com_thread();
+    Com<IMMDeviceEnumerator> en;
+    Com<IMMDevice> dev;
+    Com<IAudioClient> cli;
+    Com<IAudioCaptureClient> cap;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)en.put());
+    if (SUCCEEDED(hr)) hr = en->GetDefaultAudioEndpoint(eCapture, eConsole, dev.put());
+    if (FAILED(hr)) return fail("no microphone", hr, FC_NO_STREAM);
+    if (FAILED(hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)cli.put()))) return fail("mic client", hr);
+    WAVEFORMATEX wf{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
+    DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if (FAILED(hr = cli->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2000000, 0, &wf, nullptr))) return fail("mic init", hr);
+    if (FAILED(hr = cli->GetService(__uuidof(IAudioCaptureClient), (void**)cap.put()))) return fail("mic capture", hr);
+    std::wstring wpath = widen(path, len);
+    HANDLE file = CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return fail("mic file", HRESULT_FROM_WIN32(GetLastError()));
+    write_wav_header(file, 0);
+    if (FAILED(hr = cli->Start())) { CloseHandle(file); return fail("mic start", hr); }
+    g_rec_stop_flag = false;
+    g_rec_peak = 0.0f;
+    g_rec_active = true;
+    g_rec_thread = std::thread([cli = std::move(cli), cap = std::move(cap), file]() mutable {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        uint32_t total = 0;
+        while (!g_rec_stop_flag) {
+            UINT32 pkt = 0;
+            if (FAILED(cap->GetNextPacketSize(&pkt))) break;
+            if (pkt == 0) { Sleep(10); continue; }
+            while (pkt > 0) {
+                BYTE* data = nullptr; UINT32 frames = 0; DWORD fl = 0;
+                if (FAILED(cap->GetBuffer(&data, &frames, &fl, nullptr, nullptr))) { pkt = 0; break; }
+                uint32_t bytes = frames * 4;
+                float peak = 0.0f;
+                if (fl & AUDCLNT_BUFFERFLAGS_SILENT) {
+                    static uint8_t zeros[4096]{};
+                    uint32_t rem = bytes;
+                    while (rem > 0) { DWORD w = 0; uint32_t n = rem < 4096 ? rem : 4096; WriteFile(file, zeros, n, &w, nullptr); rem -= n; total += w; }
+                } else {
+                    const int16_t* s = (const int16_t*)data;
+                    for (UINT32 i = 0; i < frames * 2; i++) { float v = fabsf(s[i] / 32768.0f); if (v > peak) peak = v; }
+                    DWORD w = 0;
+                    WriteFile(file, data, bytes, &w, nullptr);
+                    total += w;
+                }
+                g_rec_peak = peak;
+                cap->ReleaseBuffer(frames);
+                if (FAILED(cap->GetNextPacketSize(&pkt))) break;
+            }
+        }
+        cli->Stop();
+        write_wav_header(file, total);
+        CloseHandle(file);
+        g_rec_peak = 0.0f;
+        g_rec_active = false;
+        CoUninitialize();
+    });
+    return FC_OK;
+}
+FC_API int32_t fc_rec_level(float* peak) { *peak = g_rec_peak.load(); return g_rec_active ? FC_OK : FC_NO_STREAM; }
+FC_API int32_t fc_rec_stop() {
+    g_rec_stop_flag = true;
+    if (g_rec_thread.joinable()) g_rec_thread.join();
+    g_rec_active = false;
+    g_rec_peak = 0.0f;
+    return FC_OK;
+}
+void audio_stop_all() { fc_rec_stop(); fc_audio_close(); g_all.reset(); }

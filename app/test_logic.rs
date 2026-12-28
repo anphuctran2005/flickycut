@@ -30,7 +30,7 @@ fn each(p: &mut Project, at: usize, n: usize, how: impl Fn(&mut View)) -> bool {
 }
 fn looking(look: Look, pose: Pose) -> View { View { look, pose, ..View::PLAIN } }
 fn key(prop: usize, at: i64, value: i32) -> Key { Key { prop, at: at * TICKS, value: value * 100, ease: Ease::STRAIGHT } }
-fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, fade: 0, beats: false } }
+fn sound(id: u32, start: i64, len: i64) -> Sound { Sound { id, media: 1, start: start * TICKS, from: 0, len: len * TICKS, muted: false, volume: 100, rise: 0, fade: 0, lane: 0, beats: false } }
 fn title(id: u32, start: i64, len: i64) -> Title {
     Title::plain(id, start * TICKS, len * TICKS, String::from("Chào\n\"bạn\""), 90, 0xFF8000, 5000, 8000, 0, false)
 }
@@ -279,7 +279,13 @@ fn sample() -> Project {
     assert!(s.id == m && s.start == 6 * TICKS && s.start + s.len == p.track.duration());
     p.insert_music(a, TICKS).unwrap();
     assert!(p.track.music[0].start == TICKS && p.track.music[0].len == 5 * TICKS); // up to the other one
-    assert!(p.insert_music(c, 2 * TICKS).is_none()); // full from there on
+    // With SOUNDS = 4 audio lanes, inserting at 2 s fills lanes 1..3 and only fails once all lanes are full.
+    for lane in 1..SOUNDS as u32 {
+        let extra = p.insert_music(c, 2 * TICKS).unwrap();
+        assert_eq!(p.track.music[p.track.sound(extra).unwrap()].lane, lane);
+    }
+    assert!(p.insert_music(c, 2 * TICKS).is_none()); // all SOUNDS lanes full from there on
+    for _ in 1..SOUNDS { assert!(p.undo()); }
     p.split_sound(m, 8 * TICKS).unwrap();
     p.run(Edit::SetSound { sound: Sound { volume: 40, muted: true, fade: FADE, ..p.track.music[0] } });
     assert!(p.set_speed(1, 80));
@@ -396,7 +402,7 @@ fn random_edits() {
                         match r.below(4) {
                             0 => p.run(Edit::DeleteSound { id: s.id }),
                             1 => p.split_sound(s.id, t).is_some(),
-                            2 => { let start = room(&p.track.music, t, s.len, s.id); let moved = p.run(Edit::SetSound { sound: Sound { start, ..s } }); assert!(moved || start == s.start); moved }
+                            2 => { let start = room(&p.track.sound_lane(s.lane), t, s.len, s.id); let moved = p.run(Edit::SetSound { sound: Sound { start, ..s } }); assert!(moved || start == s.start); moved }
                             _ => p.run(Edit::SetSound { sound: Sound { start: t, from: r.below(3 * TICKS), len: r.below(6 * TICKS), volume: k as u32, ..s } }),
                         }
                     }
@@ -409,11 +415,11 @@ fn random_edits() {
                 assert_eq!(p.track.find(p.track.start(i)), Some((i, 0)));
                 assert!(p.track.clips.iter().filter(|o| o.id == c.id).count() == 1);
             }
-            let mut free = 0;
+            let mut free = (0, 0);
             for s in p.track.music.iter() {
-                assert!(s.start >= free && s.from >= 0 && s.len >= MIN_LEN && s.from + s.len <= p.find(s.media).unwrap().duration);
+                assert!((s.lane as usize) < SOUNDS && (s.lane, s.start) >= free && s.from >= 0 && s.len >= MIN_LEN && s.from + s.len <= p.find(s.media).unwrap().duration);
                 assert!(p.track.music.iter().filter(|o| o.id == s.id).count() == 1);
-                free = s.end();
+                free = (s.lane, s.end());
             }
             let mut free = (0, 0);
             for l in p.track.layers.iter() {
@@ -1070,6 +1076,30 @@ fn styled_titles() {
     assert!(pb.track.titles.is_empty() && pb.track.clips.len() == 1);
     assert!(pb.undo() && pb.track == before);
     assert!(pb.redo() && pb.track.titles.is_empty() && pb.track.clips.len() == 1);
+
+    // Phase 8 Part 3: multi-track audio (SOUNDS = 4) + fade-in (rise) round-trip & split behavior.
+    assert_eq!(SOUNDS, 4);
+    let mut pm = Project::new();
+    let mv = pm.add_media("v", 10 * TICKS, 1920, 1080, true);
+    let ma = pm.add_media("a", 10 * TICKS, 0, 0, true);
+    assert!(pm.insert_media(mv, 0));
+    let mut ids = Vec::new();
+    for lane in 0..SOUNDS as u32 {
+        let sid = pm.insert_music(ma, 0).unwrap();
+        assert_eq!(pm.track.music[pm.track.sound(sid).unwrap()].lane, lane);
+        ids.push(sid);
+    }
+    let s0 = pm.track.music[pm.track.sound(ids[0]).unwrap()];
+    assert!(pm.run(Edit::SetSound { sound: Sound { rise: FADE, fade: FADE, ..s0 } }));
+    let saved = pm.write("");
+    assert!(saved.contains("\"rise\":") && saved.contains("\"lane\": 3"));
+    assert_eq!(Project::read(&saved).unwrap().track, pm.track);
+    // Split keeps rise on first half and fade on second half.
+    let second = pm.split_sound(ids[0], 5 * TICKS).unwrap();
+    let a = pm.track.music[pm.track.sound(ids[0]).unwrap()];
+    let b = pm.track.music[pm.track.sound(second).unwrap()];
+    assert!(a.rise == FADE && a.fade == 0 && b.rise == 0 && b.fade == FADE);
+    assert!(pm.undo() && pm.track.music[pm.track.sound(ids[0]).unwrap()].fade == FADE);
 }
 
 fn main() {

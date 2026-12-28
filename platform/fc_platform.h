@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 17
+#define FC_ABI 18
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -127,6 +127,10 @@ FC_API int32_t fc_audio_pause(uint32_t paused);
 FC_API int32_t fc_audio_reset();
 FC_API int32_t fc_audio_position(int64_t* time);
 FC_API void fc_audio_close();
+// Microphone voiceover recording (WASAPI capture -> 48 kHz stereo 16-bit PCM WAV).
+FC_API int32_t fc_rec_start(const char* path, size_t len);
+FC_API int32_t fc_rec_level(float* peak);
+FC_API int32_t fc_rec_stop();
 
 // Writes an MP4 (H.264, AAC). One export at a time, all calls from one thread. Times are in 100 ns units.
 // The same without sound, and with a key frame every `keys` frames, so that seeking in it is quick.

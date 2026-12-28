@@ -4,7 +4,7 @@ use crate::json;
 use crate::json::Json;
 use crate::lang::tr;
 use crate::motion::{Anim, AnimKind, Ease, Effect, FxKind, Key, View};
-use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, DEFAULT_STROKE, LANES, LAYERS, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, PLAIN, STILL, STILL_LEN, STROKE_AUTO, TICKS, WHOLE};
+use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, DEFAULT_STROKE, LANES, LAYERS, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, PLAIN, SOUNDS, STILL, STILL_LEN, STROKE_AUTO, TICKS, WHOLE};
 use crate::words::{Line, Word};
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
@@ -151,14 +151,19 @@ impl Project {
         let new = self.id();
         if self.run(Edit::SplitLayer { id, offset, new }) { Some(new) } else { None }
     }
-    /// As much of a file's sound as there is room for, from `time` or the end of the sound that is on then, to the end
-    /// of the clips or the next sound.
+    /// Places audio on the first free lane at `time` (0..SOUNDS), or after what is on lane 0.
     pub fn insert_music(&mut self, media: u32, time: i64) -> Option<u32> {
         let duration = self.find(media)?.duration;
-        let (start, end) = gap(&self.track.music, time, self.track.duration());
+        let last = self.track.duration();
+        let mut to = (0u32, gap(&self.track.sound_lane(0), time, last));
+        for lane in (0..SOUNDS as u32).rev() {
+            let (s, e) = gap(&self.track.sound_lane(lane), time, last);
+            if s == time && e - s >= TICKS.min(last - time) { to = (lane, (s, e)); }
+        }
+        let (lane, (start, end)) = to;
         let len = if duration < end - start { duration } else { end - start };
         let id = self.id();
-        if self.run(Edit::AddSound { sound: Sound { id, media, start, from: 0, len, muted: false, volume: 100, fade: 0, beats: false } }) { Some(id) } else { None }
+        if self.run(Edit::AddSound { sound: Sound { id, media, start, from: 0, len, muted: false, volume: 100, rise: 0, fade: 0, lane, beats: false } }) { Some(id) } else { None }
     }
     /// A title of 3 s, or as long as there is room for, on the first lane that is free at `time` for a second or to the
     /// end; if none is, after what is on then.
@@ -255,8 +260,12 @@ impl Project {
         s.push_str("\n  ],\n  \"music\": [");
         for (i, c) in self.track.music.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
-            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"start\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"fade\": {}{}}}",
-                c.id, c.media, c.start, c.from, c.len, c.muted, c.volume, c.fade, if c.beats { ", \"beats\": true" } else { "" }));
+            s.push_str(&format!("{{\"id\": {}, \"media\": {}, \"start\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"fade\": {}",
+                c.id, c.media, c.start, c.from, c.len, c.muted, c.volume, c.fade));
+            if c.rise > 0 { s.push_str(&format!(", \"rise\": {}", c.rise)); }
+            if c.lane > 0 { s.push_str(&format!(", \"lane\": {}", c.lane)); }
+            if c.beats { s.push_str(", \"beats\": true"); }
+            s.push('}');
         }
         s.push_str("\n  ],\n  \"titles\": [");
         for (i, c) in self.track.titles.iter().enumerate() {
@@ -350,6 +359,8 @@ impl Project {
                     id: small(c.get("id"))?, media: small(c.get("media"))?, start: c.get("start").int()?,
                     from: c.get("from").int()?, len: c.get("length").int()?, muted: c.get("muted").flag()?, volume: volume(c.get("volume"))?,
                     fade: if version >= 3 { c.get("fade").int()? } else { 0 },
+                    rise: c.get("rise").int().unwrap_or(0),
+                    lane: c.get("lane").int().map(|v| v as u32).unwrap_or(0),
                     beats: c.get("beats").flag().unwrap_or(false),
                 };
                 if sound.start > LONGEST || !p.fits(&Edit::AddSound { sound }) { return None; }

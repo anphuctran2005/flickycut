@@ -3,7 +3,7 @@
 use crate::motion::{Values, View, COLORS};
 use crate::platform::{self, Frame, Fx, Quad};
 use crate::project::{Media, Project};
-use crate::timeline::{from_100ns, to_100ns, to_samples, Clip, Kind, Pose, Title, LAYERS, WHOLE};
+use crate::timeline::{from_100ns, to_100ns, to_samples, Clip, Kind, Pose, Title, LAYERS, SOUNDS, WHOLE};
 use std::sync::Arc;
 
 /// `start..end` on the timeline shows the file from `from` on, in 100 ns. The `s_` ones are the same in samples.
@@ -296,25 +296,33 @@ fn gap(start: i64, end: i64, s_start: i64, s_end: i64) -> Segment {
     Segment { clip: 0, path: String::new(), light: None, missing: true, sound: false, start, end, clip_start: start, clip_end: end, from: 0, s_start, s_end, s_from: 0, gain: 0.0, speed: 100,
         rise: 0, fade: 0, round: false, round_end: false, view: View::PLAIN, still: 0 }
 }
-/// The music as a run without gaps, silence between the sounds, up to the end of the clips.
-pub fn music(p: &Project) -> Vec<Segment> {
-    let mut all = Vec::new();
+/// Up to `SOUNDS` simultaneous audio/music lanes.
+pub type Music = [Vec<Segment>; SOUNDS];
+pub fn empty_music() -> Music { std::array::from_fn(|_| Vec::new()) }
+
+/// Each audio lane as a run without gaps, silence between sounds, up to the end of the clips.
+pub fn music(p: &Project) -> Music {
     let total = p.track.duration();
-    let mut t = 0;
     let quiet = |from: i64, to: i64| Segment { missing: false, ..gap(to_100ns(from), to_100ns(to), to_samples(from), to_samples(to)) };
-    for c in p.track.music.iter() {
-        if c.start >= total { break; }
-        if c.start > t { all.push(quiet(t, c.start)); }
-        t = if c.end() < total { c.end() } else { total };
-        if let Some(m) = p.find(c.media) {
-            all.push(Segment {
-                path: m.path.clone(), sound: m.audio && !c.muted && !m.missing, from: to_100ns(c.from), s_from: to_samples(c.from),
-                gain: c.volume as f32 / 100.0,
-                fade: to_samples(if c.fade < t - c.start { c.fade } else { t - c.start }), ..quiet(c.start, t)
-            });
+    std::array::from_fn(|lane| {
+        let mut all = Vec::new();
+        let mut t = 0;
+        for c in p.track.music.iter().filter(|c| c.lane as usize == lane) {
+            if c.start >= total { break; }
+            if c.start > t { all.push(quiet(t, c.start)); }
+            t = if c.end() < total { c.end() } else { total };
+            if let Some(m) = p.find(c.media) {
+                let dur = t - c.start;
+                all.push(Segment {
+                    path: m.path.clone(), sound: m.audio && !c.muted && !m.missing, from: to_100ns(c.from), s_from: to_samples(c.from),
+                    gain: c.volume as f32 / 100.0,
+                    rise: to_samples(c.rise.min(dur)),
+                    fade: to_samples(c.fade.min(dur)), ..quiet(c.start, t)
+                });
+            }
         }
-    }
-    all
+        all
+    })
 }
 /// A title, and when it is on.
 pub struct Caption { pub start: i64, pub end: i64, pub title: Title }

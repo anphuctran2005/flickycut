@@ -4,7 +4,7 @@
 use crate::lang::tr;
 use crate::mixer::Mixer;
 use crate::platform;
-use crate::sequence::{Plan, Segment};
+use crate::sequence::{Music, Plan};
 use crate::timeline::{to_samples, TICKS};
 use crate::words::Word;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -35,7 +35,7 @@ type Shared = Arc<Mutex<State>>;
 pub struct Captions { shared: Shared, thread: Option<JoinHandle<()>> }
 impl Captions {
     /// `folder` is FlickyCut's own; `length` is that of the timeline, in ticks.
-    pub fn start(folder: &str, all: Plan, music: Vec<Segment>, length: i64) -> Captions {
+    pub fn start(folder: &str, all: Plan, music: Music, length: i64) -> Captions {
         let shared = Arc::new(Mutex::new(State { fetching: !there(folder), part: 0.0, cancel: false, child: None, outcome: Outcome::Running }));
         let (s, folder) = (shared.clone(), String::from(folder));
         let thread = Some(thread::spawn(move || {
@@ -116,7 +116,7 @@ fn fetch_into(shared: &Shared, new: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn listen(shared: &Shared, folder: &str, all: Plan, music: Vec<Segment>, length: i64) -> Result<Vec<Word>, String> {
+fn listen(shared: &Shared, folder: &str, all: Plan, music: Music, length: i64) -> Result<Vec<Word>, String> {
     { let mut s = shared.lock().unwrap(); s.fetching = false; s.part = 0.0; }
     let broken = || String::from(tr("Phần nhận dạng giọng nói không chạy được", "The speech recognition did not run"));
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -132,7 +132,7 @@ fn listen(shared: &Shared, folder: &str, all: Plan, music: Vec<Segment>, length:
     let s = shared.clone();
     let reader = thread::spawn(move || read(&s, output, length));
     let mut mixer = Mixer::new();
-    mixer.start(&all, Arc::new(music), 0);
+    mixer.start(&all, music.map(Arc::new), 0);
     let total = to_samples(length);
     let (mut sound, mut bytes, mut done) = (vec![0.0f32; 9600], Vec::new(), 0i64);
     while done < total {

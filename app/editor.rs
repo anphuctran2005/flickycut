@@ -19,7 +19,7 @@ use crate::player::{Player, SECOND};
 use crate::project::{joined, Aspect, Project};
 use crate::recent;
 use crate::recent::Recent;
-use crate::sequence::{captions, look, music, placed, plan, Plan};
+use crate::sequence::{captions, empty_music, look, music, placed, plan, Plan};
 use crate::srt;
 use crate::stickers;
 use crate::stickers::StickerFetch;
@@ -143,7 +143,7 @@ enum Dialog { None, Options, Exporting, Captions }
 /// What to do with a file once it has been looked into.
 #[derive(Clone, Copy)]
 /// A file with only sound goes under the clips at `time`, others before clip `at`.
-enum After { Keep, Insert { at: usize, time: i64 }, Layer { time: i64, lane: u32 }, Relink { id: u32 } }
+enum After { Keep, Insert { at: usize, time: i64 }, Layer { time: i64, lane: u32 }, Music { time: i64 }, Relink { id: u32 } }
 
 struct Pictures { media: u32, all: Vec<u64> }
 struct Wave { media: u32, peaks: Vec<u8>, beats: Vec<i64> }
@@ -210,6 +210,8 @@ pub struct Editor {
     sticker_scroll: f32,
     sticker_tex: [u64; 16],
     sticker_fetch: Option<StickerFetch>,
+    /// Active microphone recording: `(wav_path, timeline_start_ticks, started_instant)`.
+    recording: Option<(String, i64, Instant)>,
     /// Temporary effect textures rendered for the current frame, freed at the next frame.
     fx_temps: Vec<u64>,
     /// How the clips look, as the player has it.
@@ -261,7 +263,7 @@ impl Editor {
             loaded: 0, selected: None, layer: None, sound: None, title: None, multi: Vec::new(), copied: Vec::new(), join: None, key: None, side: Side::Files, anim_tab: AnimGroup::Enter, fx_tab: FxGroup::Light,
             title_tab: TitleTab::Style, font_tab: FontTab::Quick, font_scroll: 0.0, sys_fonts: Vec::new(), font_fetch: None,
             screen: Screen::Intro, intro_start: Instant::now(), logo_tex: 0, recents, home_scroll: 0.0,
-            sticker_tab: StickerTab::Builtin, sticker_scroll: 0.0, sticker_tex: [0; 16], sticker_fetch: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
+            sticker_tab: StickerTab::Builtin, sticker_scroll: 0.0, sticker_tex: [0; 16], sticker_fetch: None, recording: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, replacing: false, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
@@ -272,7 +274,7 @@ impl Editor {
     /// Skips Intro and Home (used when files are passed on the CLI or during benchmarks).
     pub fn start_editor(&mut self) { self.screen = Screen::Editor; }
     /// Whether smooth UI animations or the startup intro need continuous 60 fps redraws.
-    pub fn animating(&self) -> bool { self.screen == Screen::Intro || self.canvas.animating() }
+    pub fn animating(&self) -> bool { self.screen == Screen::Intro || self.recording.is_some() || self.canvas.animating() }
     fn remember_recent(&mut self, path: &str) {
         let item = Recent {
             path: String::from(path), name: self.name(), aspect: String::from(self.project.aspect().id()),
@@ -472,7 +474,7 @@ impl Editor {
                     let id = if still { self.project.add_picture(&path, w, h) } else { self.project.add_media(&path, duration, w, h, audio) };
                     if self.project.media.len() > count { self.ask_pictures(count); }
                     if w == 0 {
-                        let into = match after { After::Insert { time, .. } | After::Layer { time, .. } if !self.project.track.clips.is_empty() => Some(time), _ => None };
+                        let into = match after { After::Insert { time, .. } | After::Layer { time, .. } | After::Music { time } if !self.project.track.clips.is_empty() => Some(time), _ => None };
                         match into { Some(t) => self.add_music(id, t), None => self.say(tr("Đã thêm nhạc vào Media. Bấm + để đặt tại đầu phát", "The music is in Media. Press + to put it at the playhead")) }
                         continue;
                     }
@@ -719,6 +721,27 @@ impl Editor {
         self.set_view(c.id, view);
     }
     fn chosen_sound(&self) -> Option<Sound> { let at = self.project.track.sound(self.sound?)?; Some(self.project.track.music[at]) }
+    fn start_record(&mut self) {
+        if self.project.track.clips.is_empty() { self.say(tr("Hãy thêm video vào timeline trước khi ghi âm", "Add a video to the timeline before recording")); return; }
+        let Some(base) = &self.folder else { return };
+        let dir = format!("{}\\recordings", base);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = format!("{}\\rec_{}.wav", dir, recent::now_secs());
+        self.player.set_playing(false);
+        if platform::rec_start(&path) {
+            self.recording = Some((path, to_grid(self.playhead()), Instant::now()));
+        } else {
+            self.say(&format!("{}: {}", tr("Không mở được micro", "Could not open microphone"), platform::last_error()));
+        }
+    }
+    fn stop_record(&mut self) {
+        let Some((path, at, _)) = self.recording.take() else { return };
+        platform::rec_stop();
+        if std::fs::metadata(&path).map(|m| m.len() > 44).unwrap_or(false) {
+            self.look(&path, After::Music { time: at });
+            self.say(tr("Đã ghi âm và chèn vào timeline", "Recorded voiceover added to timeline"));
+        }
+    }
     fn add_music(&mut self, media: u32, time: i64) {
         match self.project.insert_music(media, to_grid(time)) {
             Some(id) => { self.pick(None, Some(id), None); }
@@ -822,7 +845,8 @@ impl Editor {
                     let mut ns = *s;
                     ns.id = self.project.id();
                     let want = if dup { s.end() } else { at_time };
-                    ns.start = room(&temp_music, want, ns.len, 0);
+                    let lane_items: Vec<Sound> = temp_music.iter().filter(|x| x.lane == ns.lane).copied().collect();
+                    ns.start = room(&lane_items, want, ns.len, 0);
                     temp_music.push(ns);
                     last_sound = Some(ns.id);
                     edits.push(Edit::AddSound { sound: ns });
@@ -878,8 +902,16 @@ impl Editor {
         let used = match self.project.track.titles.last() { Some(t) => t.lane + 1, None => 1 };
         match self.drag { Drag::Title { sideways: false, .. } if used < LANES => used + 1, _ => used }
     }
+    /// How many audio lanes are shown (at least 1, up to SOUNDS).
+    fn sound_lanes(&self) -> u32 {
+        self.project.track.music.iter().map(|s| s.lane + 1).max().unwrap_or(1)
+    }
     /// How high the timeline is, before the display's scale.
-    fn foot(&self) -> f32 { let (t, l) = self.steps(); FOOT - LANE + self.lanes() as f32 * t + self.layer_lanes() as f32 * l }
+    fn foot(&self) -> f32 {
+        let (t, l) = self.steps();
+        let extra_s = (self.sound_lanes() - 1) as f32 * 36.0;
+        FOOT - LANE + self.lanes() as f32 * t + self.layer_lanes() as f32 * l + extra_s
+    }
     /// From one lane of titles to the next, and of layers.
     fn steps(&self) -> (f32, f32) {
         let roomy = ROOM + FOOT + (self.lanes() - 1) as f32 * LANE + self.layer_lanes() as f32 * LAYER;
@@ -1170,7 +1202,7 @@ impl Editor {
         let heard = |s: &Vec<crate::sequence::Segment>| s.iter().any(|s| s.sound && s.gain > 0.0);
         let clips = all.runs.iter().any(|r| heard(r));
         let music = music(&self.project);
-        if !clips && !heard(&music) { self.say(tr("Timeline không có tiếng nào để nghe", "The timeline has no sound to listen to")); return; }
+        if !clips && !music.iter().any(|m| heard(m)) { self.say(tr("Timeline không có tiếng nào để nghe", "The timeline has no sound to listen to")); return; }
         let old = self.project.captions();
         self.replacing = old > 0 && match platform::ask_or_cancel(&if crate::lang::is_english() {
             format!("The timeline already has {} automatic captions. Replace them with new ones?\n\nYes: replace them, also those that you have edited.\nNo: keep them and add the new ones on another lane.\n\nTitles that you added yourself are always kept.", old)
@@ -1183,7 +1215,7 @@ impl Editor {
             if !platform::ask(&s) { return; }
         }
         self.player.set_playing(false);
-        self.captions = Some(Captions::start(&folder, all, if clips { Vec::new() } else { music }, self.project.track.duration()));
+        self.captions = Some(Captions::start(&folder, all, if clips { empty_music() } else { music }, self.project.track.duration()));
         self.dialog = Dialog::Captions;
     }
     pub fn captioning(&self) -> bool { self.captions.is_some() }
@@ -2595,6 +2627,20 @@ impl Editor {
         self.volume(r.y, r.w / k);
         self.speed(r.y, r.w / k);
         let right = r.w / k;
+        if let Some((_, _, since)) = &self.recording {
+            let secs = since.elapsed().as_secs();
+            let lvl = platform::rec_level().clamp(0.0, 1.0);
+            let rec_r = b(right - 306.0, 122.0);
+            if self.canvas.button(rec_r, &format!("■ {:02}:{:02}", secs / 60, secs % 60), tr("Dừng ghi âm và chèn vào timeline", "Stop recording and insert into timeline"), true, true) {
+                self.stop_record();
+            }
+            let meter = Rect::new(rec_r.x + 6.0 * k, rec_r.y + rec_r.h - 4.0 * k, (rec_r.w - 12.0 * k) * lvl, 2.5 * k);
+            self.canvas.rect(meter, 0xFF34_C759, 1.0 * k);
+        } else if !(self.sound.is_some() && right < 840.0) {
+            if self.canvas.button(b(right - 254.0, 72.0), tr("● Ghi âm", "● Rec"), tr("Ghi âm giọng nói trực tiếp từ micro", "Record voiceover directly from microphone"), some, false) {
+                self.start_record();
+            }
+        }
         if self.canvas.button(b(right - 176.0, 36.0), "−", tr("Thu nhỏ (Ctrl+lăn chuột)", "Zoom out (Ctrl+mouse wheel)"), some, false) { self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4); }
         if self.canvas.button(b(right - 134.0, 36.0), "+", tr("Phóng to (Ctrl+lăn chuột)", "Zoom in (Ctrl+mouse wheel)"), some, false) { self.zoom_at(self.canvas.w / 2.0, 1.4); }
         if self.canvas.button(b(right - 92.0, 80.0), tr("Vừa khung", "Fit"), tr("Xem cả timeline", "Show the whole timeline"), some, false) { self.fit(); }
@@ -2612,8 +2658,9 @@ impl Editor {
             if x > r.w / k - 20.0 || x < 0.0 { self.scroll += x - 60.0; if self.scroll < 0.0 { self.scroll = 0.0; } }
         }
         self.ruler(Rect::new(body.x, body.y, body.w, 26.0 * k));
-        let base = r.y + r.h - FOOT * k;
-        let mut hit = self.sounds(Rect::new(r.x, base + MUSIC * k, r.w, MUSIC_H * k));
+        let extra_s = (self.sound_lanes() - 1) as f32 * 36.0 * k;
+        let base = r.y + r.h - FOOT * k - extra_s;
+        let mut hit = self.sounds(Rect::new(r.x, base + MUSIC * k, r.w, MUSIC_H * k + extra_s));
         if self.title_lanes() { hit = true; }
         if self.layers() { hit = true; }
         self.clips(Rect::new(r.x, base + CLIPS * k, r.w, 68.0 * k), body, hit);
@@ -2644,14 +2691,20 @@ impl Editor {
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
         if self.canvas.click(grip) { self.drag = Drag::Volume { now: set, line: place }; }
         if let Some(s) = self.chosen_sound() {
+            let rises = s.rise > 0;
             let fades = s.fade > 0;
-            let fx = if tight { 346.0 } else { 462.0 };
-            let fw = if tight { 72.0 } else { 76.0 };
+            let rx = if tight { 338.0 } else { 456.0 };
+            let rw = if tight { 64.0 } else { 68.0 };
+            if self.canvas.button(Rect::new(rx * k, top + 6.0 * k, rw * k, 28.0 * k), tr("To dần", "Fade in"), tr("Âm thanh to dần trong 2 giây đầu", "Fade audio in over its first 2 seconds"), true, rises) {
+                self.project.run(Edit::SetSound { sound: Sound { rise: if rises { 0 } else { FADE }, ..s } });
+            }
+            let fx = rx + rw + 4.0;
+            let fw = if tight { 66.0 } else { 70.0 };
             if self.canvas.button(Rect::new(fx * k, top + 6.0 * k, fw * k, 28.0 * k), tr("Nhỏ dần", "Fade out"), tr("Nhạc nhỏ dần trong 2 giây cuối", "Fade the music out over its last 2 seconds"), true, fades) {
                 self.project.run(Edit::SetSound { sound: Sound { fade: if fades { 0 } else { FADE }, ..s } });
             }
-            let bx = fx + fw + 6.0;
-            let bw = if tight { 74.0 } else { 78.0 };
+            let bx = fx + fw + 4.0;
+            let bw = if tight { 68.0 } else { 72.0 };
             if self.canvas.button(Rect::new(bx * k, top + 6.0 * k, bw * k, 28.0 * k), tr("Bắt nhịp", "Beats"), tr("Hiện vạch nhịp nhạc và hít mép vào nhịp", "Show music beat markers and snap to beats"), true, s.beats) {
                 self.project.run(Edit::SetSound { sound: Sound { beats: !s.beats, ..s } });
             }
@@ -2829,19 +2882,25 @@ impl Editor {
     fn sounds(&mut self, r: Rect) -> bool {
         let k = self.canvas.k;
         if self.project.track.clips.is_empty() { return false; }
-        self.canvas.rect(r, 0xFF1D_1A18, 0.0);
+        let lanes = self.sound_lanes();
+        let row_h = if lanes == 1 { r.h } else { 36.0 * k };
+        for lane in 0..lanes {
+            let rr = Rect::new(r.x, r.y + lane as f32 * row_h, r.w, row_h - if lanes > 1 { 2.0 * k } else { 0.0 });
+            self.canvas.rect(rr, if lane % 2 == 0 { 0xFF1D_1A18 } else { 0xFF19_1614 }, 0.0);
+        }
         if self.project.track.music.is_empty() {
             let x = self.x_of(0) + 8.0 * k;
-            self.canvas.label(tr("Kéo nhạc vào đây", "Drag music here"), 12.0, if x < 8.0 * k { 8.0 * k } else { x }, r.y + r.h / 2.0, r.w, 0xFF70_6A66);
+            self.canvas.label(tr("Kéo nhạc vào đây", "Drag music here"), 12.0, if x < 8.0 * k { 8.0 * k } else { x }, r.y + row_h / 2.0, r.w, 0xFF70_6A66);
         }
         let end = self.project.track.duration();
         let mut hit = false;
         for i in 0..self.project.track.music.len() {
             let mut s = self.project.track.music[i];
             if let Drag::Sound { now, .. } = self.drag { if now.id == s.id { s = now; } }
+            let row = Rect::new(r.x, r.y + s.lane as f32 * row_h, r.w, row_h - if lanes > 1 { 2.0 * k } else { 0.0 });
             let (x0, x1) = (self.x_of(s.start), self.x_of(s.end()));
             if x1 < 0.0 || x0 > r.w { continue; }
-            let box_ = Rect::new(x0 + 1.0, r.y + 2.0 * k, x1 - x0 - 2.0, r.h - 4.0 * k);
+            let box_ = Rect::new(x0 + 1.0, row.y + 2.0 * k, x1 - x0 - 2.0, row.h - 4.0 * k);
             let (name, missing) = match self.project.find(s.media) { Some(m) => (String::from(m.name()), m.missing), None => continue };
             let chosen = self.sound == Some(s.id) || self.is_picked(Pick::Sound(s.id));
             if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), ACCENT, 7.0 * k); }
@@ -2858,8 +2917,13 @@ impl Editor {
                 for w in self.waves.iter() {
                     if w.media == s.media { for i in a..if b > a { b } else { a + 1 } { if i < w.peaks.len() && w.peaks[i] > p { p = w.peaks[i]; } } }
                 }
-                let left = (if s.end() < end { s.end() } else { end }) - self.time_at(x);
-                let h = p as f32 / 255.0 * if left < s.fade { if left > 0 { gain * (left as f64 / s.fade as f64) as f32 } else { 0.0 } } else { gain };
+                let now_t = self.time_at(x);
+                let into = now_t - s.start;
+                let left = (if s.end() < end { s.end() } else { end }) - now_t;
+                let mut g = gain;
+                if into < s.rise { g *= if into > 0 { (into as f64 / s.rise as f64) as f32 } else { 0.0 }; }
+                if left < s.fade { g *= if left > 0 { (left as f64 / s.fade as f64) as f32 } else { 0.0 }; }
+                let h = p as f32 / 255.0 * g;
                 let h = if h > 1.0 { tall } else { h.sqrt() * tall };
                 if h >= 1.0 { self.canvas.rect(Rect::new(x, box_.y + box_.h - 2.0 * k - h, 2.0 * k, h), 0xFFA8_C060, 0.0); }
                 x += step;
@@ -2886,7 +2950,7 @@ impl Editor {
                 self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), 0xB017_1513, 0.0);
             }
             if chosen {
-                for x in [box_.x, box_.x + box_.w - 5.0 * k] { self.canvas.rect(Rect::new(x, r.y + 12.0 * k, 5.0 * k, r.h - 24.0 * k), TEXT, 2.0 * k); }
+                for x in [box_.x, box_.x + box_.w - 5.0 * k] { self.canvas.rect(Rect::new(x, row.y + 8.0 * k, 5.0 * k, row.h - 16.0 * k), TEXT, 2.0 * k); }
             }
             if !self.canvas.over(r) || !box_.has(self.canvas.mx, self.canvas.my) { continue; }
             let mx = self.canvas.mx;
@@ -2952,14 +3016,14 @@ impl Editor {
         }
     }
     fn dragged_sound(&self, old: Sound, part: Part, by: i64) -> Sound {
-        let all = &self.project.track.music;
-        let at = match self.project.track.sound(old.id) { Some(i) => i, None => return old };
-        let (low, high) = around(all, at);
+        let all = self.project.track.sound_lane(old.lane);
+        let at = match all.iter().position(|s| s.id == old.id) { Some(i) => i, None => return old };
+        let (low, high) = around(&all, at);
         let first = if low > old.start - old.from { low } else { old.start - old.from };
         let whole = match self.project.find(old.media) { Some(m) => old.start + m.duration - old.from, None => old.end() };
         let (start, len) = self.stretched((old.start, old.len), part, by, first, if whole < high { whole } else { high });
         match part {
-            Part::Middle => Sound { start: room(all, start, len, old.id), ..old },
+            Part::Middle => Sound { start: room(&all, start, len, old.id), ..old },
             _ => Sound { start, len, from: old.from + start - old.start, ..old },
         }
     }
@@ -3577,6 +3641,7 @@ impl Editor {
 }
 impl Drop for Editor {
     fn drop(&mut self) {
+        if self.recording.is_some() { platform::rec_stop(); }
         for t in self.fx_temps.drain(..) { platform::free_texture(t); }
         if self.logo_tex != 0 { platform::free_texture(self.logo_tex); }
         for t in self.sticker_tex { if t != 0 { platform::release(t); } }

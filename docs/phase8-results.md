@@ -25,3 +25,14 @@
 - **Biên dịch:** `0` lỗi, `0` cảnh báo.
 - **Test tự động:** `out\test_logic.exe` (`logic ok`, kiểm tra `Edit::Batch` apply/undo/redo và rollback khi 1 mục lỗi).
 - **Cửa sổ thật (`tests\drive.ps1`):** kiểm chứng `Ctrl+D` nhân đôi clip trên timeline kèm toast `"Đã nhân đôi"`.
+
+## Phần 3 — Nhiều đường tiếng (4 đường), To dần đầu (`rise`) & Ghi âm Voiceover
+
+- **WASAPI Capture (`FC_ABI = 18`, `platform/audio.cpp`):** `fc_rec_start`, `fc_rec_level`, `fc_rec_stop` thu trực tiếp từ micro mặc định Windows (tự động chuyển đổi sang PCM 16-bit 48 kHz stereo bằng `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`) ghi chuẩn `.wav`, 0 thư viện ngoài.
+- **4 đường tiếng (`SOUNDS = 4`) & To dần đầu (`rise`):** mở rộng `Sound` với `lane` (`0..3`) và `rise` (`0..=FADE*30`), lưu/mở tương thích ngược hoàn toàn v1–17; `Mixer` trộn đồng thời `[Voice; SOUNDS]` (đường trống không tốn CPU/RAM).
+- **UI (`app/editor.rs`):** tự mở rộng thêm đường tiếng khi xếp chồng, nút **To dần** cạnh **Nhỏ dần** và **Bắt nhịp** (sóng âm trên timeline hiển thị đúng cả to dần đầu & nhỏ dần cuối), nút **● Ghi âm** kèm đồng hồ + thanh mức micro trực tiếp, bấm dừng tự chèn `.wav` vào đường tiếng trống tại đầu phát.
+
+### Số đo kiểm chứng (Phần 3)
+- **Biên dịch:** `0` lỗi, `0` cảnh báo.
+- **Test tự động:** `out\test_logic.exe` (`logic ok`, kiểm tra 4 đường tiếng, tách clip giữ `rise` đầu / `fade` cuối, lưu/mở), `out\test_engine.exe music` (`engine ok`, xác minh mẫu âm thanh `rise` tăng tuyến tính chuẩn sai số `< 1e-5` và cộng 2 đường tiếng chính xác).
+- **Cửa sổ thật (`tests\drive.ps1`):** kiểm chứng nút **● Ghi âm** và sóng âm ở cả `1280×800` và `760×672`.

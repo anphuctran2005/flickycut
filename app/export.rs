@@ -5,9 +5,9 @@ use crate::lang::tr;
 use crate::platform;
 use crate::platform::Quad;
 use crate::player::{drop_pic, SECOND};
-use crate::sequence::{duration, Caption, Pic, Plan, Segment, RUNS};
+use crate::sequence::{duration, Caption, Music, Pic, Plan, Segment, RUNS};
 use crate::source::Source;
-use crate::timeline::from_100ns;
+use crate::timeline::{from_100ns, SOUNDS};
 use crate::title::Titles;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -27,18 +27,18 @@ struct Progress { done: i64, total: i64, cancel: bool, hardware: bool, outcome: 
 
 pub struct Export { progress: Arc<Mutex<Progress>>, thread: Option<JoinHandle<()>> }
 impl Export {
-    pub fn start(all: Plan, music: Vec<Segment>, captions: Vec<Caption>, path: &str, size: Size) -> Export {
+    pub fn start(all: Plan, music: Music, captions: Vec<Caption>, path: &str, size: Size) -> Export {
         let threads = match thread::available_parallelism() { Ok(n) => n.get(), Err(_) => 1 };
         Export::start_with(all, music, captions, path, size, helpers(threads, platform::memory().free))
     }
     /// The same, with that many layers decoded by the processor.
-    pub fn start_with(all: Plan, music: Vec<Segment>, captions: Vec<Caption>, path: &str, size: Size, cpu: usize) -> Export {
+    pub fn start_with(all: Plan, music: Music, captions: Vec<Caption>, path: &str, size: Size, cpu: usize) -> Export {
         let progress = Arc::new(Mutex::new(Progress { done: 0, total: 1, cancel: false, hardware: true, outcome: Outcome::Running }));
         let p = progress.clone();
         let path = String::from(path);
         let thread = Some(thread::spawn(move || {
             let part = format!("{}.part", path);
-            let mut outcome = write(all, Arc::new(music), &captions, &part, size, cpu, &p);
+            let mut outcome = write(all, music.map(Arc::new), &captions, &part, size, cpu, &p);
             if outcome == Outcome::Done {
                 if let Err(e) = std::fs::rename(&part, &path) { outcome = Outcome::Failed(format!("{}: {}", tr("Không ghi được file", "Could not write the file"), e)); }
             }
@@ -74,7 +74,7 @@ pub fn on_cpu(all: &Plan, most: usize) -> [bool; RUNS] {
     }
     on
 }
-fn write(all: Plan, music: Arc<Vec<Segment>>, captions: &Vec<Caption>, part: &str, size: Size, cpu: usize, progress: &Arc<Mutex<Progress>>) -> Outcome {
+fn write(all: Plan, music: [Arc<Vec<Segment>>; SOUNDS], captions: &Vec<Caption>, part: &str, size: Size, cpu: usize, progress: &Arc<Mutex<Progress>>) -> Outcome {
     let fps = size.fps as i64;
     let total = (duration(&all.runs[0]) * fps + SECOND - 1) / SECOND;
     progress.lock().unwrap().total = if total > 0 { total } else { 1 };

@@ -4,8 +4,9 @@
 use crate::mixer::Mixer;
 use crate::platform;
 use crate::platform::Quad;
-use crate::sequence::{duration, Pic, Plan, Segment, RUNS};
+use crate::sequence::{duration, Music, Pic, Plan, Segment, RUNS};
 use crate::source::Source;
+use crate::timeline::SOUNDS;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -29,7 +30,7 @@ struct Run {
 }
 struct State {
     all: Plan,
-    music: Arc<Vec<Segment>>,
+    music: [Arc<Vec<Segment>>; SOUNDS],
     serial: u64,
     target: i64,
     playing: bool,
@@ -68,7 +69,7 @@ impl Player {
     pub fn new() -> Player {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                all: Plan::new(), music: Arc::new(Vec::new()), serial: 1, target: 0, playing: false, quit: false,
+                all: Plan::new(), music: std::array::from_fn(|_| Arc::new(Vec::new())), serial: 1, target: 0, playing: false, quit: false,
                 runs: std::array::from_fn(|_| Run { pics: VecDeque::new(), passing: None, serial: 0 }),
                 audio_serial: 0, audio_base: 0,
             }),
@@ -89,13 +90,13 @@ impl Player {
         }
     }
     /// Plays another timeline from `time` on, still playing if it was.
-    pub fn load(&mut self, all: Plan, music: Vec<Segment>, time: i64) {
+    pub fn load(&mut self, all: Plan, music: Music, time: i64) {
         self.duration = duration(&all.runs[0]);
         if let Some(last) = (2..RUNS).rev().find(|r| !all.runs[*r].is_empty()) { self.read(last + 1); }
         {
             let mut s = self.shared.state.lock().unwrap();
             s.all = all;
-            s.music = Arc::new(music);
+            s.music = music.map(Arc::new);
         }
         self.seek(time);
     }

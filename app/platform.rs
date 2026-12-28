@@ -104,6 +104,9 @@ unsafe extern "C" {
     fn fc_audio_reset() -> i32;
     fn fc_audio_position(time: *mut i64) -> i32;
     fn fc_audio_close();
+    fn fc_rec_start(path: *const u8, len: usize) -> i32;
+    fn fc_rec_level(peak: *mut f32) -> i32;
+    fn fc_rec_stop() -> i32;
 }
 
 const PATH_CAP: usize = 98304;
@@ -114,7 +117,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 17 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 18 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -453,3 +456,6 @@ pub fn audio_position() -> i64 {
     t
 }
 pub fn audio_close() { unsafe { fc_audio_close() } }
+pub fn rec_start(path: &str) -> bool { unsafe { fc_rec_start(path.as_ptr(), path.len()) == 0 } }
+pub fn rec_level() -> f32 { let mut p = 0.0f32; unsafe { fc_rec_level(&mut p); } p }
+pub fn rec_stop() { unsafe { fc_rec_stop(); } }

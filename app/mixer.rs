@@ -4,24 +4,25 @@
 use crate::platform::Media;
 use crate::sequence::{Plan, Segment, RUNS};
 use crate::stretch::{Input, Stretch};
+use crate::timeline::SOUNDS;
 use std::sync::Arc;
 
 const CHUNK: usize = 4800;
 /// 50 ms. A decoder's first packet after a seek is wrong without the one before, so begin early and drop that.
 const EARLY: i64 = 2400;
 
-pub struct Mixer { runs: [Voice; RUNS], music: Voice, part: Vec<f32> }
+pub struct Mixer { runs: [Voice; RUNS], music: [Voice; SOUNDS], part: Vec<f32> }
 impl Mixer {
-    pub fn new() -> Mixer { Mixer { runs: std::array::from_fn(|_| Voice::new()), music: Voice::new(), part: Vec::new() } }
-    pub fn start(&mut self, clips: &Plan, music: Arc<Vec<Segment>>, sample: i64) {
+    pub fn new() -> Mixer { Mixer { runs: std::array::from_fn(|_| Voice::new()), music: std::array::from_fn(|_| Voice::new()), part: Vec::new() } }
+    pub fn start(&mut self, clips: &Plan, music: [Arc<Vec<Segment>>; SOUNDS], sample: i64) {
         for r in 0..RUNS { self.runs[r].start(clips.runs[r].clone(), sample); }
-        self.music.start(music, sample);
+        for (v, m) in self.music.iter_mut().zip(music) { v.start(m, sample); }
     }
     /// Fills `out[..frames * 2]`, past the end too.
     pub fn fill(&mut self, out: &mut Vec<f32>, frames: usize) {
         let [first, others @ ..] = &mut self.runs;
         first.fill(out, frames);
-        for v in others.iter_mut().chain([&mut self.music]) {
+        for v in others.iter_mut().chain(self.music.iter_mut()) {
             if v.all.is_empty() { continue; }
             if self.part.len() < frames * 2 { self.part.resize(frames * 2, 0.0); }
             v.fill(&mut self.part, frames);

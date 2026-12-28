@@ -30,6 +30,8 @@ pub const MAX_TITLE: usize = 1000;
 pub const LANES: u32 = 3;
 /// How many clips may lie over the main ones at once, each on a lane of its own.
 pub const LAYERS: u32 = 4;
+/// How many audio/music lanes may play simultaneously (BGM + voiceover + SFX).
+pub const SOUNDS: usize = 4;
 /// Titles and pictures are placed in units of a 10,000th of the frame, and pictures cropped in as many of themselves.
 pub const WHOLE: i32 = 10_000;
 /// A picture is a file that stands still for a day. A clip of it begins in the middle, so that both its ends can be pulled.
@@ -146,15 +148,20 @@ pub struct Sound {
     pub len: i64,
     pub muted: bool,
     pub volume: u32,
+    /// The length of the start that fades in, or 0.
+    pub rise: i64,
     /// The length of the end that fades out, or 0.
     pub fade: i64,
+    /// Audio lane 0..SOUNDS.
+    pub lane: u32,
     /// Whether detected beat markers are shown and snapped to on the timeline.
     pub beats: bool,
 }
 impl Sound {
     pub fn end(&self) -> i64 { self.start + self.len }
     fn valid(&self) -> bool {
-        self.start >= 0 && self.from >= 0 && self.len >= MIN_LEN && self.volume <= MAX_VOLUME && self.fade >= 0 && self.fade <= FADE * 30
+        self.start >= 0 && self.from >= 0 && self.len >= MIN_LEN && self.volume <= MAX_VOLUME
+            && self.rise >= 0 && self.rise <= FADE * 30 && self.fade >= 0 && self.fade <= FADE * 30 && (self.lane as usize) < SOUNDS
     }
 }
 
@@ -413,6 +420,7 @@ impl Track {
     pub fn clip(&self, id: u32) -> Option<&Clip> { self.clips.iter().chain(self.layers.iter().map(|l| &l.clip)).find(|c| c.id == id) }
 
     pub fn sound(&self, id: u32) -> Option<usize> { self.music.iter().position(|s| s.id == id) }
+    pub fn sound_lane(&self, lane: u32) -> Vec<Sound> { self.music.iter().filter(|s| s.lane == lane).copied().collect() }
     pub fn title(&self, id: u32) -> Option<usize> { self.titles.iter().position(|s| s.id == id) }
     pub fn lane(&self, lane: u32) -> Vec<Title> { self.titles.iter().filter(|t| t.lane == lane).cloned().collect() }
     pub fn layer(&self, id: u32) -> Option<usize> { self.layers.iter().position(|l| l.clip.id == id) }
@@ -428,7 +436,8 @@ impl Track {
     }
     fn put(&mut self, sound: Sound) -> bool {
         if !sound.valid() { return false; }
-        match place(&self.music, &sound) { Some(at) => { self.music.insert(at, sound); true } None => false }
+        let below = self.music.iter().take_while(|s| s.lane < sound.lane).count();
+        match place(&self.sound_lane(sound.lane), &sound) { Some(at) => { self.music.insert(below + at, sound); true } None => false }
     }
 
     /// Applies an edit and returns the one that undoes it. An edit that makes no sense changes nothing.
@@ -546,14 +555,14 @@ impl Track {
                 if offset < MIN_LEN || old.len - offset < MIN_LEN || self.sound(new).is_some() { return None; }
                 self.music[at].len = offset;
                 self.music[at].fade = 0; // it goes on in the second part
-                self.music.insert(at + 1, Sound { id: new, start: old.start + offset, from: old.from + offset, len: old.len - offset, ..old });
+                self.music.insert(at + 1, Sound { id: new, start: old.start + offset, from: old.from + offset, len: old.len - offset, rise: 0, ..old });
                 Some(Edit::JoinSound { id })
             }
             Edit::JoinSound { id } => {
                 let at = self.sound(id)?;
                 if at + 1 >= self.music.len() { return None; }
                 let (a, b) = (self.music[at], self.music[at + 1]);
-                if a.media != b.media || a.end() != b.start || a.from + a.len != b.from { return None; }
+                if a.lane != b.lane || a.media != b.media || a.end() != b.start || a.from + a.len != b.from { return None; }
                 self.music.remove(at + 1);
                 self.music[at].len = a.len + b.len;
                 self.music[at].fade = b.fade;
