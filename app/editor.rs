@@ -20,6 +20,8 @@ use crate::project::{joined, Project};
 use crate::recent;
 use crate::recent::Recent;
 use crate::sequence::{captions, look, music, placed, plan, Plan};
+use crate::stickers;
+use crate::stickers::StickerFetch;
 use crate::timeline::*;
 use crate::title::Titles;
 use crate::words::{even_words, lines};
@@ -75,7 +77,9 @@ enum Drag {
 enum How { Move, Scale, Turn, Slider(usize), Crop(u32) }
 /// What is in place of the files while a clip is selected.
 #[derive(Clone, Copy, PartialEq)]
-enum Side { Files, Colors, Picture, Crop, Curve, Motion, Effects }
+enum Side { Files, Colors, Picture, Crop, Curve, Motion, Effects, Stickers }
+#[derive(Clone, Copy, PartialEq)]
+enum StickerTab { Builtin, More }
 #[derive(Clone, Copy, PartialEq)]
 enum TitleTab { Style, Decor, Motion, Fonts }
 #[derive(Clone, Copy, PartialEq)]
@@ -193,6 +197,10 @@ pub struct Editor {
     logo_tex: u64,
     recents: Vec<Recent>,
     home_scroll: f32,
+    sticker_tab: StickerTab,
+    sticker_scroll: f32,
+    sticker_tex: [u64; 16],
+    sticker_fetch: Option<StickerFetch>,
     /// Temporary effect textures rendered for the current frame, freed at the next frame.
     fx_temps: Vec<u64>,
     /// How the clips look, as the player has it.
@@ -243,7 +251,8 @@ impl Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
             loaded: 0, selected: None, layer: None, sound: None, title: None, join: None, key: None, side: Side::Files, anim_tab: AnimGroup::Enter, fx_tab: FxGroup::Light,
             title_tab: TitleTab::Style, font_tab: FontTab::Quick, font_scroll: 0.0, sys_fonts: Vec::new(), font_fetch: None,
-            screen: Screen::Intro, intro_start: Instant::now(), logo_tex: 0, recents, home_scroll: 0.0, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
+            screen: Screen::Intro, intro_start: Instant::now(), logo_tex: 0, recents, home_scroll: 0.0,
+            sticker_tab: StickerTab::Builtin, sticker_scroll: 0.0, sticker_tex: [0; 16], sticker_fetch: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, replacing: false, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
@@ -312,7 +321,7 @@ impl Editor {
             let id = self.project.media[i].id;
             let near = match self.project.beside.iter().find(|b| b.0 == id) { Some(b) => joined(&folder, &b.1), None => None };
             if let Some(p) = near { if std::fs::metadata(&p).is_ok() { self.project.media[i].path = p; } }
-            if std::fs::metadata(&self.project.media[i].path).is_err() {
+            if !self.project.media[i].path.starts_with("sticker:") && std::fs::metadata(&self.project.media[i].path).is_err() {
                 // The project may have been moved together with its files.
                 match moved_with(&folder, &self.project.media[i].path) {
                     Some(p) => self.project.media[i].path = p,
@@ -342,6 +351,7 @@ impl Editor {
         self.fx_temps.clear();
         self.canvas.forget();
         self.logo_tex = 0;
+        self.sticker_tex = [0; 16];
         self.titles = Titles::new();
         self.waves.retain(|w| !w.peaks.is_empty()); // the others are asked for again
         let mut there = false;
@@ -1108,6 +1118,15 @@ impl Editor {
                 fonts::Outcome::Running => {}
             }
         }
+        let st_out = match &self.sticker_fetch { Some(f) => { dirty = true; f.outcome() } None => stickers::Outcome::Running };
+        if st_out != stickers::Outcome::Running {
+            self.sticker_fetch = None;
+            match st_out {
+                stickers::Outcome::Done(path) => { self.place_sticker_file(&path); }
+                stickers::Outcome::Failed(why) => self.say(&why),
+                stickers::Outcome::Running => {}
+            }
+        }
         let title = format!("{}{} - FlickyCut", self.name(), if self.unsaved() { "*" } else { "" });
         if title != self.heading { platform::set_title(&title); self.heading = title; }
         dirty
@@ -1134,7 +1153,7 @@ impl Editor {
         self.preview(Rect::new(side, bar, w - side, h - bar - foot));
         self.field = Rect::new(0.0, 0.0, 0.0, 0.0);
         let panel = Rect::new(0.0, bar, side, h - bar - foot);
-        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else { match (self.chosen_clip(), self.side) { (Some(c), Side::Colors) => self.color_panel(panel, c), (Some(c), Side::Picture) => self.pose_panel(panel, c), (Some(c), Side::Crop) => self.crop_panel(panel, c), (Some(c), Side::Curve) => self.curve_panel(panel, c), (Some(c), Side::Motion) => self.motion_panel(panel, c), (Some(c), Side::Effects) => self.fx_panel(panel, c), _ => self.media(panel) } }
+        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else if self.side == Side::Stickers { self.sticker_panel(panel); } else { match (self.chosen_clip(), self.side) { (Some(c), Side::Colors) => self.color_panel(panel, c), (Some(c), Side::Picture) => self.pose_panel(panel, c), (Some(c), Side::Crop) => self.crop_panel(panel, c), (Some(c), Side::Curve) => self.curve_panel(panel, c), (Some(c), Side::Motion) => self.motion_panel(panel, c), (Some(c), Side::Effects) => self.fx_panel(panel, c), _ => self.media(panel) } }
         self.timeline(Rect::new(0.0, h - foot, w, foot));
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
@@ -2222,6 +2241,95 @@ impl Editor {
         self.player.set_playing(false);
     }
 
+    fn place_sticker_builtin(&mut self, id: u32) {
+        if self.project.track.clips.is_empty() { self.say(tr("Hãy thêm video vào timeline trước", "Add a video to the timeline first")); return; }
+        let media = self.project.add_picture(&format!("sticker:{}", id), 512, 512);
+        self.ask_pictures(self.project.media.iter().position(|m| m.id == media).unwrap());
+        let t = self.playhead();
+        if let Some(lid) = self.project.insert_layer(media, t, 0) {
+            if let Some(at) = self.project.track.layer(lid) {
+                let mut l = self.project.track.layers[at].clone();
+                l.clip.view.pose.scale = 30;
+                self.project.run(Edit::SetLayer { layer: l });
+            }
+            self.pick_layer(lid);
+            self.side = Side::Picture;
+        } else { self.say(tr("Không còn chỗ trên các đường lớp đè", "No room on the overlay lanes")); }
+    }
+    fn place_sticker_file(&mut self, path: &str) {
+        if self.project.track.clips.is_empty() { self.say(tr("Hãy thêm video vào timeline trước", "Add a video to the timeline first")); return; }
+        let media = self.project.add_picture(path, 512, 512);
+        self.ask_pictures(self.project.media.iter().position(|m| m.id == media).unwrap());
+        let t = self.playhead();
+        if let Some(lid) = self.project.insert_layer(media, t, 0) {
+            if let Some(at) = self.project.track.layer(lid) {
+                let mut l = self.project.track.layers[at].clone();
+                l.clip.view.pose.scale = 30;
+                self.project.run(Edit::SetLayer { layer: l });
+            }
+            self.pick_layer(lid);
+            self.side = Side::Picture;
+        } else { self.say(tr("Không còn chỗ trên các đường lớp đè", "No room on the overlay lanes")); }
+    }
+    /// Two-tier sticker picker: 16 built-in Direct2D vector stickers + optional on-demand Fluent UI Emoji (MIT).
+    fn sticker_panel(&mut self, r: Rect) {
+        let k = self.canvas.k;
+        self.canvas.rect(r, PANEL, 0.0);
+        self.canvas.label("Sticker", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 120.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.side = Side::Files; return; }
+        let b = |i: usize, of: usize, y: f32, h: f32| {
+            let w = (r.w - 24.0 * k - 4.0 * k * (of - 1) as f32) / of as f32;
+            Rect::new(r.x + 12.0 * k + i as f32 * (w + 4.0 * k), r.y + y * k, w, h * k)
+        };
+        if self.canvas.button(b(0, 2, 42.0, 24.0), tr("Sẵn có (16)", "Built-in (16)"), "", true, self.sticker_tab == StickerTab::Builtin) { self.sticker_tab = StickerTab::Builtin; self.sticker_scroll = 0.0; }
+        if self.canvas.button(b(1, 2, 42.0, 24.0), tr("Tải thêm (3D)", "More (3D MIT)"), "", true, self.sticker_tab == StickerTab::More) { self.sticker_tab = StickerTab::More; self.sticker_scroll = 0.0; }
+        match self.sticker_tab {
+            StickerTab::Builtin => {
+                for i in 0..16 {
+                    if self.sticker_tex[i] == 0 {
+                        if let Some(f) = platform::sticker(i as u32, 128) { self.sticker_tex[i] = f.tex; }
+                    }
+                    let cell = b(i % 4, 4, 72.0 + (i / 4) as f32 * 56.0, 52.0);
+                    let (vn, en) = stickers::BUILTIN[i];
+                    let (clicked, _) = self.canvas.card(&format!("st{}", i), cell, 8.0 * k, false);
+                    let pad = 6.0 * k;
+                    let sz = (cell.w - pad * 2.0).min(cell.h - pad * 2.0);
+                    let icon = Rect::new(cell.x + (cell.w - sz) / 2.0, cell.y + (cell.h - sz) / 2.0, sz, sz);
+                    self.canvas.sprite(self.sticker_tex[i], icon, 1.0);
+                    self.canvas.tip(cell, tr(vn, en));
+                    if clicked { self.place_sticker_builtin(i as u32); return; }
+                }
+            }
+            StickerTab::More => {
+                let list_area = Rect::new(r.x + 12.0 * k, r.y + 72.0 * k, r.w - 24.0 * k, (r.h - 80.0 * k).max(60.0 * k));
+                let row_h = 28.0 * k;
+                let total = stickers::EXTRAS.len() as f32 * row_h;
+                let max_s = (total - list_area.h).max(0.0);
+                if self.canvas.over(list_area) && self.canvas.wheel != 0.0 { self.sticker_scroll = limit(self.sticker_scroll - self.canvas.wheel * 48.0 * k, 0.0, max_s); }
+                let first = (self.sticker_scroll / row_h).floor() as usize;
+                let count = (list_area.h / row_h).ceil() as usize + 1;
+                for idx in first..(first + count).min(stickers::EXTRAS.len()) {
+                    let y = list_area.y + idx as f32 * row_h - self.sticker_scroll;
+                    if y < list_area.y - 2.0 * k || y + row_h - 4.0 * k > list_area.y + list_area.h + 2.0 * k { continue; }
+                    let extra = &stickers::EXTRAS[idx];
+                    let have = self.folder.as_ref().is_some_and(|d| stickers::has(d, extra));
+                    let busy = self.sticker_fetch.as_ref().is_some_and(|f| f.file == extra.file);
+                    let name = tr(extra.vn, extra.en);
+                    let label = if busy { format!("…  {}", name) } else if have { format!("✓  {}", name) } else { format!("↓  {}", name) };
+                    let cell = Rect::new(list_area.x, y, list_area.w, row_h - 3.0 * k);
+                    let tip = if have { tr("Đã tải sẵn (Fluent UI Emoji, MIT)", "Downloaded (Fluent UI Emoji, MIT)") } else { tr("Bấm để tải theo nhu cầu (Fluent UI Emoji, MIT)", "Click to download on demand (Fluent UI Emoji, MIT)") };
+                    if self.canvas.button(cell, &label, tip, self.sticker_fetch.is_none() || have, false) {
+                        if have {
+                            if let Some(d) = self.folder.clone() { self.place_sticker_file(&stickers::path(&d, extra)); return; }
+                        } else if let Some(d) = self.folder.clone() {
+                            self.sticker_fetch = Some(StickerFetch::start(&d, extra));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn media(&mut self, r: Rect) {
         let k = self.canvas.k;
         let (tw, th, step) = (128.0 * k, 72.0 * k, 112.0 * k);
@@ -2271,9 +2379,11 @@ impl Editor {
         }
         // Over what scrolled under it.
         self.canvas.rect(Rect::new(r.x, r.y, r.w, 48.0 * k), PANEL, 0.0);
-        self.canvas.label(if self.waiting.is_empty() { "Media" } else { tr("Đang đọc…", "Reading…") }, 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 90.0 * k, TEXT);
-        if self.canvas.button(Rect::new(r.x + r.w - 184.0 * k, r.y + 10.0 * k, 72.0 * k, 28.0 * k), tr("+ Chữ", "+ Title"), tr("Thêm chữ tại đầu phát", "Add a title at the playhead"), !self.project.track.clips.is_empty(), false) { self.add_title(); }
-        if self.canvas.button(Rect::new(r.x + r.w - 104.0 * k, r.y + 10.0 * k, 92.0 * k, 28.0 * k), tr("+ Thêm", "+ Add"), tr("Thêm video, ảnh, nhạc (Ctrl+I)", "Add videos, pictures or music (Ctrl+I)"), true, false) {
+        self.canvas.label(if self.waiting.is_empty() { "Media" } else { tr("Đang đọc…", "Reading…") }, 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 54.0 * k, TEXT);
+        let has_clips = !self.project.track.clips.is_empty();
+        if self.canvas.button(Rect::new(r.x + 68.0 * k, r.y + 10.0 * k, 64.0 * k, 28.0 * k), tr("+ Chữ", "+ Title"), tr("Thêm chữ tại đầu phát", "Add a title at the playhead"), has_clips, false) { self.add_title(); }
+        if self.canvas.button(Rect::new(r.x + 136.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), "Sticker", tr("Thêm nhãn dán tại đầu phát", "Add a sticker at the playhead"), has_clips, false) { self.side = Side::Stickers; }
+        if self.canvas.button(Rect::new(r.x + 208.0 * k, r.y + 10.0 * k, 72.0 * k, 28.0 * k), tr("+ Thêm", "+ Add"), tr("Thêm video, ảnh, nhạc (Ctrl+I)", "Add videos, pictures or music (Ctrl+I)"), true, false) {
             let all = platform::open_videos();
             self.add_files(all, None, 0);
         }
@@ -3273,6 +3383,7 @@ impl Drop for Editor {
     fn drop(&mut self) {
         for t in self.fx_temps.drain(..) { platform::free_texture(t); }
         if self.logo_tex != 0 { platform::free_texture(self.logo_tex); }
+        for t in self.sticker_tex { if t != 0 { platform::release(t); } }
     }
 }
 

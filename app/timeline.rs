@@ -29,7 +29,7 @@ pub const MAX_TITLE: usize = 1000;
 /// Titles on different lanes may be on at once.
 pub const LANES: u32 = 3;
 /// How many clips may lie over the main ones at once, each on a lane of its own.
-pub const LAYERS: u32 = 2;
+pub const LAYERS: u32 = 4;
 /// Titles and pictures are placed in units of a 10,000th of the frame, and pictures cropped in as many of themselves.
 pub const WHOLE: i32 = 10_000;
 /// A picture is a file that stands still for a day. A clip of it begins in the middle, so that both its ends can be pulled.

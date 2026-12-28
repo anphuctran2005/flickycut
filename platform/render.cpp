@@ -936,6 +936,169 @@ FC_API int32_t fc_logo_raster(uint32_t size, uint64_t* tex) {
     return *tex ? FC_OK : FC_BUSY;
 }
 
+FC_API int32_t fc_sticker_raster(uint32_t id, uint32_t size, FcFrame* out) {
+    *out = {};
+    if (id >= 16 || size < 32 || size > 1024 || !g_dev || !g_d2d || !g_dw) return FC_FAIL;
+    HRESULT hr;
+    D3D11_TEXTURE2D_DESC d{size, size, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    Com<ID3D11Texture2D> t;
+    Com<ID3D11ShaderResourceView> v;
+    Com<IDXGISurface> surf;
+    Com<ID2D1RenderTarget> rt;
+    if (FAILED(hr = g_dev->CreateTexture2D(&d, nullptr, t.put()))) return fail("sticker tex", hr);
+    if (FAILED(hr = g_dev->CreateShaderResourceView(t.p, nullptr, v.put()))) return fail("sticker view", hr);
+    if (FAILED(hr = t.as(surf))) return fail("sticker surf", hr);
+    GpuLock g;
+    D2D1_RENDER_TARGET_PROPERTIES p{D2D1_RENDER_TARGET_TYPE_DEFAULT, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED},
+        96, 96, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT};
+    if (FAILED(hr = g_d2d->CreateDxgiSurfaceRenderTarget(surf.p, &p, rt.put()))) return fail("sticker rt", hr);
+    rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    float s = (float)size, h = s * 0.5f;
+    auto pt = [&](float nx, float ny) { return D2D1_POINT_2F{h + nx * h, h + ny * h}; };
+    auto brush = [&](float r, float gr, float b, float a = 1.f) {
+        Com<ID2D1SolidColorBrush> br;
+        D2D1_COLOR_F c{r, gr, b, a};
+        rt->CreateSolidColorBrush(&c, nullptr, br.put());
+        return br;
+    };
+    Com<ID2D1StrokeStyle> rcap;
+    D2D1_STROKE_STYLE_PROPERTIES sp{}; sp.startCap = sp.endCap = D2D1_CAP_STYLE_ROUND; sp.lineJoin = D2D1_LINE_JOIN_ROUND;
+    g_d2d->CreateStrokeStyle(&sp, nullptr, 0, rcap.put());
+    auto poly = [&](const std::vector<D2D1_POINT_2F>& pts, ID2D1Brush* fill, ID2D1Brush* stroke, float sw) {
+        Com<ID2D1PathGeometry> g0; Com<ID2D1GeometrySink> sk;
+        if (FAILED(g_d2d->CreatePathGeometry(g0.put())) || FAILED(g0->Open(sk.put()))) return;
+        sk->BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+        for (size_t i = 1; i < pts.size(); i++) sk->AddLine(pts[i]);
+        sk->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sk->Close();
+        if (fill) rt->FillGeometry(g0.p, fill);
+        if (stroke && sw > 0) rt->DrawGeometry(g0.p, stroke, sw, rcap.p);
+    };
+    auto badge = [&](const wchar_t* txt, float r, float gr, float b) {
+        auto bg = brush(r, gr, b), wh = brush(1, 1, 1), dk = brush(0.08f, 0.08f, 0.08f, 0.45f);
+        D2D1_ROUNDED_RECT sh{{s * 0.09f, s * 0.28f, s * 0.93f, s * 0.76f}, s * 0.16f, s * 0.16f};
+        D2D1_ROUNDED_RECT rr{{s * 0.07f, s * 0.25f, s * 0.91f, s * 0.73f}, s * 0.16f, s * 0.16f};
+        rt->FillRoundedRectangle(&sh, dk.p);
+        rt->FillRoundedRectangle(&rr, bg.p);
+        rt->DrawRoundedRectangle(&rr, wh.p, s * 0.032f);
+        Com<IDWriteTextFormat> fmt; Com<IDWriteTextLayout> lay;
+        if (SUCCEEDED(g_dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BLACK, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, s * 0.27f, L"en-US", fmt.put()))) {
+            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if (SUCCEEDED(g_dw->CreateTextLayout(txt, (UINT32)wcslen(txt), fmt.p, s * 0.84f, s * 0.48f, lay.put()))) {
+                rt->DrawTextLayout(D2D1_POINT_2F{s * 0.07f, s * 0.24f}, lay.p, wh.p, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
+        }
+    };
+
+    D2D1_COLOR_F clear{0, 0, 0, 0};
+    rt->BeginDraw();
+    rt->Clear(&clear);
+    auto wh = brush(1, 1, 1), dk = brush(0.10f, 0.09f, 0.08f);
+    switch (id) {
+    case 0: // Bold red arrow
+        poly({pt(-0.78f, -0.22f), pt(0.08f, -0.22f), pt(0.08f, -0.52f), pt(0.82f, 0.0f), pt(0.08f, 0.52f), pt(0.08f, 0.22f), pt(-0.78f, 0.22f)},
+            brush(1.0f, 0.23f, 0.19f).p, wh.p, s * 0.035f);
+        break;
+    case 1: { // Curved yellow callout arrow
+        auto yl = brush(1.0f, 0.84f, 0.04f);
+        Com<ID2D1PathGeometry> g0; Com<ID2D1GeometrySink> sk;
+        if (SUCCEEDED(g_d2d->CreatePathGeometry(g0.put())) && SUCCEEDED(g0->Open(sk.put()))) {
+            sk->BeginFigure(pt(-0.68f, -0.55f), D2D1_FIGURE_BEGIN_HOLLOW);
+            sk->AddQuadraticBezier({pt(-0.65f, 0.42f), pt(0.45f, 0.36f)});
+            sk->EndFigure(D2D1_FIGURE_END_OPEN); sk->Close();
+            rt->DrawGeometry(g0.p, dk.p, s * 0.13f, rcap.p);
+            rt->DrawGeometry(g0.p, yl.p, s * 0.085f, rcap.p);
+        }
+        poly({pt(0.24f, 0.04f), pt(0.76f, 0.36f), pt(0.24f, 0.66f)}, yl.p, dk.p, s * 0.028f);
+        break;
+    }
+    case 2: { // Red emphasis ring
+        D2D1_ELLIPSE el{pt(0, 0), s * 0.40f, s * 0.34f};
+        rt->DrawEllipse(&el, wh.p, s * 0.095f);
+        rt->DrawEllipse(&el, brush(1.0f, 0.20f, 0.18f).p, s * 0.062f);
+        break;
+    }
+    case 3: { // Yellow highlight box
+        D2D1_ROUNDED_RECT rr{{s * 0.08f, s * 0.18f, s * 0.92f, s * 0.82f}, s * 0.09f, s * 0.09f};
+        rt->DrawRoundedRectangle(&rr, dk.p, s * 0.075f);
+        rt->DrawRoundedRectangle(&rr, brush(1.0f, 0.84f, 0.04f).p, s * 0.045f);
+        break;
+    }
+    case 4: { // 5-point gold star
+        std::vector<D2D1_POINT_2F> pts;
+        for (int i = 0; i < 10; i++) {
+            float a = -1.5707963f + i * 0.6283185f;
+            float rad = (i % 2 == 0) ? 0.82f : 0.36f;
+            pts.push_back(pt(cosf(a) * rad, sinf(a) * rad));
+        }
+        poly(pts, brush(1.0f, 0.82f, 0.12f).p, wh.p, s * 0.032f);
+        break;
+    }
+    case 5: { // Red heart
+        Com<ID2D1PathGeometry> g0; Com<ID2D1GeometrySink> sk;
+        if (SUCCEEDED(g_d2d->CreatePathGeometry(g0.put())) && SUCCEEDED(g0->Open(sk.put()))) {
+            sk->BeginFigure(pt(0.0f, 0.72f), D2D1_FIGURE_BEGIN_FILLED);
+            sk->AddBezier({pt(-0.92f, 0.18f), pt(-0.88f, -0.68f), pt(0.0f, -0.32f)});
+            sk->AddBezier({pt(0.88f, -0.68f), pt(0.92f, 0.18f), pt(0.0f, 0.72f)});
+            sk->EndFigure(D2D1_FIGURE_END_CLOSED); sk->Close();
+            rt->FillGeometry(g0.p, brush(0.98f, 0.20f, 0.34f).p);
+            rt->DrawGeometry(g0.p, wh.p, s * 0.032f, rcap.p);
+        }
+        break;
+    }
+    case 6: // Lightning bolt
+        poly({pt(0.14f, -0.84f), pt(-0.52f, 0.06f), pt(-0.04f, 0.06f), pt(-0.18f, 0.84f), pt(0.54f, -0.10f), pt(0.06f, -0.10f)},
+            brush(1.0f, 0.86f, 0.08f).p, dk.p, s * 0.036f);
+        break;
+    case 7: // Golden crown
+        poly({pt(-0.74f, 0.46f), pt(-0.78f, -0.26f), pt(-0.34f, 0.06f), pt(0.0f, -0.52f), pt(0.34f, 0.06f), pt(0.78f, -0.26f), pt(0.74f, 0.46f)},
+            brush(0.98f, 0.76f, 0.16f).p, wh.p, s * 0.03f);
+        rt->FillEllipse(D2D1_ELLIPSE{pt(0, -0.52f), s * 0.045f, s * 0.045f}, brush(1.0f, 0.25f, 0.25f).p);
+        break;
+    case 8: { // Green checkmark
+        D2D1_ELLIPSE el{pt(0, 0), s * 0.40f, s * 0.40f};
+        rt->FillEllipse(&el, brush(0.20f, 0.78f, 0.35f).p);
+        rt->DrawEllipse(&el, wh.p, s * 0.03f);
+        rt->DrawLine(pt(-0.34f, 0.02f), pt(-0.08f, 0.30f), wh.p, s * 0.085f, rcap.p);
+        rt->DrawLine(pt(-0.08f, 0.30f), pt(0.38f, -0.28f), wh.p, s * 0.085f, rcap.p);
+        break;
+    }
+    case 9: { // Red X mark
+        D2D1_ELLIPSE el{pt(0, 0), s * 0.40f, s * 0.40f};
+        rt->FillEllipse(&el, brush(0.96f, 0.24f, 0.22f).p);
+        rt->DrawEllipse(&el, wh.p, s * 0.03f);
+        rt->DrawLine(pt(-0.30f, -0.30f), pt(0.30f, 0.30f), wh.p, s * 0.085f, rcap.p);
+        rt->DrawLine(pt(0.30f, -0.30f), pt(-0.30f, 0.30f), wh.p, s * 0.085f, rcap.p);
+        break;
+    }
+    case 10: // Warning triangle
+        poly({pt(0.0f, -0.78f), pt(0.80f, 0.66f), pt(-0.80f, 0.66f)}, brush(1.0f, 0.76f, 0.05f).p, dk.p, s * 0.04f);
+        rt->DrawLine(pt(0, -0.32f), pt(0, 0.20f), dk.p, s * 0.075f, rcap.p);
+        rt->FillEllipse(D2D1_ELLIPSE{pt(0, 0.44f), s * 0.045f, s * 0.045f}, dk.p);
+        break;
+    case 11: { // Speech bubble
+        D2D1_ROUNDED_RECT rr{{s * 0.09f, s * 0.14f, s * 0.91f, s * 0.68f}, s * 0.16f, s * 0.16f};
+        rt->FillRoundedRectangle(&rr, wh.p);
+        rt->DrawRoundedRectangle(&rr, dk.p, s * 0.038f);
+        poly({pt(-0.32f, 0.34f), pt(-0.56f, 0.78f), pt(-0.02f, 0.34f)}, wh.p, dk.p, s * 0.034f);
+        rt->FillRoundedRectangle(D2D1_ROUNDED_RECT{{s * 0.13f, s * 0.20f, s * 0.87f, s * 0.64f}, s * 0.12f, s * 0.12f}, wh.p);
+        break;
+    }
+    case 12: badge(L"NEW", 0.16f, 0.64f, 0.92f); break;
+    case 13: badge(L"HOT", 0.96f, 0.30f, 0.16f); break;
+    case 14: badge(L"LIKE", 0.94f, 0.22f, 0.46f); break;
+    default: badge(L"SUB", 0.88f, 0.12f, 0.16f); break;
+    }
+    if (FAILED(hr = rt->EndDraw())) return fail("sticker draw", hr);
+    uint64_t handle = tex_add(t, v, {});
+    if (!handle) return FC_BUSY;
+    *out = FcFrame{handle, 0, 1, size, size, size, size};
+    return FC_OK;
+}
+
 FC_API size_t fc_adapter_name(char* out, size_t cap) {
     DXGI_ADAPTER_DESC1 d{};
     if (g_adapter) g_adapter->GetDesc1(&d);

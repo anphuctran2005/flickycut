@@ -187,10 +187,12 @@ fn layers() {
     assert!(p.insert_media(a, 0) && p.insert_layer(c, 0, 0).is_none() && p.insert_layer(b, 0, LAYERS).is_none());
     for r in plan(&p).runs[1..].iter() { assert!(r.is_empty()); }
     let x = p.insert_layer(b, 2 * TICKS, 0).unwrap();
-    let y = p.insert_layer(b, 3 * TICKS, 0).unwrap(); // there is no room, but there is on the other
-    let z = p.insert_layer(d, 4 * TICKS, 0).unwrap(); // on neither, so after it
+    let y = p.insert_layer(b, 3 * TICKS, 0).unwrap(); // lane 0 is busy, so it goes on another
+    let y2 = p.insert_layer(b, 3 * TICKS, 2).unwrap();
+    let y3 = p.insert_layer(b, 3 * TICKS, 3).unwrap();
+    let z = p.insert_layer(d, 4 * TICKS, 0).unwrap(); // all LAYERS lanes are busy, so after lane 0
     let l = p.track.layers.clone();
-    assert!(l.iter().map(|l| (l.clip.id, l.lane, l.start, l.clip.len)).collect::<Vec<_>>() == vec![(x, 0, 2 * TICKS, 4 * TICKS), (z, 0, 6 * TICKS, STILL_LEN), (y, 1, 3 * TICKS, 4 * TICKS)]);
+    assert!(l.iter().map(|l| (l.clip.id, l.lane, l.start, l.clip.len)).collect::<Vec<_>>() == vec![(x, 0, 2 * TICKS, 4 * TICKS), (z, 0, 6 * TICKS, STILL_LEN), (y, 1, 3 * TICKS, 4 * TICKS), (y2, 2, 3 * TICKS, 4 * TICKS), (y3, 3, 3 * TICKS, 4 * TICKS)]);
     assert!(l.iter().all(|l| l.clip.view.pose.scale == 50) && l[1].clip.from == (STILL - STILL_LEN) / 2);
     let spans = |p: &Project, r: usize| plan(p).runs[r].iter().map(|x| (x.start, x.end, x.from, x.path.clone())).collect::<Vec<_>>();
     let none = String::new;
@@ -216,7 +218,7 @@ fn layers() {
     let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
     assert!(Project::read(&text.replace(&line(0), &line(0).replace(&first, &format!("\"id\": {},", q.track.clips[0].id)))).is_err());
-    assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 2"))).is_err());
+    assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 4"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
     let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 16", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
@@ -997,6 +999,19 @@ fn styled_titles() {
     assert_eq!(recent::parse(&recent::format(&rec)), rec);
     recent::remove(&mut rec, "D:\\VIDEOS\\PROJ5.FLICKY");
     assert_eq!(rec.len(), recent::MAX_RECENT - 1);
+
+    // Phase 7 Part 3: LAYERS = 4 and virtual sticker media round-trip.
+    assert_eq!(LAYERS, 4);
+    let mut ps = Project::new();
+    let v = ps.add_media("v", 10 * TICKS, 1920, 1080, true);
+    assert!(ps.insert_media(v, 0));
+    let st = ps.add_picture("sticker:4", 512, 512);
+    for lane in 0..LAYERS {
+        let lid = ps.insert_layer(st, 0, lane).unwrap();
+        assert_eq!(ps.track.layers[ps.track.layer(lid).unwrap()].lane, lane);
+    }
+    assert_eq!(ps.track.layers.len(), 4);
+    assert_eq!(Project::read(&ps.write("")).unwrap().track, ps.track);
 }
 
 fn main() {

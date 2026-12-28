@@ -116,7 +116,7 @@ impl Project {
         let last = self.track.duration();
         let clip = self.whole(media)?;
         let mut to = (lane, gap(&self.track.layer_lane(lane), time, last));
-        for l in (0..LAYERS).filter(|l| *l != lane).chain([lane]) {
+        for l in (0..LAYERS).rev().filter(|l| *l != lane).chain([lane]) {
             let (start, end) = gap(&self.track.layer_lane(l), time, last);
             if start == time && end - start >= TICKS.min(last - time) { to = (l, (start, end)); }
         }

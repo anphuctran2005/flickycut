@@ -23,6 +23,7 @@ mod project;
 mod recent;
 mod sequence;
 mod source;
+mod stickers;
 mod stretch;
 mod timeline;
 mod title;

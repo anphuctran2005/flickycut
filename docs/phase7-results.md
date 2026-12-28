@@ -35,3 +35,16 @@
 - **Test tự động:** `out\test_logic.exe` (`logic ok`), `out\test_engine.exe titles` (`engine ok`), `tests\titles.py` (`karaoke: dL=6060 dR=4350: ok`).
 - **Bit-exact project cũ:** `MD5=29ff68ffa333b937ee290ee24f5117a4` trùng khớp tuyệt đối baseline `64782de`.
 - **Cửa sổ thật (`tests\drive.ps1`):** tab **Động / Motion** + **Sáng từng từ** hiển thị gọn gàng ở cả `1280×800` và `760×672`.
+
+## Phần 3 — 16 Sticker vector Direct2D & Kho sticker 3D Fluent UI Emoji (MIT)
+
+- **DLL (`FC_ABI = 17`, `platform/render.cpp`):** `fc_sticker_raster(id, size, FcFrame*)` vẽ 16 sticker vector tự thiết kế bằng Direct2D (mũi tên, mũi tên cong, khoanh đỏ, khung nhấn, ngôi sao, trái tim, tia sét, vương miện, dấu tích, dấu chéo, cảnh báo, bong bóng thoại, nhãn `NEW`/`HOT`/`LIKE`/`SUB`) ra texture premultiplied RGBA sắc nét, 0 KB ảnh thừa.
+- **4 đường lớp đè (`LAYERS = 4`) & đường dẫn ảo `"sticker:<id>"`:** nâng `LAYERS` từ 2 lên 4 (`app/timeline.rs`, `app/project.rs` điền lần lượt từ đường 0 → 3); `platform::picture` tự giải mã `"sticker:<id>"` để sticker tự động kế thừa kéo/phóng/xoay, keyframe, 22 clip động, nhòe chuyển động và 12 hiệu ứng GPU.
+- **Kho sticker 3D tải theo nhu cầu (`app/stickers.rs`):** 14 sticker 3D PNG miễn phí từ `github.com/microsoft/fluentui-emoji` (**MIT License**, đã kiểm chứng HTTP 200 cho cả 14 URL), chỉ tải từng ảnh vào `%LOCALAPPDATA%\FlickyCut\stickers\` khi người dùng bấm chọn.
+- **UI (`app/editor.rs`):** nút **Sticker** ngay trong thanh Media, bảng chọn 2 tab (**Sẵn có (16)** dạng lưới 4×4 có ảnh xem trước Direct2D thật, và **Tải thêm (3D)**), hiển thị vừa khít `760 × 672`.
+
+### Số đo kiểm chứng (Phần 3)
+- **Biên dịch:** `0` lỗi, `0` cảnh báo.
+- **Test tự động:** `out\test_logic.exe` (`logic ok`, kiểm tra `LAYERS = 4`, lưu/mở `"sticker:4"`), `out\test_engine.exe titles` (`engine ok`, kiểm tra render không rỗng cho cả 16 sticker Direct2D + xuất `sticker_layer.mp4`), `tests\titles.py` pass toàn bộ.
+- **Bit-exact project cũ:** `MD5=29ff68ffa333b937ee290ee24f5117a4` trùng khớp tuyệt đối baseline `64782de`.
+- **Cửa sổ thật (`tests\drive.ps1`):** đã chụp và kiểm tra lưới 4×4 sticker vector ở `1280×800` & `760×672` và danh sách 14 sticker 3D (MIT).

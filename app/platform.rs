@@ -87,6 +87,7 @@ unsafe extern "C" {
     fn fc_title_caret(text: *const u8, len: usize, font: *const u8, font_len: usize, px: f32, max_w: f32, flags: u32, at: usize, x: *mut f32, y: *mut f32, h: *mut f32) -> i32;
     fn fc_title_index(text: *const u8, len: usize, font: *const u8, font_len: usize, px: f32, max_w: f32, flags: u32, x: f32, y: f32) -> usize;
     fn fc_logo_raster(size: u32, tex: *mut u64) -> i32;
+    fn fc_sticker_raster(id: u32, size: u32, out: *mut Frame) -> i32;
     fn fc_clipboard(out: *mut u8, cap: usize) -> usize;
     fn fc_texture_free(tex: u64) -> i32;
     fn fc_media_open(path: *const u8, len: usize, want: u32, out: *mut u64) -> i32;
@@ -113,7 +114,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 16 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 17 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -125,11 +126,19 @@ pub fn texture(data: &Vec<u8>, w: u32, h: u32) -> Option<u64> {
     let r = unsafe { fc_texture_create(data.as_ptr(), data.len(), w, h, &mut t) };
     if r == 0 { Some(t) } else { None }
 }
-/// A picture from a file, no larger than `most` on its longer side. `w` and `h` are the file's. To be given to `release`.
+/// A picture from a file (or virtual `"sticker:<id>"`), no larger than `most` on its longer side. To be given to `release`.
 pub fn picture(path: &str, most: u32) -> Option<Frame> {
+    if let Some(id) = path.strip_prefix("sticker:").and_then(|s| s.parse::<u32>().ok()) {
+        return sticker(id, most.min(512).max(64));
+    }
     let mut f = Frame { tex: 0, pts: 0, dur: 0, w: 0, h: 0, tex_w: 0, tex_h: 0 };
     let r = unsafe { fc_picture_open(path.as_ptr(), path.len(), most, &mut f) };
     if r == 0 { Some(f) } else { None }
+}
+/// Renders a built-in Direct2D vector sticker (id 0..15) at `size x size` premultiplied RGBA. To be given to `release`.
+pub fn sticker(id: u32, size: u32) -> Option<Frame> {
+    let mut f = Frame { tex: 0, pts: 0, dur: 0, w: 0, h: 0, tex_w: 0, tex_h: 0 };
+    if unsafe { fc_sticker_raster(id, size, &mut f) } == 0 { Some(f) } else { None }
 }
 /// Another handle to a texture, to be freed on its own.
 pub fn again(tex: u64) -> Option<u64> {

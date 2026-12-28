@@ -278,6 +278,22 @@ fn with_titles() {
     let e = Export::start(plan(&p), music(&p), captions(&p), "title_karaoke.mp4", Size { w: 1280, h: 720, fps: 30 });
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
+    // Phase 7 Part 3: verify all 16 Direct2D procedural stickers render non-empty RGBA textures & export on a Layer.
+    for id in 0..16u32 {
+        let f = platform::sticker(id, 128).expect("sticker raster failed");
+        assert!(f.w == 128 && f.h == 128 && f.tex != 0);
+        let px = platform::pixels(f.tex, 128, 128).unwrap();
+        assert!(px.chunks_exact(4).any(|p| p[3] > 200), "sticker {} was blank", id);
+        platform::release(f.tex);
+    }
+    let mut ps = Project::new();
+    let v = add(&mut ps, "media/vfr_silent.mp4");
+    assert!(ps.insert_media(v, 0));
+    let st = ps.add_picture("sticker:4", 512, 512);
+    assert!(ps.insert_layer(st, 0, 0).is_some());
+    let e = Export::start(plan(&ps), music(&ps), Vec::new(), "sticker_layer.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
 }
 /// Three titles in one place at once, in the order of their lanes and not in the one that they were made in. `tests/titles.py` looks at it.
 fn over_each_other() {
@@ -1332,11 +1348,11 @@ fn helped() {
         let id = p.insert_layer(b, 0, lane).unwrap();
         assert!(posed(&mut p, id, Pose { x: 2500 + 5000 * lane as i32, y: 2500 + 5000 * lane as i32, scale: 41, ..Pose::PLAIN }));
     }
-    assert!(on_cpu(&plan(&p), 0) == [false; 4] && on_cpu(&plan(&p), 1) == [false, false, true, false] && on_cpu(&plan(&p), 2) == [false, false, true, true]);
+    assert!(on_cpu(&plan(&p), 0) == [false; 6] && on_cpu(&plan(&p), 1) == [false, false, true, false, false, false] && on_cpu(&plan(&p), 2) == [false, false, true, true, false, false]);
     // The card has something to do of its own first.
     let mut q = Project::read(&p.write("")).unwrap();
     assert!(q.insert_media(photo, 0) && q.run(Edit::Delete { at: 1 }));
-    assert!(on_cpu(&plan(&q), 2) == [false, false, false, true]);
+    assert!(on_cpu(&plan(&q), 2) == [false, false, false, true, false, false]);
     for cpu in [0, 2] {
         let start = Instant::now();
         let e = Export::start_with(plan(&p), music(&p), captions(&p), &format!("helped{}.mp4", cpu), Size { w: 1920, h: 1080, fps: 30 }, cpu);

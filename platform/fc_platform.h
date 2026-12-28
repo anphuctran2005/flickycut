@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 16
+#define FC_ABI 17
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -83,6 +83,8 @@ FC_API int32_t fc_title_caret(const char* text, size_t len, const char* font, si
 FC_API size_t fc_title_index(const char* text, size_t len, const char* font, size_t font_len, float px, float max_w, uint32_t flags, float x, float y);
 // Renders the vector FlickyCut brand logo into a size x size premultiplied RGBA texture (use Quad kind = 5).
 FC_API int32_t fc_logo_raster(uint32_t size, uint64_t* tex);
+// Renders built-in procedural vector sticker `id` (0..15) as a size x size premultiplied RGBA FcFrame (release via fc_frame_release).
+FC_API int32_t fc_sticker_raster(uint32_t id, uint32_t size, FcFrame* out);
 // The clipboard's text. Returns its length, 0 if there is none or it doesn't fit.
 FC_API size_t fc_clipboard(char* out, size_t cap);
 // Draws into a new texture of its own.
