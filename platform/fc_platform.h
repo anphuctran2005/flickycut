@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 12
+#define FC_ABI 13
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -20,8 +20,9 @@ struct FcEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; floa
 // premultiplied. With 8 added its light is added to what is there, with 16 its
 // edges are smooth between pixels, as they are when it is turned. color is 0xAABBGGRR; of a video or picture only the alpha counts.
 // turns: quarters that the texture is turned by in its place. angle: how far the whole is turned around its middle, clockwise, in radians.
+// bx, by, bw, bh, ba: change across the shutter (center, width, height, angle) for motion blur; all zero means none.
 struct FcQuad { float x, y, w, h, u, v, uw, vh; uint32_t color; float radius; uint32_t kind; uint32_t turns; uint64_t tex;
-    int8_t look[4]; float angle; };
+    int8_t look[4]; float angle; float bx, by, bw, bh, ba; };
 
 struct FcFrame { uint64_t tex; int64_t pts, dur; uint32_t w, h, tex_w, tex_h; };
 struct FcMediaInfo { int64_t duration; uint32_t w, h, fps_num, fps_den, turns, hardware; };

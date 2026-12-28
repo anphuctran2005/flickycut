@@ -209,8 +209,9 @@ impl Player {
         }
         let last = self.duration - 1; // the end shows the last frame
         let at = if now > last { last.max(0) } else { now };
-        // While they mix, every moment is another picture.
-        if self.at != at && self.plan.crosses.iter().any(|c| c.start <= at && at < c.end) { self.at = at; if !changed && !fresh { return true; } }
+        // While they mix or move, every frame is another picture (keeps stills and 30 fps video smooth at 60 fps).
+        let animates = (0..RUNS).any(|r| self.plan.on(r, at).is_some_and(|s| s.view.animates()));
+        if (at - self.at).abs() >= SECOND / 60 && (animates || self.plan.crosses.iter().any(|c| c.start <= at && at < c.end)) { self.at = at; if !changed && !fresh { return true; } }
         self.at = at;
         if changed || fresh {
             self.shown_serial = serial;

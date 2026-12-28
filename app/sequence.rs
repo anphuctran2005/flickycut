@@ -17,6 +17,8 @@ pub struct Segment {
     pub missing: bool,
     pub sound: bool,
     pub start: i64, pub end: i64, pub from: i64,
+    /// The real clip's start and end on the timeline, without dissolve extensions.
+    pub clip_start: i64, pub clip_end: i64,
     pub s_start: i64, pub s_end: i64, pub s_from: i64,
     pub gain: f32,
     /// In percent. The file goes by that much faster than the timeline.
@@ -65,10 +67,34 @@ impl Plan {
     /// A run's picture where its clip has it at a time, in its colors.
     pub fn place(&self, run: usize, t: i64, pic: &Pic, x: f32, y: f32, w: f32, h: f32) -> Option<Quad> {
         let s = match self.on(run, t) { Some(s) => s, None => return pic.fit(x, y, w, h) };
-        let v = s.view.values(from_100ns(s.in_file(t - s.start)));
-        let q = pic.put(&s.view.pose, &v, x, y, w, h)?;
+        let clip_len = from_100ns(s.clip_end - s.clip_start);
+        let eval = |at: i64| s.view.shown(from_100ns(s.in_file(at - s.start)), from_100ns(at - s.clip_start), clip_len);
+        let v = eval(t);
+        let mut q = pic.put(&s.view.pose, &v, x, y, w, h)?;
+        if s.view.blur > 0 && s.view.animates() {
+            // Shutter half-window in 100 ns: up to 1/60 s each side (1/30 s total) at 100%.
+            let half = (10_000_000 / 60) * s.view.blur as i64 / 100;
+            if half > 0 {
+                let (t0, t1) = ((t - half).max(s.clip_start), (t + half).min(s.clip_end));
+                if t1 > t0 {
+                    let (v0, v1) = (eval(t0), eval(t1));
+                    let size = if pic.turns % 2 == 1 { (pic.frame.h as f32, pic.frame.w as f32) } else { (pic.frame.w as f32, pic.frame.h as f32) };
+                    let (x0, y0, w0, h0) = placed(&s.view.pose, &v0, size, x, y, w, h);
+                    let (x1, y1, w1, h1) = placed(&s.view.pose, &v1, size, x, y, w, h);
+                    let (cx0, cy0, cx1, cy1) = (x0 + w0 * 0.5, y0 + h0 * 0.5, x1 + w1 * 0.5, y1 + h1 * 0.5);
+                    let (mw, mh) = ((w0 + w1) * 0.5, (h0 + h1) * 0.5);
+                    let (a0, a1) = (v0[3].to_radians(), v1[3].to_radians());
+                    q.x = (cx0 + cx1) * 0.5 - mw * 0.5;
+                    q.y = (cy0 + cy1) * 0.5 - mh * 0.5;
+                    q.w = mw;
+                    q.h = mh;
+                    q.angle = (a0 + a1) * 0.5;
+                    q.blur = [cx1 - cx0, cy1 - cy0, w1 - w0, h1 - h0, a1 - a0];
+                }
+            }
+        }
         // One that moves is seldom on whole pixels, where its edges would jump from one to the next.
-        Some(Quad { look: look(&v), kind: if s.view.keys.is_empty() { q.kind } else { q.kind | SOFT }, ..q })
+        Some(Quad { look: look(&v), kind: if s.view.animates() { q.kind | SOFT } else { q.kind }, ..q })
     }
     /// The clips' runs with a picture at a time, the one that goes under the other first.
     pub fn order(&self, t: i64) -> (Option<usize>, Option<usize>) {
@@ -91,13 +117,13 @@ impl Plan {
             let q = match pics[r] { Some(p) => match self.place(r, t, &p, x, y, w, h) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
             if let Some(q) = q {
                 // The black around it dissolves as well: first the frame gets darker, then the picture's light is added.
-                out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(part), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0 });
+                out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(part), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
                 out.push(Quad { color: 0xFF_FFFF | alpha(part * (q.color >> 24) as f32 / 255.0), kind: q.kind | ADDS, ..q });
             }
         }
         if let Some(c) = cross { if c.kind == Kind::Black {
             let dark = 1.0 - (part * 2.0 - 1.0).abs();
-            out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(dark), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0 });
+            out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(dark), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
         } }
         self.over(out, t, pics, x, y, w, h);
         whole
@@ -171,13 +197,14 @@ fn segment(c: &Clip, m: &Media, t: i64, from: i64, to: i64) -> Segment {
     let speed = c.speed as i64;
     Segment {
         clip: c.id, path: m.path.clone(), missing: m.missing, sound: m.audio && !c.muted && !m.missing,
+        clip_start: to_100ns(t), clip_end: to_100ns(t + c.len),
         from: to_100ns(c.from) - (to_100ns(t) - to_100ns(from)) * speed / 100, s_from: to_samples(c.from) - (to_samples(t) - to_samples(from)) * speed / 100,
         gain: c.volume as f32 / 100.0, speed, view: c.view.clone(), still: if m.still { FULL } else { 0 },
         ..gap(to_100ns(from), to_100ns(to), to_samples(from), to_samples(to))
     }
 }
 fn gap(start: i64, end: i64, s_start: i64, s_end: i64) -> Segment {
-    Segment { clip: 0, path: String::new(), light: None, missing: true, sound: false, start, end, from: 0, s_start, s_end, s_from: 0, gain: 0.0, speed: 100,
+    Segment { clip: 0, path: String::new(), light: None, missing: true, sound: false, start, end, clip_start: start, clip_end: end, from: 0, s_start, s_end, s_from: 0, gain: 0.0, speed: 100,
         rise: 0, fade: 0, round: false, round_end: false, view: View::PLAIN, still: 0 }
 }
 /// The music as a run without gaps, silence between the sounds, up to the end of the clips.
@@ -247,7 +274,7 @@ impl Pic {
         Some(Quad {
             x, y, w, h, u: if across { u + uw } else { u }, v: if down { v + vh } else { v }, uw: if across { -uw } else { uw }, vh: if down { -vh } else { vh },
             color: 0xFF_FFFF | alpha(seen[4] / 100.0), radius: 0.0, kind: if self.still { 5 } else if f.h >= 720 || f.w >= 1280 { 2 } else { 3 },
-            turns: self.turns, tex: f.tex, look: [0; 4], angle: seen[3].to_radians(),
+            turns: self.turns, tex: f.tex, look: [0; 4], angle: seen[3].to_radians(), blur: [0.0; 5],
         })
     }
 }

@@ -21,3 +21,39 @@ Trạng thái: hướng đi và thứ tự đã duyệt 2026-12-26 ([lộ trình
 **Đạt khi:** không có keyframe thì không đổi điểm ảnh nào; vị trí trong file xuất lệch không quá 0,5 điểm ảnh so với tính tay; tách hay đổi tốc độ không làm hình nhảy.
 
 **Không làm trong phần này:** keyframe cho chữ (giai đoạn chữ), cho âm lượng và cho cắt khung.
+
+## 2. Nhòe chuyển động và clip động
+
+### Nhòe chuyển động thật
+
+**Dùng**
+- Bật/tắt theo clip (và lớp đè) trong bảng **Động**, kèm thanh chỉnh độ mạnh 0–100% (mặc định 50% khi bật), hoàn tác được.
+- Dùng được cho mọi chuyển động tạo trong app: keyframe, clip động, hoặc cả hai cộng lại (dời, phóng, xoay). Không tính nhòe theo vật chuyển động bên trong video gốc.
+
+**Kỹ thuật**
+- Thời gian mở màn trập cố định theo thời gian timeline: nửa cửa sổ bằng `(1/60 giây) × blur / 100` (tổng thời gian mở màn trập 1/60 s ở mức 50% — tương đương màn trập 180° ở 30 fps — và 1/30 s ở mức 100%). Nhờ không phụ thuộc tần số quét hay fps xuất, xem trước và xuất ra cùng một hình (trừ độ phân giải).
+- `FcQuad` thêm 5 số thực `bx, by, bw, bh, ba` (độ thay đổi tâm, bề rộng, chiều cao, góc từ lúc mở tới lúc đóng màn trập); `FC_ABI` lên 13.
+- Trong shader (`platform/render.cpp`):
+  - Khi cả 5 số bằng 0 hoặc quãng đường góc xa nhất < 0,25 điểm ảnh: đi đúng nhánh vẽ cũ, không tốn thêm chi phí và không đổi điểm ảnh nào.
+  - Khi đang chuyển động: vertex shader mở rộng hộp bao phủ hết đường đi từ mở tới đóng màn trập cộng 1 điểm ảnh viền mềm; pixel shader lấy trung bình `N` mẫu (tăng theo quãng đường, từ 4 tới 48) theo quy tắc trung điểm, dùng `SampleLevel(..., 0)` và cộng dồn màu đã nhân alpha (`premultiplied RGBA`). Nhờ đó độ trong suốt của PNG, độ mờ 50% và hòa tan (`ADDS`) đều chính xác, không bị viền tối hay sai độ trong.
+
+### Clip động (22 kiểu)
+
+**Dùng**
+- Nút **Động** ngay dưới khung xem trước, chia ba nhóm:
+  - **Vào (9):** Mờ dần, Trượt trái, Trượt phải, Trượt lên, Trượt xuống, Phóng vào, Xoay vào, Lò xo, Nảy.
+  - **Ra (8):** Mờ dần, Trượt trái, Trượt phải, Trượt lên, Trượt xuống, Thu nhỏ, Xoay ra, Nảy ra.
+  - **Lặp (5):** Nhịp thở, Đung đưa, Rung, Lắc, Bồng bềnh.
+- Bấm một kiểu để bật (bấm lại để bỏ), chỉnh được thời lượng/chu kỳ (0,1–5,0 giây; mặc định 0,5 giây cho vào/ra, 1,0 giây cho lặp), có nút **Bỏ hết** và **Cho mọi clip**.
+- Cộng dồn lên vị trí, cỡ, góc, độ rõ và keyframe sẵn có của clip (dời và xoay cộng thẳng; phóng và độ rõ nhân tỉ lệ), không ghi đè lên chúng.
+
+**Dữ liệu và các biên khó**
+- `View` thêm `enter: Option<Anim>`, `leave: Option<Anim>`, `loop_: Option<Anim>`, `blur: u8`. File project lên **version 11** (version 1–10 vẫn mở được; trường mới chỉ ghi khi khác mặc định).
+- **Mốc thời gian:** clip động tính theo thời gian trên timeline (mốc đầu/cuối thật của clip `clip_start..clip_end` trên `Segment`), nên đổi tốc độ clip không làm clip động nhanh/chậm theo.
+- **Hòa tan:** `Segment` giữ thêm `clip_start` và `clip_end` thật của clip. Clip động neo theo `[clip_start, clip_end]` (thời điểm ngoài khoảng này kẹp vào đầu/cuối clip), nên khung chọn trên xem trước và hình vẽ ra luôn khớp nhau, không bị nhảy khi chồng lên hòa tan.
+- **Tách clip và hoàn tác:** tách clip (và lớp đè) giữ kiểu vào ở phần đầu, kiểu ra ở phần sau, giữ kiểu lặp và nhòe ở cả hai phần, không phát lại ở vết cắt. `Edit::Join` và `Edit::JoinLayer` ghép lại kiểu ra từ phần sau để hoàn tác trả nguyên trạng.
+- **Clip ngắn:** lúc tính hình, nếu tổng thời lượng vào + ra lớn hơn độ dài clip thì tự co tỉ lệ cả hai cho vừa khít, kể cả sau khi cắt mép hay tăng tốc, mà không làm mất giá trị người dùng đặt nếu sau đó kéo dài lại.
+- **Mép hình và 60 fps:** bit `SOFT` bật khi clip có keyframe, clip động hoặc nhòe. `Player::advance` báo có hình mới mỗi khung khi clip đang chạy keyframe hoặc clip động, nên ảnh tĩnh và video 30 fps vẫn chuyển động mượt 60 fps khi phát.
+- **Tay nắm trên xem trước:** khung chọn vẽ theo hình đã cộng clip động; khi kéo dời/phóng/xoay thì cộng/nhân vào tư thế gốc quanh tâm hình đang thấy nên không nhảy và ghi đúng vị trí gốc.
+
+**Đạt khi:** project không dùng tính năng mới xuất giống bản `64782de` từng bit; độ dài và hướng vệt nhòe khớp tính riêng bằng Python; hình đứng yên không đổi điểm ảnh nào; phát ba lớp 1080p60 có clip động và nhòe không bỏ khung và RAM trong giới hạn; đủ test cho tách/hoàn tác, đổi tốc độ, clip ngắn, hòa tan, lưu/mở và version 10; đã thử trên cửa sổ thật cả hai ngôn ngữ và cỡ nhỏ nhất.

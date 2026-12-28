@@ -65,7 +65,7 @@ impl Canvas {
     pub fn rect(&mut self, r: Rect, color: u32, radius: f32) {
         if r.w <= 0.0 || r.h <= 0.0 { return; }
         let radius = if radius > r.w / 2.0 { r.w / 2.0 } else { radius };
-        self.quads.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color, radius, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0 });
+        self.quads.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color, radius, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
     }
     pub fn line(&mut self, from: (f32, f32), to: (f32, f32), thick: f32, color: u32) {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
@@ -95,7 +95,7 @@ impl Canvas {
     }
     /// The left `part` of a picture, in `r`.
     pub fn picture(&mut self, tex: u64, r: Rect, from: f32, part: f32, radius: f32, look: [i8; 4]) {
-        self.quads.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, u: from, v: 0.0, uw: part, vh: 1.0, color: 0xFFFF_FFFF, radius, kind: 4, turns: 0, tex, look, angle: 0.0 });
+        self.quads.push(Quad { x: r.x, y: r.y, w: r.w, h: r.h, u: from, v: 0.0, uw: part, vh: 1.0, color: 0xFFFF_FFFF, radius, kind: 4, turns: 0, tex, look, angle: 0.0, blur: [0.0; 5] });
     }
     fn raster(&mut self, s: &str, px: f32) -> Option<(u64, f32, f32)> {
         self.tick += 1;
@@ -122,7 +122,7 @@ impl Canvas {
         if let Some((tex, w, h)) = self.raster(s, px) {
             let shown = if w > room { room } else { w };
             self.quads.push(Quad { x: x.floor(), y: (y - h / 2.0).floor(), w: shown, h, u: 0.0, v: 0.0, uw: shown / w, vh: 1.0,
-                color, radius: 0.0, kind: 1, turns: 0, tex, look: [0; 4], angle: 0.0 });
+                color, radius: 0.0, kind: 1, turns: 0, tex, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
         }
     }
     pub fn centered(&mut self, s: &str, size: f32, r: Rect, color: u32) {

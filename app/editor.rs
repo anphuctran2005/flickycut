@@ -10,7 +10,7 @@ use crate::lang;
 use crate::lang::tr;
 use crate::light::Lights;
 use crate::loader::{Answer, Job, Loader, PEAKS};
-use crate::motion::{Ease, Values, View, COLORS as COLOR, PLACE, POSE, TURNS};
+use crate::motion::{Anim, AnimGroup, AnimKind, Ease, Values, View, COLORS as COLOR, DEFAULT_ANIM, DEFAULT_LOOP, MAX_ANIM, MIN_ANIM, PLACE, POSE, TURNS};
 use crate::platform;
 use crate::platform::{Event, Lines, Quad};
 use crate::player::{Player, SECOND};
@@ -54,6 +54,10 @@ enum Drag {
     Key { at: i64, now: i64, x: f32, moved: bool },
     /// One of the two handles of the curve after a moment.
     Bend { at: i64, which: usize, now: [i32; 4] },
+    /// Duration of a clip animation.
+    AnimLen { group: AnimGroup, now: i64 },
+    /// Strength of motion blur.
+    Blur { now: u8 },
 }
 /// What is done to a clip's picture. A slider's number is its place in the panel; `Crop` has the edges that move: 1 the left
 /// one, 2 the top, 4 the right, 8 the bottom, and all of them to move what is left over the picture.
@@ -61,7 +65,7 @@ enum Drag {
 enum How { Move, Scale, Turn, Slider(usize), Crop(u32) }
 /// What is in place of the files while a clip is selected.
 #[derive(Clone, Copy, PartialEq)]
-enum Side { Files, Colors, Picture, Crop, Curve }
+enum Side { Files, Colors, Picture, Crop, Curve, Motion }
 /// A picture on the stage: its middle, half its size before it is turned, and the sine and cosine of its angle.
 struct Shape { x: f32, y: f32, w: f32, h: f32, sin: f32, cos: f32 }
 impl Shape {
@@ -161,6 +165,7 @@ pub struct Editor {
     /// The moment of the selected clip whose keys are selected, in the file's time.
     key: Option<i64>,
     side: Side,
+    anim_tab: AnimGroup,
     /// How the clips look, as the player has it.
     views: Vec<(u32, View)>,
     typing: Option<Typing>,
@@ -205,7 +210,7 @@ impl Editor {
         let recovery = match &dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.flicky", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
-            loaded: 0, selected: None, layer: None, sound: None, title: None, join: None, key: None, side: Side::Files, views: Vec::new(), typing: None, titles: Titles::new(),
+            loaded: 0, selected: None, layer: None, sound: None, title: None, join: None, key: None, side: Side::Files, anim_tab: AnimGroup::Enter, views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, replacing: false, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
@@ -486,6 +491,8 @@ impl Editor {
             Drag::Pose { old, now, .. } => c.view.posed(at(), &old, &now),
             Drag::Key { at, now, .. } => c.view.moved(at, now),
             Drag::Bend { at, now, .. } => c.view.eased(Some(at), Ease::Curve(now)),
+            Drag::AnimLen { group, now } => c.view.with_anim(group, c.view.anim(group).map(|a| Anim { len: now, ..a })),
+            Drag::Blur { now } => View { blur: now, ..c.view.clone() },
             _ => c.view.clone(),
         }
     }
@@ -517,7 +524,7 @@ impl Editor {
         let t = &self.project.track;
         let crops = if self.side == Side::Crop { self.chosen() } else { None };
         t.clips.iter().map(|c| (c, false)).chain(t.layers.iter().map(|l| (&l.clip, true))).map(|(c, over)| (c.id, match crops {
-            Some(id) if id == c.id => View { pose: Pose::PLAIN, ..self.view_now(c).reset(&POSE) },
+            Some(id) if id == c.id => View { pose: Pose::PLAIN, enter: None, leave: None, loop_: None, blur: 0, ..self.view_now(c).reset(&POSE) },
             Some(_) if over => View { pose: Pose { opacity: 0, ..c.view.pose }, ..View::PLAIN },
             _ => self.view_now(c),
         })).collect()
@@ -1025,7 +1032,7 @@ impl Editor {
         self.preview(Rect::new(side, bar, w - side, h - bar - foot));
         self.field = Rect::new(0.0, 0.0, 0.0, 0.0);
         let panel = Rect::new(0.0, bar, side, h - bar - foot);
-        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else { match (self.chosen_clip(), self.side) { (Some(c), Side::Colors) => self.color_panel(panel, c), (Some(c), Side::Picture) => self.pose_panel(panel, c), (Some(c), Side::Crop) => self.crop_panel(panel, c), (Some(c), Side::Curve) => self.curve_panel(panel, c), _ => self.media(panel) } }
+        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else { match (self.chosen_clip(), self.side) { (Some(c), Side::Colors) => self.color_panel(panel, c), (Some(c), Side::Picture) => self.pose_panel(panel, c), (Some(c), Side::Crop) => self.crop_panel(panel, c), (Some(c), Side::Curve) => self.curve_panel(panel, c), (Some(c), Side::Motion) => self.motion_panel(panel, c), _ => self.media(panel) } }
         self.timeline(Rect::new(0.0, h - foot, w, foot));
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
@@ -1101,17 +1108,21 @@ impl Editor {
         let y = r.y + r.h - foot + 6.0 * k;
         if !self.project.track.clips.is_empty() {
             let tall = self.project.tall();
-            if self.canvas.button(Rect::new(r.x + 8.0 * k, y, 44.0 * k, 30.0 * k), if tall { "9:16" } else { "16:9" }, tr("Đổi khung ngang hoặc dọc", "Switch between wide and tall"), true, false) { self.project.set_tall(!tall); }
+            if self.canvas.button(Rect::new(r.x + 8.0 * k, y, 40.0 * k, 30.0 * k), if tall { "9:16" } else { "16:9" }, tr("Đổi khung ngang hoặc dọc", "Switch between wide and tall"), true, false) { self.project.set_tall(!tall); }
         }
         if let Some(c) = self.chosen_clip() {
             let on = self.side == Side::Colors || c.view.look != PLAIN || c.view.moves(&COLOR);
-            if self.canvas.button(Rect::new(r.x + 56.0 * k, y, 48.0 * k, 30.0 * k), tr("Màu", "Colors"), tr("Chỉnh màu của clip đã chọn", "Change the colors of the selected clip"), true, on) { self.side = if self.side == Side::Colors { Side::Files } else { Side::Colors }; }
+            if self.canvas.button(Rect::new(r.x + 52.0 * k, y, 44.0 * k, 30.0 * k), tr("Màu", "Colors"), tr("Chỉnh màu của clip đã chọn", "Change the colors of the selected clip"), true, on) { self.side = if self.side == Side::Colors { Side::Files } else { Side::Colors }; }
             let on = self.side == Side::Picture || self.side == Side::Crop || self.side == Side::Curve || c.view.pose != Pose::PLAIN || c.view.moves(&POSE);
-            if self.canvas.button(Rect::new(r.x + 108.0 * k, y, 52.0 * k, 30.0 * k), tr("Hình", "Picture"), tr("Phóng, dời, xoay, cắt khung clip đã chọn", "Scale, move, turn or crop the selected clip"), true, on) {
+            if self.canvas.button(Rect::new(r.x + 100.0 * k, y, 46.0 * k, 30.0 * k), tr("Hình", "Picture"), tr("Phóng, dời, xoay, cắt khung clip đã chọn", "Scale, move, turn or crop the selected clip"), true, on) {
                 self.side = if self.side == Side::Picture { Side::Files } else { Side::Picture };
             }
+            let on = self.side == Side::Motion || c.view.has_anim() || c.view.blur > 0;
+            if self.canvas.button(Rect::new(r.x + 150.0 * k, y, 48.0 * k, 30.0 * k), tr("Động", "Motion"), tr("Clip động và nhòe chuyển động", "Clip animations and motion blur"), true, on) {
+                self.side = if self.side == Side::Motion { Side::Files } else { Side::Motion };
+            }
             let props: &[usize] = if self.side == Side::Colors { &COLOR } else { &POSE };
-            let b = Rect::new(r.x + 164.0 * k, y, 28.0 * k, 30.0 * k);
+            let b = Rect::new(r.x + 202.0 * k, y, 26.0 * k, 30.0 * k);
             let on = self.on_key(&c).is_some_and(|t| props.iter().all(|p| c.view.has(*p, t)));
             let tip = if on { tr("Bỏ keyframe tại đầu phát", "Remove the keyframe at the playhead") } else if self.side == Side::Colors { tr("Đặt keyframe màu tại đầu phát", "Set a keyframe for the colors at the playhead") }
                 else { tr("Đặt keyframe tại đầu phát: hình sẽ chuyển động giữa các keyframe", "Set a keyframe at the playhead: the picture moves from one to the next") };
@@ -1121,12 +1132,12 @@ impl Editor {
         }
         let playing = self.player.playing();
         let some = self.player.duration() > 0;
-        let mid = r.x + r.w / 2.0;
-        if self.canvas.button(Rect::new(mid - 36.0 * k, y, 72.0 * k, 30.0 * k), if playing { tr("Dừng", "Pause") } else { tr("Phát", "Play") }, tr("Phát hoặc dừng (Space)", "Play or pause (Space)"), some, false) { self.player.toggle(); }
+        let mid = if self.chosen().is_some() { (r.x + r.w / 2.0).max(r.x + 266.0 * k) } else { r.x + r.w / 2.0 };
+        if self.canvas.button(Rect::new(mid - 32.0 * k, y, 64.0 * k, 30.0 * k), if playing { tr("Dừng", "Pause") } else { tr("Phát", "Play") }, tr("Phát hoặc dừng (Space)", "Play or pause (Space)"), some, false) { self.player.toggle(); }
         let now = time(self.playhead());
-        self.canvas.label(&now, 14.0, mid + 52.0 * k, y + 15.0 * k, 90.0 * k, TEXT);
+        self.canvas.label(&now, 14.0, mid + 40.0 * k, y + 15.0 * k, 64.0 * k, TEXT);
         let all = format!("/ {}", time(self.project.track.duration()));
-        self.canvas.label(&all, 14.0, mid + 116.0 * k, y + 15.0 * k, 110.0 * k, DIM);
+        self.canvas.label(&all, 14.0, mid + 100.0 * k, y + 15.0 * k, 96.0 * k, DIM);
     }
 
     /// The titles over the picture, and moving them, if the mouse is `free` to. Returns whether it is over one.
@@ -1190,8 +1201,12 @@ impl Editor {
         if let Some((i, _)) = t.find(self.playhead().min(t.duration() - 1)) { on.push(t.clips[i].clone()); }
         on
     }
-    /// Where the picture of a clip is at the playhead.
-    fn shape_now(&self, c: &Clip) -> Option<Shape> { let v = self.view_now(c); self.outline(c, &v.pose, &v.values(self.moment(c))) }
+    /// Where the picture of a clip is at the playhead, including any active clip animation.
+    fn shape_now(&self, c: &Clip) -> Option<Shape> {
+        let v = self.view_now(c);
+        let (start, len) = self.when(c.id);
+        self.outline(c, &v.pose, &v.shown(self.moment(c), self.playhead() - start, len))
+    }
     fn outline(&self, c: &Clip, pose: &Pose, v: &Values) -> Option<Shape> {
         let m = self.project.find(c.media)?;
         if m.w == 0 || m.h == 0 { return None; }
@@ -1300,7 +1315,7 @@ impl Editor {
             if all { self.canvas.rect(Rect::new(inner.x, inner.y, w, shown), 0x80E0_B43A, 2.0 * k); }
             if shown > 0.0 {
                 self.canvas.quads.push(Quad { x: inner.x.floor(), y: inner.y.floor(), w, h: shown, u: 0.0, v: scroll / h, uw: 1.0, vh: shown / h,
-                    color: TEXT, radius: 0.0, kind: 1, turns: 0, tex, look: [0; 4], angle: 0.0 });
+                    color: TEXT, radius: 0.0, kind: 1, turns: 0, tex, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
             }
         }
         if writing && !all { self.canvas.rect(Rect::new((inner.x + cx).floor(), inner.y + cy - scroll, if k > 1.5 { 2.0 } else { 1.0 }, ch), TEXT, 0.0); }
@@ -1478,7 +1493,7 @@ impl Editor {
         }
         if self.canvas.button(Rect::new(r.x + 18.0 * k + half, r.y + 260.0 * k, half, 30.0 * k), tr("Xóa mọi keyframe", "Remove all"), tr("Hình đứng yên như đang thấy", "The picture stays as it is now"), true, false) {
             // What is seen now stays.
-            let still = View { pose: Pose { angle: (self.pose_now(&c).angle + 180).rem_euclid(360) - 180, ..self.pose_now(&c) }, look: self.look_now(&c), keys: Vec::new() };
+            let still = View { pose: Pose { angle: (self.pose_now(&c).angle + 180).rem_euclid(360) - 180, ..self.pose_now(&c) }, look: self.look_now(&c), keys: Vec::new(), ..c.view.clone() };
             self.set_view(c.id, still);
             self.key = None;
             self.side = before;
@@ -1549,6 +1564,75 @@ impl Editor {
         // The stage is in whole pixels, so a picture of the frame's own shape may seem to be a hair too small.
         let much = (f.w / w).max(f.h / h) * 100.0;
         Pose { scale: ((much - 0.4).ceil() as i32).max(MIN_SCALE).min(MAX_SCALE), ..p }
+    }
+    /// In place of the files: clip animations (in, out, loop) and motion blur.
+    fn motion_panel(&mut self, r: Rect, c: Clip) {
+        let k = self.canvas.k;
+        let view = self.view_now(&c);
+        self.canvas.rect(r, PANEL, 0.0);
+        self.canvas.label(tr("Chuyển động", "Motion"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.side = Side::Files; return; }
+        let b = |i: usize, of: usize, y: f32, h: f32| {
+            let w = (r.w - 24.0 * k - 4.0 * k * (of - 1) as f32) / of as f32;
+            Rect::new(r.x + 12.0 * k + i as f32 * (w + 4.0 * k), r.y + y * k, w, h * k)
+        };
+        for (i, (g, vn, en)) in [(AnimGroup::Enter, "Vào", "In"), (AnimGroup::Leave, "Ra", "Out"), (AnimGroup::Loop, "Lặp", "Loop")].iter().enumerate() {
+            let name = if view.anim(*g).is_some() { format!("• {}", tr(vn, en)) } else { String::from(tr(vn, en)) };
+            if self.canvas.button(b(i, 3, 44.0, 26.0), &name, "", true, self.anim_tab == *g) { self.anim_tab = *g; }
+        }
+        let tab = self.anim_tab;
+        let cur = view.anim(tab);
+        let list: &[AnimKind] = match tab { AnimGroup::Enter => &AnimKind::ENTER, AnimGroup::Leave => &AnimKind::LEAVE, AnimGroup::Loop => &AnimKind::LOOP };
+        for (i, kind) in list.iter().enumerate() {
+            let cell = b(i % 3, 3, 76.0 + (i / 3) as f32 * 34.0, 30.0);
+            let (vn, en) = kind.label();
+            let on = cur.is_some_and(|a| a.kind == *kind);
+            if self.canvas.button(cell, tr(vn, en), "", true, on) {
+                let next = if on { None } else { Some(Anim { kind: *kind, len: cur.map_or(if tab == AnimGroup::Loop { DEFAULT_LOOP } else { DEFAULT_ANIM }, |a| a.len) }) };
+                self.set_view(c.id, c.view.with_anim(tab, next));
+            }
+        }
+        let y = r.y + 192.0 * k;
+        if let Some(a) = cur {
+            let label = if tab == AnimGroup::Loop { tr("Chu kỳ", "Cycle") } else { tr("Thời lượng", "Duration") };
+            self.canvas.label(label, 12.0, r.x + 12.0 * k, y, 74.0 * k, DIM);
+            let part = (a.len - MIN_ANIM) as f32 / (MAX_ANIM - MIN_ANIM) as f32;
+            let line = Rect::new(r.x + BAR.0 * k, y - 2.0 * k, BAR.1 * k, 4.0 * k);
+            self.canvas.rect(line, RAISED, 2.0 * k);
+            self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+            self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
+            self.canvas.label(&seconds(a.len), 12.0, line.x + line.w + 10.0 * k, y, 56.0 * k, TEXT);
+            let grip = Rect::new(line.x - 8.0 * k, y - 12.0 * k, line.w + 16.0 * k, 24.0 * k);
+            if self.canvas.over(grip) { self.canvas.cursor = 2; }
+            if self.canvas.click(grip) { self.drag = Drag::AnimLen { group: tab, now: a.len }; }
+        } else {
+            self.canvas.label(tr("Chọn một kiểu để bật, bấm lại để bỏ", "Click one to apply, click again to remove"), 11.0, r.x + 12.0 * k, y, r.w - 24.0 * k, DIM);
+        }
+        // Motion blur toggle and strength slider.
+        let y = r.y + 224.0 * k;
+        let blur = view.blur;
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, y - 13.0 * k, 64.0 * k, 26.0 * k), tr("Nhòe", "Blur"), tr("Bật hoặc tắt nhòe chuyển động", "Turn motion blur on or off"), true, blur > 0) {
+            self.set_view(c.id, View { blur: if blur > 0 { 0 } else { 50 }, ..c.view.clone() });
+        }
+        let line = Rect::new(r.x + 84.0 * k, y - 2.0 * k, 126.0 * k, 4.0 * k);
+        let part = blur as f32 / 100.0;
+        self.canvas.rect(line, RAISED, 2.0 * k);
+        self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+        self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
+        self.canvas.label(&format!("{}%", blur), 12.0, line.x + line.w + 10.0 * k, y, 44.0 * k, TEXT);
+        let grip = Rect::new(line.x - 8.0 * k, y - 12.0 * k, line.w + 16.0 * k, 24.0 * k);
+        self.canvas.tip(grip, tr("Độ mạnh của nhòe chuyển động", "Strength of the motion blur"));
+        if self.canvas.over(grip) { self.canvas.cursor = 2; }
+        if self.canvas.click(grip) { self.drag = Drag::Blur { now: blur }; }
+        let any = c.view.has_anim() || c.view.blur > 0;
+        if self.canvas.button(b(0, 2, 254.0, 30.0), tr("Bỏ hết", "Clear all"), tr("Bỏ clip động và nhòe của clip này", "Remove animations and blur from this clip"), any, false) {
+            self.set_view(c.id, View { enter: None, leave: None, loop_: None, blur: 0, ..c.view.clone() });
+        }
+        let n = self.project.track.clips.len();
+        if self.canvas.button(b(1, 2, 254.0, 30.0), tr("Cho mọi clip", "For all clips"), tr("Dùng clip động và nhòe này cho mọi clip", "Use these animations and blur for every clip"), n > 1 && self.layer.is_none(), false) {
+            let (enter, leave, loop_, blur) = (c.view.enter, c.view.leave, c.view.loop_, c.view.blur);
+            self.for_all(&c, |v| View { enter, leave, loop_, blur, ..v.clone() });
+        }
     }
     /// In place of the files: which part of the picture is left.
     fn crop_panel(&mut self, r: Rect, c: Clip) {
@@ -2303,6 +2387,17 @@ impl Editor {
                 self.drag = Drag::Bend { at, which, now };
                 self.canvas.cursor = 2;
             }
+            Drag::AnimLen { group, .. } => {
+                let part = limit((mx / k - BAR.0) / BAR.1, 0.0, 1.0);
+                let steps = ((MAX_ANIM - MIN_ANIM) / (GRID * 6)) as f32;
+                self.drag = Drag::AnimLen { group, now: MIN_ANIM + (part * steps + 0.5) as i64 * GRID * 6 };
+                self.canvas.cursor = 2;
+            }
+            Drag::Blur { .. } => {
+                let part = limit((mx / k - 84.0) / 126.0, 0.0, 1.0);
+                self.drag = Drag::Blur { now: (part * 100.0).round() as u8 };
+                self.canvas.cursor = 2;
+            }
             Drag::Clip { at, grab, x, moved } => {
                 let moved = moved || (mx - x).abs() > far;
                 self.drag = Drag::Clip { at, grab, x, moved };
@@ -2352,7 +2447,9 @@ impl Editor {
                 Pose { x: place(old.x, mx - x, self.stage.w), y: place(old.y, my - y, self.stage.h), ..old }
             }
             How::Scale | How::Turn => {
-                let s = match self.outline(&c, &old, &View { pose: old, ..View::PLAIN }.values(0)) { Some(s) => s, None => return old };
+                let (start, len) = self.when(c.id);
+                let v = View { pose: old, keys: Vec::new(), ..c.view.clone() };
+                let s = match self.outline(&c, &old, &v.shown(0, self.playhead() - start, len)) { Some(s) => s, None => return old };
                 let (a, b) = ((x - s.x, y - s.y), (mx - s.x, my - s.y));
                 if how == How::Turn { return Pose { angle: straight((old.angle + (b.1.atan2(b.0) - a.1.atan2(a.0)).to_degrees().round() as i32 + 540).rem_euclid(360) - 180), ..old }; }
                 let by = (b.0 * b.0 + b.1 * b.1).sqrt() / (a.0 * a.0 + a.1 * a.1).sqrt().max(1.0);
@@ -2458,6 +2555,12 @@ impl Editor {
                 else if !moved { self.go_to(&c, at); self.side = Side::Curve; }
             }
             Drag::Bend { at, now, .. } => { if let (true, Some(c)) = (keep, self.chosen_clip()) { self.set_view(c.id, c.view.eased(Some(at), Ease::Curve(now))); } }
+            Drag::AnimLen { group, now } => {
+                if let (true, Some(c)) = (keep, self.chosen_clip()) {
+                    if let Some(a) = c.view.anim(group) { self.set_view(c.id, c.view.with_anim(group, Some(Anim { len: now, ..a }))); }
+                }
+            }
+            Drag::Blur { now } => { if let (true, Some(c)) = (keep, self.chosen_clip()) { self.set_view(c.id, View { blur: now, ..c.view.clone() }); } }
             Drag::Length { now } => {
                 if !keep { return; }
                 if let Some((at, j)) = self.chosen_join() { self.project.run(Edit::SetJoin { at, join: Some(Join { len: now, ..j }) }); }

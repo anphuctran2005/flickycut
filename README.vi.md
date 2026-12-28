@@ -4,7 +4,7 @@
 
 Trình sửa video nhẹ cho Windows 11, viết bằng [Rust](https://www.rust-lang.org). Mục tiêu: ít RAM, nhanh, dễ dùng.
 
-**Trạng thái:** ghép, cắt, tách, sắp xếp video, đổi tốc độ, âm lượng và màu, chèn ảnh, phóng, dời, xoay, cắt khung hình, đè video và ảnh lên nhau, làm chuyển động bằng keyframe, thêm chuyển cảnh, nhạc nền và chữ, xuất MP4 được. Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện có tiếng Việt và tiếng Anh: app tự chọn theo Windows, và nút **EN / VI** ở thanh trên cùng để đổi.
+**Trạng thái:** ghép, cắt, tách, sắp xếp video, đổi tốc độ, âm lượng và màu, chèn ảnh, phóng, dời, xoay, cắt khung hình, đè video và ảnh lên nhau, làm chuyển động bằng keyframe, clip động và nhòe chuyển động, thêm chuyển cảnh, nhạc nền và chữ, xuất MP4 được. Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện có tiếng Việt và tiếng Anh: app tự chọn theo Windows, và nút **EN / VI** ở thanh trên cùng để đổi.
 
 **Nhẹ tới đâu:** mở cùng một video 1080p60 dài một phút trên máy đó, app dùng khoảng 80 MB RAM; CapCut khoảng 1.940 MB, Concat 372 MB, Cutlass 321 MB. Ba app kia có nhiều tính năng hơn hẳn, và chưa đo trên máy yếu. Xem [bảng so sánh](docs/comparison.md).
 
@@ -17,7 +17,7 @@ Kéo video và ảnh vào cửa sổ. Trên timeline: kéo clip để đổi ch�
 - **Hình:** bấm vào hình trên khung xem trước để chọn clip. Kéo để dời, kéo góc để phóng, kéo nút tròn để xoay. Nút **Hình** dưới video mở các thanh kéo, lật, **Lấp khung** và **Cắt khung…** với các tỉ lệ có sẵn như 9:16, 1:1.
 - **Lớp đè:** kéo video hoặc ảnh từ Media thả ngay phía trên các clip để đè lên chúng. Tối đa hai lớp hiện cùng lúc. Lớp giữ nguyên thời điểm khi các clip thay đổi; kéo ngang để dời, kéo lên xuống để đổi đường, kéo mép để cắt.
 - **Màu:** chọn clip rồi bấm **Màu** dưới video. Có thanh chỉnh sáng, tương phản, đậm màu, ấm lạnh và bốn bộ lọc: đen trắng, ấm, lạnh, rực. **Cho mọi clip** dùng màu đó cho tất cả.
-- **Chuyển động:** chọn clip rồi bấm nút **◇** cạnh nút **Phát** để đặt keyframe, đưa đầu phát tới chỗ khác, rồi dời, phóng, xoay hoặc đổi màu hình: keyframe mới tự đặt ở đó và hình chuyển động giữa hai điểm. Nút ◇ nhỏ cạnh mỗi thanh kéo chỉ đặt cho thanh đó. Trên timeline, bấm vào keyframe để chọn đường cong (mười mẫu như mượt, vọt quá, lò xo, nảy, hoặc tự kéo tay nắm), kéo để dời, nhấn Delete để xóa.
+- **Chuyển động:** chọn clip rồi bấm **Động** dưới video để dùng nhanh 22 kiểu clip động (vào, ra, lặp) chỉnh được thời lượng và bật **Nhòe** (nhòe chuyển động thật theo đúng đường đi và tốc độ). Để chỉnh chi tiết hơn, bấm nút **◇** cạnh nút **Phát** để đặt keyframe, đưa đầu phát tới chỗ khác, rồi dời, phóng, xoay hoặc đổi màu hình: keyframe mới tự đặt ở đó và hình chuyển động giữa hai điểm. Nút ◇ nhỏ cạnh mỗi thanh kéo chỉ đặt cho thanh đó. Trên timeline, bấm vào keyframe để chọn đường cong (mười mẫu như mượt, vọt quá, lò xo, nảy, hoặc tự kéo tay nắm), kéo để dời, nhấn Delete để xóa.
 - **Chữ:** bấm **+ Chữ** để đặt chữ tại đầu phát, gõ nội dung ở bảng bên trái, kéo chữ trên video để đổi chỗ. Tối đa ba chữ hiện cùng lúc. Trên timeline, kéo chữ lên hoặc xuống để đổi dải; dải trên đè lên dải dưới.
 - **Nhạc:** kéo nhạc (MP3, M4A, WAV...) vào dải bên dưới các clip; thả một video vào đó thì chỉ lấy tiếng. **Nhỏ dần** làm nhạc tắt dần trong 2 giây cuối.
 - **Phụ đề tự động:** bấm **Phụ đề** ở thanh trên cùng để biến lời nói tiếng Việt thành các đoạn chữ sửa, kéo hoặc xóa được; một lần Ctrl+Z bỏ hết. Bấm lần nữa thì app hỏi thay bộ cũ hay giữ cả hai; chữ bạn tự thêm không bị thay. Lần đầu, app hỏi trước khi tải 68 MB bộ nhận dạng giọng nói từ GitHub. Sau đó không cần mạng, và âm thanh không rời khỏi máy bạn. Máy vẫn nghe nhầm một số chữ, không viết dấu câu, và cần khoảng 0,5 GB RAM trong lúc nghe.
@@ -57,7 +57,7 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1           # chạy test
 | `app/` | Ứng dụng, viết bằng Rust |
 | `platform/` | `fc_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
 | `tests/`, `tools/` | Test, file thử, script build |
-| `docs/` | [Lộ trình](docs/roadmap.md), [thiết kế](docs/superpowers/specs/2026-12-24-flickycut-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md), [5](docs/phase5-results.md) |
+| `docs/` | [Lộ trình](docs/roadmap.md), [thiết kế](docs/superpowers/specs/2026-12-24-flickycut-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md), [5](docs/phase5-results.md), [6](docs/phase6-results.md) |
 
 ## Giấy phép
 

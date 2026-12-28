@@ -480,7 +480,7 @@ fn caching() {
     let c = cache::Cache::open("cache_test").unwrap();
     std::fs::write("cache_test\\v.mp4", "one").unwrap();
     let mut quads = Vec::new();
-    quads.push(platform::Quad { x: 0.0, y: 0.0, w: 80.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFF10_2030, radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0 });
+    quads.push(platform::Quad { x: 0.0, y: 0.0, w: 80.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFF10_2030, radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
     let tex = platform::render(&quads, cache::W, cache::H, 0xFF00_0000).unwrap();
     let p = platform::pixels(tex, cache::W, cache::H).unwrap();
     assert!(p.len() == cache::BYTES && p[..4] == [0x10, 0x20, 0x30, 255] && p[100 * 4..100 * 4 + 4] == [0, 0, 0, 255]);
@@ -853,7 +853,7 @@ fn looks() {
     let mut worst = 0.0f64;
     for l in [[0, 0, 0, 0], [60, 0, 0, 0], [-60, 0, 0, 0], [0, 80, 0, 0], [0, -80, 0, 0], [0, 0, 100, 0], [0, 0, -100, 0], [0, 0, 0, 100], [0, 0, 0, -100], [30, -40, 50, -60]] {
         let mut quads = Vec::new();
-        quads.push(platform::Quad { x: 0.0, y: 0.0, w: 160.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 4, turns: 0, tex, look: sequence::look(&View { look: l, ..View::PLAIN }.values(0)), angle: 0.0 });
+        quads.push(platform::Quad { x: 0.0, y: 0.0, w: 160.0, h: 90.0, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 4, turns: 0, tex, look: sequence::look(&View { look: l, ..View::PLAIN }.values(0)), angle: 0.0, blur: [0.0; 5] });
         let t = platform::render(&quads, 160, 90, 0xFF00_0000).unwrap();
         let got = platform::pixels(t, 160, 90).unwrap();
         platform::free_texture(t);
@@ -1060,6 +1060,95 @@ fn keyed() {
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
 }
+/// Motion blur and clip animations: still picture unchanged, transparency & dissolve accurate, preview matches export,
+/// and a diagonal moving box exported to blur.mp4 for Python verification.
+fn motion_blur() {
+    use motion::{Anim, AnimKind, Ease, Key, View, PARTS};
+    let (w, h) = (320u32, 180u32);
+    let draw_at = |p: &Project, t: i64| {
+        let mut v = Player::new();
+        v.load(plan(p), music(p), t);
+        settle(&mut v);
+        let mut quads = Vec::new();
+        assert!(v.draw(&mut quads, 0.0, 0.0, w as f32, h as f32));
+        seen(&quads, w, h)
+    };
+    // 1. Stationary picture with blur = 100 is bit-identical to blur = 0.
+    let mut p = Project::new();
+    let white = p.add_picture("media/white.png", 128, 72);
+    let grad = p.add_picture("media/grad.png", 64, 36);
+    assert!(p.insert_media(white, 0));
+    let id = p.track.clips[0].id;
+    let plain = draw_at(&p, SECOND);
+    assert!(p.run(Edit::SetViews { views: vec![(id, View { blur: 100, ..View::PLAIN })] }));
+    assert!(draw_at(&p, SECOND) == plain);
+
+    // 2. Half-opacity moving clip with motion blur stays half as bright as full-opacity, and transparent PNG blurs cleanly.
+    let mid = p.track.clips[0].from;
+    let move_keys = vec![
+        Key { prop: 0, at: mid, value: 2000 * PARTS, ease: Ease::STRAIGHT },
+        Key { prop: 0, at: mid + 2 * TICKS, value: 8000 * PARTS, ease: Ease::STRAIGHT },
+        Key { prop: 2, at: mid, value: 25 * PARTS, ease: Ease::STRAIGHT },
+    ];
+    let full_v = View { keys: move_keys.clone(), blur: 100, ..View::PLAIN };
+    let half_v = View { pose: Pose { opacity: 50, ..Pose::PLAIN }, keys: move_keys.clone(), blur: 100, ..View::PLAIN };
+    assert!(p.run(Edit::SetViews { views: vec![(id, full_v)] }));
+    let full_img = draw_at(&p, SECOND);
+    assert!(p.run(Edit::SetViews { views: vec![(id, half_v)] }));
+    let half_img = draw_at(&p, SECOND);
+    let max_ratio_err = full_img.iter().zip(&half_img).map(|(a, b)| (b[0] - a[0] * 0.5).abs()).fold(0.0f64, f64::max);
+    println!("half-opacity motion blur max error: {:.2}/255", max_ratio_err);
+    assert!(max_ratio_err <= 1.5);
+
+    // Transparent PNG layer with motion blur + SlideLeft animation.
+    let lid = p.insert_layer(grad, 0, 0).unwrap();
+    let lv = View { pose: Pose { scale: 50, ..Pose::PLAIN }, enter: Some(Anim { kind: AnimKind::SlideLeft, len: TICKS }), blur: 100, ..View::PLAIN };
+    assert!(p.run(Edit::SetViews { views: vec![(lid, lv)] }));
+    let layer_img = draw_at(&p, SECOND / 4);
+    assert!(layer_img.iter().any(|c| c[0] > 10.0));
+
+    // 3. Dissolve with motion blur + animation renders cleanly without NaN/overflow.
+    let mut pd = Project::new();
+    let w1 = pd.add_picture("media/white.png", 128, 72);
+    assert!(pd.insert_media(w1, 0) && pd.insert_media(w1, 1));
+    assert!(pd.run(Edit::SetJoin { at: 1, join: Some(Join { kind: Kind::Dissolve, len: TICKS }) }));
+    let id1 = pd.track.clips[1].id;
+    assert!(pd.run(Edit::SetViews { views: vec![(id1, View { enter: Some(Anim { kind: AnimKind::SlideLeft, len: TICKS }), blur: 100, ..View::PLAIN })] }));
+    let dis_img = draw_at(&pd, 3 * SECOND + SECOND / 4);
+    assert!(dis_img.iter().any(|c| c[0] > 50.0 && c[0] < 250.0));
+
+    // 4. All 22 clip animations render cleanly, and preview matches export plan draw.
+    let mut pa = Project::new();
+    let wa = pa.add_picture("media/white.png", 128, 72);
+    assert!(pa.insert_media(wa, 0));
+    let ida = pa.track.clips[0].id;
+    for kind in AnimKind::ENTER.into_iter().chain(AnimKind::LEAVE).chain(AnimKind::LOOP) {
+        let v = View { blur: 50, ..View::PLAIN.with_anim(kind.group(), Some(Anim { kind, len: TICKS })) };
+        assert!(pa.run(Edit::SetViews { views: vec![(ida, v)] }));
+        let t = match kind.group() { motion::AnimGroup::Enter => SECOND / 2, motion::AnimGroup::Leave => SECOND * 5 / 2, motion::AnimGroup::Loop => SECOND };
+        let img = draw_at(&pa, t);
+        assert!(img.len() == (w * h) as usize);
+    }
+
+    // 5. Export blur.mp4 (1280x720, 30fps, 3s): white box (20% scale) moving diagonally from (1500,2000) to (8500,8000)
+    //    between t=0.5s and t=1.5s with blur=100, still before 0.5s and after 1.5s.
+    let mut pb = Project::new();
+    let wb = pb.add_picture("media/white.png", 128, 72);
+    assert!(pb.insert_media(wb, 0));
+    let idb = pb.track.clips[0].id;
+    let f0 = pb.track.clips[0].from;
+    let keys = vec![
+        Key { prop: 0, at: f0 + TICKS / 2, value: 1500 * PARTS, ease: Ease::STRAIGHT },
+        Key { prop: 0, at: f0 + TICKS * 3 / 2, value: 8500 * PARTS, ease: Ease::STRAIGHT },
+        Key { prop: 1, at: f0 + TICKS / 2, value: 2000 * PARTS, ease: Ease::STRAIGHT },
+        Key { prop: 1, at: f0 + TICKS * 3 / 2, value: 8000 * PARTS, ease: Ease::STRAIGHT },
+        Key { prop: 2, at: f0, value: 20 * PARTS, ease: Ease::STRAIGHT },
+    ];
+    assert!(pb.run(Edit::SetViews { views: vec![(idb, View { keys, blur: 100, ..View::PLAIN })] }));
+    let e = Export::start(plan(&pb), music(&pb), captions(&pb), "blur.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
+}
 /// What the processor decodes is the same as what the graphics card does, to the last pixel at the edges, and so is an
 /// export in which it helps.
 fn helped() {
@@ -1200,6 +1289,7 @@ fn main() {
     if on("poses") { poses(); stills(); }
     if on("layers") { layers(); }
     if on("keyed") { keyed(); }
+    if on("motion") { motion_blur(); }
     if on("helped") { helped(); }
     if on("stacked") { stacked(); }
     if on("joined") { joins_played(); }

@@ -79,15 +79,28 @@ FC_API int32_t fc_texture_again(uint64_t h, uint64_t* again) {
 
 static const char SHADER[] = R"(
 cbuffer C : register(b0) { float2 screen; float2 pad; };
-struct I { float4 r : R; float4 uv : U; float4 col : C; float rad : D; uint kind : K; uint turns : T; float4 look : L; float angle : A; uint id : SV_VertexID; };
+struct I { float4 r : R; float4 uv : U; float4 col : C; float rad : D; uint kind : K; uint turns : T; float4 look : L; float angle : A; float4 blur : B; float ba : BA; uint id : SV_VertexID; };
 struct O { float4 p : SV_Position; float2 uv : U; float2 q : Q; nointerpolation float2 half_ : H;
-           nointerpolation float4 col : C; nointerpolation float rad : D; nointerpolation uint kind : K; nointerpolation float4 look : L; nointerpolation float soft : S; nointerpolation float4 rim : M; };
+           nointerpolation float4 col : C; nointerpolation float rad : D; nointerpolation uint kind : K; nointerpolation float4 look : L; nointerpolation float soft : S; nointerpolation float4 rim : M;
+           nointerpolation float4 r : R; nointerpolation float4 uv_ : UV; nointerpolation uint turns : T; nointerpolation float angle : A; nointerpolation float4 blur : B; nointerpolation float ba : BA; nointerpolation float travel : V; };
 O vs(I i) {
     float2 c = float2(i.id & 1, i.id >> 1);
     O o;
+    o.travel = length(i.blur.xy) + 0.5 * length(i.blur.zw) + abs(i.ba) * 0.5 * length(i.r.zw);
     float2 p = i.r.xy + c * i.r.zw;
     o.soft = i.angle != 0 || (i.kind & 16);
-    if (o.soft) {
+    if (o.travel >= 0.25) {
+        // Cover the whole path across the shutter, plus a pixel for the soft edge.
+        float2 mid = i.r.xy + i.r.zw * 0.5;
+        float2 c0 = mid - i.blur.xy * 0.5, c1 = mid + i.blur.xy * 0.5;
+        float2 h0 = max(i.r.zw - i.blur.zw * 0.5, 0) * 0.5 + 1, h1 = max(i.r.zw + i.blur.zw * 0.5, 0) * 0.5 + 1;
+        float s0, k0, s1, k1;
+        sincos(i.angle - i.ba * 0.5, s0, k0);
+        sincos(i.angle + i.ba * 0.5, s1, k1);
+        float2 e0 = abs(i.ba) > 0.01 ? length(h0).xx : float2(abs(k0) * h0.x + abs(s0) * h0.y, abs(s0) * h0.x + abs(k0) * h0.y);
+        float2 e1 = abs(i.ba) > 0.01 ? length(h1).xx : float2(abs(k1) * h1.x + abs(s1) * h1.y, abs(s1) * h1.x + abs(k1) * h1.y);
+        p = lerp(min(c0 - e0, c1 - e1), max(c0 + e0, c1 + e1), c);
+    } else if (o.soft) {
         float2 e = (c - 0.5) * (i.r.zw + 2);  // a pixel more on each side, where the edge fades out
         c = e / i.r.zw + 0.5;
         float s, k;
@@ -104,14 +117,66 @@ O vs(I i) {
     o.half_ = i.r.zw / 2;
     o.q = (c - 0.5) * i.r.zw;
     o.col = i.col; o.rad = i.rad; o.kind = i.kind; o.look = i.look;
+    o.r = i.r; o.uv_ = i.uv; o.turns = i.turns; o.angle = i.angle; o.blur = i.blur; o.ba = i.ba;
     return o;
 }
 Texture2D a : register(t0); Texture2D b : register(t1); SamplerState s : register(s0);
 float4 ps(O i) : SV_Target {
+    uint kind = i.kind & 7;
+    if (i.travel >= 0.25) {
+        int n = clamp((int)ceil(i.travel * 1.25), 4, 48);
+        float2 mid = i.r.xy + i.r.zw * 0.5;
+        float2 e = 0;
+        if (kind == 2 || kind == 3) { a.GetDimensions(e.x, e.y); e = 0.5 / e; }
+        float4 acc = 0;
+        [loop]
+        for (int k = 0; k < n; k++) {
+            float u = ((float)k + 0.5) / (float)n - 0.5;
+            float2 cs = mid + u * i.blur.xy;
+            float2 wh = max(i.r.zw + u * i.blur.zw, 0.001);
+            float2 hs = wh * 0.5;
+            float sn, cn;
+            sincos(i.angle + u * i.ba, sn, cn);
+            float2 dp = i.p.xy - cs;
+            float2 qs = float2(dp.x * cn + dp.y * sn, -dp.x * sn + dp.y * cn);
+            float2 ed = abs(qs) - hs + i.rad;
+            float cov = saturate(0.5 - (length(max(ed, 0)) + min(max(ed.x, ed.y), 0) - i.rad));
+            if (cov <= 0) continue;
+            float2 tc = qs / wh + 0.5;
+            float2 t = tc;
+            if (i.turns == 1) t = float2(tc.y, 1 - tc.x);
+            if (i.turns == 2) t = 1 - tc;
+            if (i.turns == 3) t = float2(1 - tc.y, tc.x);
+            float2 uv = i.uv_.xy + t * i.uv_.zw;
+            float4 c = i.col;
+            if (kind == 1) c.a *= a.SampleLevel(s, uv, 0).a;
+            if (kind == 4) c.rgb = a.SampleLevel(s, uv, 0).rgb;
+            if (kind == 5) {
+                float4 tx = a.SampleLevel(s, uv, 0);
+                c.rgb = tx.rgb / max(tx.a, 0.001);
+                c.a *= tx.a;
+            }
+            if (kind == 2 || kind == 3) {
+                float y = 1.164384 * (a.SampleLevel(s, clamp(uv, i.rim.xy + e, i.rim.zw - e), 0).r - 0.062745);
+                float2 q = b.SampleLevel(s, clamp(uv, i.rim.xy + 2 * e, i.rim.zw - 2 * e), 0).rg - 0.501961;
+                c.rgb = kind == 2 ? float3(y + 1.792741 * q.y, y - 0.213249 * q.x - 0.532909 * q.y, y + 2.112402 * q.x)
+                                  : float3(y + 1.596027 * q.y, y - 0.391762 * q.x - 0.812968 * q.y, y + 2.017232 * q.x);
+            }
+            if (kind >= 2 && any(i.look)) {
+                c.rgb = saturate(c.rgb * float3(1 + 0.25 * i.look.w, 1, 1 - 0.25 * i.look.w));
+                c.rgb = pow(c.rgb, exp2(-i.look.x));
+                c.rgb = saturate((c.rgb - 0.5) * (1 + 0.75 * i.look.y) + 0.5);
+                c.rgb = lerp(dot(c.rgb, float3(0.2126, 0.7152, 0.0722)).xxx, c.rgb, 1 + i.look.z);
+            }
+            c.a *= cov;
+            acc += float4(saturate(c.rgb) * c.a, c.a);
+        }
+        acc /= (float)n;
+        return float4(acc.rgb, i.kind & 8 ? 0 : acc.a);
+    }
     float2 d = abs(i.q) - i.half_ + i.rad;
     float cover = i.rad > 0 || i.soft ? saturate(0.5 - (length(max(d, 0)) + min(max(d.x, d.y), 0) - i.rad)) : 1;
     float4 c = i.col;
-    uint kind = i.kind & 7;
     if (kind == 1) c.a *= a.Sample(s, i.uv).a;
     if (kind == 4) c.rgb = a.Sample(s, i.uv).rgb;
     if (kind == 5) {
@@ -159,8 +224,10 @@ static int32_t make_shaders() {
             {"K", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(FcQuad, kind), PI, 1},
             {"T", 0, DXGI_FORMAT_R32_UINT, 0, offsetof(FcQuad, turns), PI, 1},
             {"L", 0, DXGI_FORMAT_R8G8B8A8_SNORM, 0, offsetof(FcQuad, look), PI, 1},
-            {"A", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(FcQuad, angle), PI, 1}};
-        if (SUCCEEDED(hr)) hr = g_dev->CreateInputLayout(el, 8, v->GetBufferPointer(), v->GetBufferSize(), g_layout.put());
+            {"A", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(FcQuad, angle), PI, 1},
+            {"B", 0, F4, 0, offsetof(FcQuad, bx), PI, 1},
+            {"BA", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(FcQuad, ba), PI, 1}};
+        if (SUCCEEDED(hr)) hr = g_dev->CreateInputLayout(el, 10, v->GetBufferPointer(), v->GetBufferSize(), g_layout.put());
     }
     FreeLibrary(lib);  // the compiler is large and is not needed again
     return SUCCEEDED(hr) ? FC_OK : fail("shader", hr);

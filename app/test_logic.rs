@@ -208,7 +208,7 @@ fn layers() {
     // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
     let q = sample();
     let text = q.write("");
-    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 10"));
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 11"));
     let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
     let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
@@ -216,7 +216,7 @@ fn layers() {
     assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 2"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
-    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 10", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 11", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
     let old = Project::read(&old).unwrap();
     assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
 }
@@ -626,7 +626,7 @@ fn poses() {
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 10", "\"version\": 11")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 11", "\"version\": 12")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
@@ -661,7 +661,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 10", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 11", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -713,12 +713,105 @@ fn caption_lines() {
     assert!(p.insert_captions(&late, false) == 0 && p.insert_captions(&Vec::new(), false) == 0 && p.track == was);
 }
 
+/// Clip animations and motion blur: split/undo, speed changes, short clips, dissolves, save/load, and version 10 files.
+fn motion_anim() {
+    use motion::{Anim, AnimKind, View, MAX_ANIM, MIN_ANIM};
+    let mut p = Project::new();
+    let m = p.add_media("a", 20 * TICKS, 1920, 1080, true);
+    assert!(p.insert_media(m, 0) && p.run(Edit::Trim { at: 0, from: 0, len: 4 * TICKS }));
+    let id = p.track.clips[0].id;
+    let enter = Some(Anim { kind: AnimKind::SlideLeft, len: TICKS });
+    let leave = Some(Anim { kind: AnimKind::FadeOut, len: TICKS });
+    let loop_ = Some(Anim { kind: AnimKind::Pulse, len: TICKS });
+    let view = View { enter, leave, loop_, blur: 60, ..View::PLAIN };
+    assert!(p.run(Edit::SetViews { views: vec![(id, view.clone())] }));
+
+    // Split clip: first half keeps enter, second keeps leave, both keep loop & blur; undo restores both.
+    let before = p.track.clone();
+    assert!(p.split(2 * TICKS));
+    assert_eq!(p.track.clips.len(), 2);
+    assert_eq!(p.track.clips[0].view.enter, enter);
+    assert_eq!(p.track.clips[0].view.leave, None);
+    assert_eq!(p.track.clips[0].view.loop_, loop_);
+    assert_eq!(p.track.clips[0].view.blur, 60);
+    assert_eq!(p.track.clips[1].view.enter, None);
+    assert_eq!(p.track.clips[1].view.leave, leave);
+    assert_eq!(p.track.clips[1].view.loop_, loop_);
+    assert_eq!(p.track.clips[1].view.blur, 60);
+    assert!(p.undo() && p.track == before);
+    assert!(p.redo() && p.track.clips[0].view.leave.is_none() && p.track.clips[1].view.leave == leave);
+    assert!(p.undo() && p.track == before);
+
+    // Same for a layer: SplitLayer and JoinLayer.
+    let lid = p.insert_layer(m, 0, 0).unwrap();
+    assert!(p.run(Edit::SetViews { views: vec![(lid, view.clone())] }));
+    let before_l = p.track.clone();
+    assert!(p.split_layer(lid, 2 * TICKS).is_some());
+    assert_eq!(p.track.layers[0].clip.view.enter, enter);
+    assert_eq!(p.track.layers[0].clip.view.leave, None);
+    assert_eq!(p.track.layers[1].clip.view.enter, None);
+    assert_eq!(p.track.layers[1].clip.view.leave, leave);
+    assert!(p.undo() && p.track == before_l);
+
+    // Speed change: clip animation is in timeline ticks, so its duration does not scale with speed.
+    assert!(p.set_speed(0, 200));
+    assert_eq!(p.track.clips[0].len, 2 * TICKS);
+    let d_half = p.track.clips[0].view.delta(TICKS / 2, p.track.clips[0].len);
+    assert!((d_half.dx - 10_000.0 * 0.125).abs() < 1.0); // SlideLeft out3(0.5) = 0.875 -> 0.125 left
+    assert!(p.undo());
+
+    // Very short clip: enter + leave > clip.len are scaled proportionally without mutating saved lengths.
+    assert!(p.run(Edit::Trim { at: 0, from: 0, len: TICKS / 2 }));
+    let v = &p.track.clips[0].view;
+    assert_eq!(v.enter.unwrap().len, TICKS); // untouched
+    let mid = v.delta(TICKS / 4, TICKS / 2); // right at boundary between scaled enter (0.25s) and leave (0.25s)
+    assert!(mid.dx.abs() < 0.01 && (mid.opacity - 1.0).abs() < 0.01);
+    let d_in = v.delta(TICKS / 8, TICKS / 2); // halfway through scaled enter
+    assert!((d_in.dx - 10_000.0 * 0.125).abs() < 1.0 && (d_in.opacity - 1.0).abs() < 0.01);
+    let d_out = v.delta(TICKS * 3 / 8, TICKS / 2); // halfway through scaled leave
+    assert!(d_out.dx.abs() < 0.01 && (d_out.opacity - 0.5).abs() < 0.01);
+    assert!(p.undo());
+
+    // Dissolve: Segment.clip_start and clip_end stay on the real clip even when start/end extend.
+    assert!(p.insert_media(m, 1) && p.run(Edit::Trim { at: 1, from: 0, len: 4 * TICKS }));
+    assert!(p.run(Edit::SetJoin { at: 1, join: Some(Join { kind: Kind::Dissolve, len: TICKS }) }));
+    let pl = plan(&p);
+    let s0 = &pl.runs[0][0];
+    let s1 = pl.runs[1].iter().find(|s| s.clip != 0).unwrap();
+    assert!(s0.end > s0.clip_end && s0.clip_start == 0 && s0.clip_end == to_100ns(4 * TICKS));
+    assert!(s1.start < s1.clip_start && s1.clip_start == to_100ns(4 * TICKS) && s1.clip_end == to_100ns(8 * TICKS));
+
+    // Save & reload all 22 kinds, and reject invalid animation/blur data.
+    for kind in AnimKind::ENTER.into_iter().chain(AnimKind::LEAVE).chain(AnimKind::LOOP) {
+        let v = View::PLAIN.with_anim(kind.group(), Some(Anim { kind, len: MIN_ANIM }));
+        assert!(v.valid() && AnimKind::from_id(kind.id()) == Some(kind));
+        assert!(p.run(Edit::SetViews { views: vec![(id, View { blur: 75, ..v })] }));
+        let text = p.write("");
+        let q = Project::read(&text).unwrap();
+        assert_eq!(q.track, p.track);
+    }
+    let text = p.write("");
+    assert!(Project::read(&text.replace("\"blur\": 75", "\"blur\": 101")).is_err());
+    assert!(Project::read(&text.replace("\"blur\": 75", "\"blur\": -1")).is_err());
+    assert!(!View { enter: Some(Anim { kind: AnimKind::FadeOut, len: TICKS }), ..View::PLAIN }.valid());
+    assert!(!View { enter: Some(Anim { kind: AnimKind::FadeIn, len: MIN_ANIM - 1 }), ..View::PLAIN }.valid());
+    assert!(!View { enter: Some(Anim { kind: AnimKind::FadeIn, len: MAX_ANIM + 1 }), ..View::PLAIN }.valid());
+    assert!(!View { blur: 101, ..View::PLAIN }.valid());
+
+    // Open a version 10 file (with keyframes, no enter/leave/loop/blur fields).
+    let v10 = "{\"version\": 10, \"frame\": \"16:9\", \"media\": [{\"id\": 1, \"path\": \"a\", \"duration\": 7056000000, \"width\": 1920, \"height\": 1080, \"audio\": true}], \"clips\": [{\"id\": 2, \"media\": 1, \"from\": 0, \"length\": 2116800000, \"muted\": false, \"volume\": 100, \"speed\": 100, \"keys\": [{\"of\": \"x\", \"at\": 0, \"value\": 200000}, {\"of\": \"x\", \"at\": 1411200000, \"value\": 800000}]}], \"layers\": [], \"music\": [], \"titles\": []}";
+    let q = Project::read(v10).unwrap();
+    let v = &q.track.clips[0].view;
+    assert!(v.keys.len() == 2 && v.enter.is_none() && v.leave.is_none() && v.loop_.is_none() && v.blur == 0);
+}
+
 fn main() {
     caption_lines();
     lanes();
     looks();
     poses();
     keys();
+    motion_anim();
     joins();
     paths();
     times();

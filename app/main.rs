@@ -116,7 +116,7 @@ fn run(o: &Options, started: Instant) -> i32 {
         for x in events.iter() { dirty = true; e.event(x); if e.quit { return 0; } }
         if e.tick() { dirty = true; }
         if e.player.advance(hidden) { dirty = true; }
-        if dirty || playing {
+        if dirty || (playing && !rushed) {
             let t = Instant::now();
             e.frame();
             let drawn = platform::draw(&e.canvas.quads, canvas::BACK, true);

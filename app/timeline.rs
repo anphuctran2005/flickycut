@@ -372,7 +372,10 @@ impl Track {
                 let old = self.clips[at].clone();
                 if offset < MIN_LEN || old.len - offset < MIN_LEN { return None; }
                 self.clips[at].len = offset;
-                self.clips.insert(at + 1, Clip { id, from: old.at(offset), len: old.len - offset, join: None, ..old });
+                self.clips[at].view.leave = None;
+                let mut second = Clip { id, from: old.at(offset), len: old.len - offset, join: None, ..old };
+                second.view.enter = None;
+                self.clips.insert(at + 1, second);
                 Some(Edit::Join { at })
             }
             Edit::Join { at } => {
@@ -380,7 +383,9 @@ impl Track {
                 let (a, b) = (&self.clips[at], &self.clips[at + 1]);
                 if a.media != b.media || a.speed != b.speed || a.from + a.span() != b.from { return None; }
                 let (offset, id) = (a.len, b.id);
-                self.clips[at].len += self.clips.remove(at + 1).len;
+                let rest = self.clips.remove(at + 1);
+                self.clips[at].len += rest.len;
+                self.clips[at].view.leave = rest.view.leave;
                 Some(Edit::Split { at, offset, id })
             }
             Edit::SetMuted { at, muted } => {
@@ -508,7 +513,10 @@ impl Track {
                 let old = self.layers[at].clone();
                 if offset < MIN_LEN || old.clip.len - offset < MIN_LEN || self.layer(new).is_some() { return None; }
                 self.layers[at].clip.len = offset;
-                self.layers.insert(at + 1, Layer { start: old.start + offset, clip: Clip { id: new, from: old.clip.at(offset), len: old.clip.len - offset, ..old.clip }, ..old });
+                self.layers[at].clip.view.leave = None;
+                let mut second = Layer { start: old.start + offset, clip: Clip { id: new, from: old.clip.at(offset), len: old.clip.len - offset, ..old.clip }, ..old };
+                second.clip.view.enter = None;
+                self.layers.insert(at + 1, second);
                 Some(Edit::JoinLayer { id })
             }
             Edit::JoinLayer { id } => {
@@ -517,7 +525,9 @@ impl Track {
                 let (a, b) = (&self.layers[at], &self.layers[at + 1]);
                 if a.lane != b.lane || a.clip.media != b.clip.media || a.clip.speed != b.clip.speed || a.end() != b.start || a.clip.from + a.clip.span() != b.clip.from { return None; }
                 let (offset, new) = (a.clip.len, b.clip.id);
-                self.layers[at].clip.len += self.layers.remove(at + 1).clip.len;
+                let rest = self.layers.remove(at + 1);
+                self.layers[at].clip.len += rest.clip.len;
+                self.layers[at].clip.view.leave = rest.clip.view.leave;
                 Some(Edit::SplitLayer { id, offset, new })
             }
         }

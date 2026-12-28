@@ -1,7 +1,7 @@
 //! How a clip looks, and how that changes while it is on: keys, and the curves between them. Pure, like the timeline.
 //! A key's time is that of the clip's file, so it stays with what is seen then when the clip is cut, split or made faster.
 
-use crate::timeline::{Look, Pose, MAX_SCALE, MIN_SCALE, PLAIN, WHOLE};
+use crate::timeline::{Look, Pose, GRID, MAX_SCALE, MIN_SCALE, PLAIN, TICKS, WHOLE};
 
 /// What can move, by its place in `Values`: where the middle is, the size, the angle, the opacity, and the four of a look.
 pub const PROPS: usize = 9;
@@ -15,6 +15,109 @@ pub const PARTS: i32 = 100;
 pub const MOST_KEYS: usize = 5_000;
 /// Ten turns, so that a picture can go round more than once.
 pub const TURNS: i32 = 3_600;
+/// Shortest and longest clip animation duration (or loop cycle), in ticks.
+pub const MIN_ANIM: i64 = GRID * 6;
+pub const MAX_ANIM: i64 = TICKS * 5;
+pub const DEFAULT_ANIM: i64 = TICKS / 2;
+pub const DEFAULT_LOOP: i64 = TICKS;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum AnimGroup { Enter, Leave, Loop }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum AnimKind {
+    FadeIn, SlideLeft, SlideRight, SlideUp, SlideDown, ZoomIn, SpinIn, SpringIn, BounceIn,
+    FadeOut, SlideOutLeft, SlideOutRight, SlideOutUp, SlideOutDown, ZoomOut, SpinOut, BounceOut,
+    Pulse, Sway, Shake, Rock, Float,
+}
+impl AnimKind {
+    pub const ENTER: [AnimKind; 9] = [Self::FadeIn, Self::SlideLeft, Self::SlideRight, Self::SlideUp, Self::SlideDown, Self::ZoomIn, Self::SpinIn, Self::SpringIn, Self::BounceIn];
+    pub const LEAVE: [AnimKind; 8] = [Self::FadeOut, Self::SlideOutLeft, Self::SlideOutRight, Self::SlideOutUp, Self::SlideOutDown, Self::ZoomOut, Self::SpinOut, Self::BounceOut];
+    pub const LOOP: [AnimKind; 5] = [Self::Pulse, Self::Sway, Self::Shake, Self::Rock, Self::Float];
+    pub fn group(self) -> AnimGroup {
+        match self {
+            Self::FadeIn | Self::SlideLeft | Self::SlideRight | Self::SlideUp | Self::SlideDown | Self::ZoomIn | Self::SpinIn | Self::SpringIn | Self::BounceIn => AnimGroup::Enter,
+            Self::FadeOut | Self::SlideOutLeft | Self::SlideOutRight | Self::SlideOutUp | Self::SlideOutDown | Self::ZoomOut | Self::SpinOut | Self::BounceOut => AnimGroup::Leave,
+            _ => AnimGroup::Loop,
+        }
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::FadeIn => "fade_in", Self::SlideLeft => "slide_left", Self::SlideRight => "slide_right", Self::SlideUp => "slide_up", Self::SlideDown => "slide_down",
+            Self::ZoomIn => "zoom_in", Self::SpinIn => "spin_in", Self::SpringIn => "spring_in", Self::BounceIn => "bounce_in",
+            Self::FadeOut => "fade_out", Self::SlideOutLeft => "slide_out_left", Self::SlideOutRight => "slide_out_right", Self::SlideOutUp => "slide_out_up", Self::SlideOutDown => "slide_out_down",
+            Self::ZoomOut => "zoom_out", Self::SpinOut => "spin_out", Self::BounceOut => "bounce_out",
+            Self::Pulse => "pulse", Self::Sway => "sway", Self::Shake => "shake", Self::Rock => "rock", Self::Float => "float",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<AnimKind> {
+        Self::ENTER.into_iter().chain(Self::LEAVE).chain(Self::LOOP).find(|k| k.id() == s)
+    }
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::FadeIn => ("Mờ dần", "Fade in"), Self::SlideLeft => ("Trượt trái", "Slide left"), Self::SlideRight => ("Trượt phải", "Slide right"),
+            Self::SlideUp => ("Trượt lên", "Slide up"), Self::SlideDown => ("Trượt xuống", "Slide down"), Self::ZoomIn => ("Phóng vào", "Zoom in"),
+            Self::SpinIn => ("Xoay vào", "Spin in"), Self::SpringIn => ("Lò xo", "Spring"), Self::BounceIn => ("Nảy vào", "Bounce in"),
+            Self::FadeOut => ("Mờ dần", "Fade out"), Self::SlideOutLeft => ("Trượt trái", "Slide left"), Self::SlideOutRight => ("Trượt phải", "Slide right"),
+            Self::SlideOutUp => ("Trượt lên", "Slide up"), Self::SlideOutDown => ("Trượt xuống", "Slide down"), Self::ZoomOut => ("Thu nhỏ", "Zoom out"),
+            Self::SpinOut => ("Xoay ra", "Spin out"), Self::BounceOut => ("Nảy ra", "Bounce out"),
+            Self::Pulse => ("Nhịp thở", "Pulse"), Self::Sway => ("Đung đưa", "Sway"), Self::Shake => ("Rung", "Shake"), Self::Rock => ("Lắc", "Rock"), Self::Float => ("Bồng bềnh", "Float"),
+        }
+    }
+    /// Offset from the clip's base pose at normalized progress `p` (0..=1 for enter/leave, cycles for loop).
+    pub fn at(self, p: f64) -> Delta {
+        let w = WHOLE as f32;
+        let p = if self.group() == AnimGroup::Loop { p } else { p.max(0.0).min(1.0) };
+        let out3 = |t: f64| (1.0 - (1.0 - t).powi(3)) as f32;
+        let in3 = |t: f64| t.powi(3) as f32;
+        let smooth = |t: f64| (t * t * (3.0 - 2.0 * t)) as f32;
+        let tau = p * std::f64::consts::TAU;
+        match self {
+            Self::FadeIn => Delta { opacity: smooth(p), ..Delta::PLAIN },
+            Self::SlideLeft => Delta { dx: w * (1.0 - out3(p)), ..Delta::PLAIN },
+            Self::SlideRight => Delta { dx: -w * (1.0 - out3(p)), ..Delta::PLAIN },
+            Self::SlideUp => Delta { dy: w * (1.0 - out3(p)), ..Delta::PLAIN },
+            Self::SlideDown => Delta { dy: -w * (1.0 - out3(p)), ..Delta::PLAIN },
+            Self::ZoomIn => Delta { scale: 0.2 + 0.8 * out3(p), opacity: (p * 3.0).min(1.0) as f32, ..Delta::PLAIN },
+            Self::SpinIn => { let e = out3(p); Delta { scale: 0.3 + 0.7 * e, angle: -180.0 * (1.0 - e), opacity: (p * 3.0).min(1.0) as f32, ..Delta::PLAIN } }
+            Self::SpringIn => { let e = Ease::Spring.at(p) as f32; Delta { scale: (0.2 + 0.8 * e).max(0.05), opacity: (p * 4.0).min(1.0) as f32, ..Delta::PLAIN } }
+            Self::BounceIn => { let e = Ease::Bounce.at(p) as f32; Delta { dy: -w * (1.0 - e), opacity: (p * 5.0).min(1.0) as f32, ..Delta::PLAIN } }
+            Self::FadeOut => Delta { opacity: 1.0 - smooth(p), ..Delta::PLAIN },
+            Self::SlideOutLeft => Delta { dx: -w * in3(p), ..Delta::PLAIN },
+            Self::SlideOutRight => Delta { dx: w * in3(p), ..Delta::PLAIN },
+            Self::SlideOutUp => Delta { dy: -w * in3(p), ..Delta::PLAIN },
+            Self::SlideOutDown => Delta { dy: w * in3(p), ..Delta::PLAIN },
+            Self::ZoomOut => Delta { scale: 1.0 - 0.8 * in3(p), opacity: (1.0 - (p - 0.5).max(0.0) * 2.0).max(0.0) as f32, ..Delta::PLAIN },
+            Self::SpinOut => { let e = in3(p); Delta { scale: 1.0 - 0.7 * e, angle: 180.0 * e, opacity: (1.0 - (p - 0.5).max(0.0) * 2.0).max(0.0) as f32, ..Delta::PLAIN } }
+            Self::BounceOut => { let e = 1.0 - Ease::Bounce.at(1.0 - p) as f32; Delta { scale: (1.0 - e).max(0.0), opacity: (1.0 - (p - 0.7).max(0.0) / 0.3).max(0.0) as f32, ..Delta::PLAIN } }
+            Self::Pulse => Delta { scale: 1.0 + 0.08 * (0.5 - 0.5 * tau.cos()) as f32, ..Delta::PLAIN },
+            Self::Sway => Delta { angle: 6.0 * tau.sin() as f32, ..Delta::PLAIN },
+            Self::Shake => Delta { dx: 150.0 * (tau * 4.0).sin() as f32, dy: 120.0 * (tau * 6.0).sin() as f32, angle: 2.0 * (tau * 5.0).sin() as f32, ..Delta::PLAIN },
+            Self::Rock => Delta { dx: 300.0 * tau.sin() as f32, angle: 3.0 * tau.sin() as f32, ..Delta::PLAIN },
+            Self::Float => Delta { dy: -250.0 * tau.sin() as f32, ..Delta::PLAIN },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Anim {
+    pub kind: AnimKind,
+    /// Duration (or cycle period for loops) in timeline ticks.
+    pub len: i64,
+}
+impl Anim {
+    pub fn valid(&self, group: AnimGroup) -> bool { self.kind.group() == group && self.len >= MIN_ANIM && self.len <= MAX_ANIM }
+}
+
+/// How an animation modifies a clip's base pose: position and angle add, scale and opacity multiply.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Delta { pub dx: f32, pub dy: f32, pub scale: f32, pub angle: f32, pub opacity: f32 }
+impl Delta {
+    pub const PLAIN: Delta = Delta { dx: 0.0, dy: 0.0, scale: 1.0, angle: 0.0, opacity: 1.0 };
+    pub fn then(self, o: Delta) -> Delta {
+        Delta { dx: self.dx + o.dx, dy: self.dy + o.dy, scale: self.scale * o.scale, angle: self.angle + o.angle, opacity: self.opacity * o.opacity }
+    }
+}
 
 /// How a value goes from one key to the next.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -79,13 +182,56 @@ pub struct View {
     pub pose: Pose,
     /// By what they are of, then by time.
     pub keys: Vec<Key>,
+    pub enter: Option<Anim>,
+    pub leave: Option<Anim>,
+    pub loop_: Option<Anim>,
+    /// Motion blur strength, 0 (off) to 100.
+    pub blur: u8,
 }
 impl View {
-    pub const PLAIN: View = View { look: PLAIN, pose: Pose::PLAIN, keys: Vec::new() };
+    pub const PLAIN: View = View { look: PLAIN, pose: Pose::PLAIN, keys: Vec::new(), enter: None, leave: None, loop_: None, blur: 0 };
     pub fn valid(&self) -> bool {
-        self.look.iter().all(|x| *x >= -100 && *x <= 100) && self.pose.valid() && self.keys.len() <= MOST_KEYS
+        self.look.iter().all(|x| *x >= -100 && *x <= 100) && self.pose.valid() && self.keys.len() <= MOST_KEYS && self.blur <= 100
+            && self.enter.is_none_or(|a| a.valid(AnimGroup::Enter)) && self.leave.is_none_or(|a| a.valid(AnimGroup::Leave)) && self.loop_.is_none_or(|a| a.valid(AnimGroup::Loop))
             && self.keys.iter().all(|k| k.prop < PROPS && k.at >= 0 && k.ease.valid() && { let (low, high) = limits(k.prop); k.value >= low * PARTS && k.value <= high * PARTS })
             && self.keys.windows(2).all(|w| (w[0].prop, w[0].at) < (w[1].prop, w[1].at))
+    }
+    pub fn has_anim(&self) -> bool { self.enter.is_some() || self.leave.is_some() || self.loop_.is_some() }
+    pub fn animates(&self) -> bool { !self.keys.is_empty() || self.has_anim() }
+    pub fn anim(&self, g: AnimGroup) -> Option<Anim> { match g { AnimGroup::Enter => self.enter, AnimGroup::Leave => self.leave, AnimGroup::Loop => self.loop_ } }
+    pub fn with_anim(&self, g: AnimGroup, a: Option<Anim>) -> View {
+        let mut v = self.clone();
+        match g { AnimGroup::Enter => v.enter = a, AnimGroup::Leave => v.leave = a, AnimGroup::Loop => v.loop_ = a }
+        v
+    }
+    /// Combined animation delta at `at` ticks into a clip of length `len` on the timeline.
+    pub fn delta(&self, at: i64, len: i64) -> Delta {
+        if !self.has_anim() || len <= 0 { return Delta::PLAIN; }
+        let at = at.max(0).min(len);
+        let (mut e_len, mut l_len) = (self.enter.map_or(0, |a| a.len), self.leave.map_or(0, |a| a.len));
+        if e_len + l_len > len {
+            let sum = e_len + l_len;
+            e_len = (e_len as i128 * len as i128 / sum as i128) as i64;
+            l_len = len - e_len;
+        }
+        let mut d = Delta::PLAIN;
+        if let Some(a) = self.enter { if e_len > 0 && at < e_len { d = d.then(a.kind.at(at as f64 / e_len as f64)); } }
+        if let Some(a) = self.leave { if l_len > 0 && at > len - l_len { d = d.then(a.kind.at((at - (len - l_len)) as f64 / l_len as f64)); } }
+        if let Some(a) = self.loop_ { if a.len > 0 { d = d.then(a.kind.at(at as f64 / a.len as f64)); } }
+        d
+    }
+    /// What is seen at file time `file_at` and timeline offset `clip_at` of a clip of length `clip_len`.
+    pub fn shown(&self, file_at: i64, clip_at: i64, clip_len: i64) -> Values {
+        let mut v = self.values(file_at);
+        if self.has_anim() {
+            let d = self.delta(clip_at, clip_len);
+            v[0] += d.dx;
+            v[1] += d.dy;
+            v[2] = (v[2] * d.scale).max(0.0).min(MAX_SCALE as f32 * 2.0);
+            v[3] += d.angle;
+            v[4] = (v[4] * d.opacity).max(0.0).min(100.0);
+        }
+        v
     }
     /// The keys of one thing, in order of time.
     pub fn of(&self, prop: usize) -> &[Key] { &self.keys[self.keys.partition_point(|k| k.prop < prop)..self.keys.partition_point(|k| k.prop <= prop)] }
