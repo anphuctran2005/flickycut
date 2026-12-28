@@ -10,7 +10,7 @@ pub const MAX_RECENT: usize = 8;
 pub struct Recent {
     pub path: String,
     pub name: String,
-    pub tall: bool,
+    pub aspect: String,
     pub duration: i64,
     pub clips: u32,
     pub opened: u64,
@@ -34,11 +34,14 @@ pub fn parse(text: &str) -> Vec<Recent> {
     for item in list.iter() {
         let Some(path) = item.get("path").text() else { continue };
         let name = item.get("name").text().unwrap_or(path);
-        let tall = item.get("tall").flag().unwrap_or(false);
+        let aspect = match item.get("aspect").text() {
+            Some(a) => String::from(a),
+            None => String::from(if item.get("tall").flag().unwrap_or(false) { "9:16" } else { "16:9" }),
+        };
         let duration = item.get("duration").int().unwrap_or(0).max(0);
         let clips = item.get("clips").int().unwrap_or(0).max(0) as u32;
         let opened = item.get("opened").int().unwrap_or(0).max(0) as u64;
-        out.push(Recent { path: String::from(path), name: String::from(name), tall, duration, clips, opened });
+        out.push(Recent { path: String::from(path), name: String::from(name), aspect, duration, clips, opened });
         if out.len() >= MAX_RECENT { break; }
     }
     out
@@ -52,7 +55,9 @@ pub fn format(list: &[Recent]) -> String {
         json::quote(&r.path, &mut s);
         s.push_str(", \"name\": ");
         json::quote(&r.name, &mut s);
-        s.push_str(&format!(", \"tall\": {}, \"duration\": {}, \"clips\": {}, \"opened\": {}}}", r.tall, r.duration, r.clips, r.opened));
+        s.push_str(", \"aspect\": ");
+        json::quote(&r.aspect, &mut s);
+        s.push_str(&format!(", \"duration\": {}, \"clips\": {}, \"opened\": {}}}", r.duration, r.clips, r.opened));
     }
     s.push_str("\n]\n");
     s

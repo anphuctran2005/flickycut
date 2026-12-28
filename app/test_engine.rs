@@ -294,6 +294,15 @@ fn with_titles() {
     let e = Export::start(plan(&ps), music(&ps), Vec::new(), "sticker_layer.mp4", Size { w: 1280, h: 720, fps: 30 });
     while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
     assert!(e.outcome() == Outcome::Done);
+    // Phase 8 Part 1: verify 1:1 (720x720) and 4:5 (720x900) MP4 exports produce exact dimensions.
+    for (name, w, h) in [("aspect_1_1.mp4", 720u32, 720u32), ("aspect_4_5.mp4", 720, 900)] {
+        let e = Export::start(plan(&ps), music(&ps), Vec::new(), name, Size { w, h, fps: 30 });
+        while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        assert!(e.outcome() == Outcome::Done);
+        let m = platform::Media::open(name, 1).ok().unwrap();
+        let i = m.info();
+        assert!(i.w == w && i.h == h, "{}: got {}x{}, want {}x{}", name, i.w, i.h, w, h);
+    }
 }
 /// Three titles in one place at once, in the order of their lanes and not in the one that they were made in. `tests/titles.py` looks at it.
 fn over_each_other() {

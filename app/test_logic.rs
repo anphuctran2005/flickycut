@@ -17,7 +17,7 @@ mod title;
 mod words;
 
 use motion::{Ease, Key, View, COLORS, MOST_KEYS, PLACE, POSE};
-use project::{joined, relative, Project};
+use project::{joined, relative, Aspect, Project};
 use sequence::plan;
 use timeline::*;
 use words::{lines, Line, Word};
@@ -151,7 +151,7 @@ fn each_title_edit() {
     assert!(!p.tall());
     p.media[0].h = 4000;
     assert!(p.tall());
-    p.set_tall(false);
+    p.set_aspect(Aspect::Wide);
     assert!(!p.tall() && !Project::read(&p.write("")).unwrap().tall());
 }
 
@@ -214,7 +214,7 @@ fn layers() {
     // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
     let q = sample();
     let text = q.write("");
-    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 16"));
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 17"));
     let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
     let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
@@ -222,7 +222,7 @@ fn layers() {
     assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 4"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
-    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 16", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 17", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
     let old = Project::read(&old).unwrap();
     assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
 }
@@ -451,7 +451,7 @@ fn files() {
     assert!(old.track.clips[0].volume == 100 && old.track.music.is_empty());
     // As the first part of phase 3 wrote it.
     let old = Project::read("{\"version\": 2, \"media\": [{\"id\": 1, \"path\": \"a\", \"duration\": 999999999, \"width\": 2, \"height\": 2, \"audio\": true}], \"clips\": [], \"music\": [{\"id\": 2, \"media\": 1, \"start\": 0, \"from\": 0, \"length\": 999999999, \"muted\": false, \"volume\": 50}]}").unwrap();
-    assert!(old.track.music[0].fade == 0 && old.track.music[0].volume == 50 && old.track.titles.is_empty() && old.upright.is_none());
+    assert!(old.track.music[0].fade == 0 && old.track.music[0].volume == 50 && old.track.titles.is_empty() && old.frame.is_none());
     // As the second part of phase 3 wrote it, and with speeds that make no sense.
     let clip = |version: u32, speed: &str| Project::read(&format!("{{\"version\": {}, \"frame\": \"auto\", \"media\": [{{\"id\": 1, \"path\": \"a\", \"duration\": 999999999, \"width\": 2, \"height\": 2, \"audio\": true}}], \"clips\": [{{\"id\": 2, \"media\": 1, \"from\": 0, \"length\": 99999999, \"muted\": false, \"volume\": 100{}}}], \"music\": [], \"titles\": []}}", version, speed));
     assert!(clip(3, "").unwrap().track.clips[0].speed == 100 && clip(4, ", \"speed\": 400").unwrap().track.clips[0].speed == 400);
@@ -632,7 +632,7 @@ fn poses() {
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 16", "\"version\": 17")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 17", "\"version\": 18")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
@@ -667,7 +667,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 16", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 17", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -865,7 +865,7 @@ fn fx_logic() {
     assert!(pj.run(Edit::SetJoins { joins: vec![(1, all_j), (2, all_j)] }));
     assert!(pj.track.clips[1].join == all_j && pj.track.clips[2].join == all_j);
     assert!(pj.undo() && pj.track == before);
-    let v12 = pj.write("").replace("\"version\": 16", "\"version\": 12");
+    let v12 = pj.write("").replace("\"version\": 17", "\"version\": 12");
     assert_eq!(Project::read(&v12).unwrap().track, pj.track);
 }
 
@@ -921,7 +921,7 @@ fn beat_detection() {
     let text = p.write("");
     assert!(text.contains("\"beats\": true"));
     assert_eq!(Project::read(&text).unwrap().track, p.track);
-    let v13 = text.replace("\"version\": 16", "\"version\": 13").replace(", \"beats\": true", "");
+    let v13 = text.replace("\"version\": 17", "\"version\": 13").replace(", \"beats\": true", "");
     assert!(!Project::read(&v13).unwrap().track.music[0].beats);
 }
 
@@ -943,7 +943,7 @@ fn styled_titles() {
     };
     assert!(p.run(Edit::SetTitle { title: styled.clone() }));
     let text = p.write("");
-    assert!(text.contains("\"version\": 16") && text.contains("\"font\": \"Georgia\"") && text.contains("\"bg_alpha\": 80"));
+    assert!(text.contains("\"version\": 17") && text.contains("\"font\": \"Georgia\"") && text.contains("\"bg_alpha\": 80"));
     assert_eq!(Project::read(&text).unwrap().track, p.track);
     // Validation rejects out-of-range fields.
     assert!(!p.run(Edit::SetTitle { title: Title { align: 3, ..styled.clone() } }));
@@ -952,7 +952,7 @@ fn styled_titles() {
     assert!(!p.run(Edit::SetTitle { title: Title { bg_alpha: 101, ..styled.clone() } }));
     assert!(Project::read(&text.replace("\"bg_alpha\": 80", "\"bg_alpha\": 120")).is_err());
     // Backward compatibility: version 14 project opens with default title style.
-    let v14 = plain.replace("\"version\": 16", "\"version\": 14");
+    let v14 = plain.replace("\"version\": 17", "\"version\": 14");
     let q = Project::read(&v14).unwrap();
     assert_eq!(q.track.titles[0], t);
 
@@ -970,7 +970,7 @@ fn styled_titles() {
     assert!(v16_text.contains("\"typewriter\"") && v16_text.contains("\"highlight\": 16766474") && v16_text.contains("\"words\":"));
     assert_eq!(Project::read(&v16_text).unwrap().track, p.track);
     assert!(!p.run(Edit::SetTitle { title: Title { enter: Some(Anim { kind: AnimKind::FadeOut, len: DEFAULT_ANIM }), ..anim_t.clone() } }));
-    let v15 = text.replace("\"version\": 16", "\"version\": 15");
+    let v15 = text.replace("\"version\": 17", "\"version\": 15");
     assert_eq!(Project::read(&v15).unwrap().track.titles[0].enter, None);
     // Active word byte range matches exact occurrence even with repeated words.
     let rep = "là một là hai";
@@ -986,14 +986,14 @@ fn styled_titles() {
     for i in 0..10u32 {
         recent::push(&mut rec, recent::Recent {
             path: format!("D:\\Videos\\Proj{}.flicky", i), name: format!("Proj{}", i),
-            tall: i % 2 == 1, duration: i as i64 * TICKS, clips: i, opened: 1_700_000_000 + i as u64 * 60,
+            aspect: String::from(if i % 2 == 1 { "9:16" } else { "16:9" }), duration: i as i64 * TICKS, clips: i, opened: 1_700_000_000 + i as u64 * 60,
         });
     }
     assert_eq!(rec.len(), recent::MAX_RECENT);
     assert_eq!(rec[0].name, "Proj9");
     recent::push(&mut rec, recent::Recent {
         path: String::from("d:\\videos\\proj5.flicky"), name: String::from("Proj5"),
-        tall: true, duration: 5 * TICKS, clips: 5, opened: 1_700_009_999,
+        aspect: String::from("4:5"), duration: 5 * TICKS, clips: 5, opened: 1_700_009_999,
     });
     assert_eq!(rec.len(), recent::MAX_RECENT);
     assert_eq!(rec[0].name, "Proj5");
@@ -1036,6 +1036,24 @@ fn styled_titles() {
     // Tolerance <= 1 grid frame (~16.7 ms) because insert_captions snaps to 60fps grid.
     assert!((reparsed[0].start - parsed[0].start).abs() <= GRID);
     assert!((reparsed[1].end - parsed[1].end).abs() <= GRID);
+
+    // Phase 8 Part 1: 1:1 (Square) and 4:5 (Portrait) aspect ratios, export sizes, and v17 round-trip.
+    let mut pa = Project::new();
+    let ma = pa.add_media("v", 10 * TICKS, 1920, 1080, true);
+    assert!(pa.insert_media(ma, 0));
+    for a in Aspect::ALL {
+        pa.set_aspect(a);
+        assert_eq!(pa.aspect(), a);
+        let (w1, h1) = a.size(true);
+        let (w2, h2) = a.size(false);
+        assert!(w1 % 2 == 0 && h1 % 2 == 0 && w2 % 2 == 0 && h2 % 2 == 0);
+        let txt = pa.write("");
+        assert!(txt.contains(&format!("\"frame\": \"{}\"", a.id())));
+        assert_eq!(Project::read(&txt).unwrap().aspect(), a);
+    }
+    assert_eq!(Aspect::Square.size(true), (1080, 1080));
+    assert_eq!(Aspect::Portrait.size(true), (1080, 1350));
+    assert_eq!(Aspect::Portrait.size(false), (720, 900));
 }
 
 fn main() {

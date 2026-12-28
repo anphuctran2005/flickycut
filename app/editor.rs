@@ -16,7 +16,7 @@ use crate::motion::{Anim, AnimGroup, AnimKind, Ease, FxGroup, FxKind, Values, Vi
 use crate::platform;
 use crate::platform::{Event, Lines, Quad};
 use crate::player::{Player, SECOND};
-use crate::project::{joined, Project};
+use crate::project::{joined, Aspect, Project};
 use crate::recent;
 use crate::recent::Recent;
 use crate::sequence::{captions, look, music, placed, plan, Plan};
@@ -267,15 +267,15 @@ impl Editor {
     pub fn animating(&self) -> bool { self.screen == Screen::Intro || self.canvas.animating() }
     fn remember_recent(&mut self, path: &str) {
         let item = Recent {
-            path: String::from(path), name: self.name(), tall: self.project.tall(),
+            path: String::from(path), name: self.name(), aspect: String::from(self.project.aspect().id()),
             duration: self.project.track.duration(), clips: self.project.track.clips.len() as u32, opened: recent::now_secs(),
         };
         recent::push(&mut self.recents, item);
         if let Some(d) = &self.folder { recent::save(d, &self.recents); }
     }
-    fn new_project(&mut self, tall: bool) {
+    fn new_project(&mut self, aspect: Aspect) {
         let mut p = Project::new();
-        p.set_tall(tall);
+        p.set_aspect(aspect);
         self.take(p, None);
         self.screen = Screen::Editor;
     }
@@ -999,12 +999,10 @@ impl Editor {
     }
     /// Turns the exported picture the way the project's frame is.
     fn shape(&mut self) {
-        let tall = self.project.tall();
-        self.turn(tall);
-    }
-    fn turn(&mut self, tall: bool) {
-        let (w, h) = (self.size.w, self.size.h);
-        if tall != (h > w) { self.size.w = h; self.size.h = w; }
+        let hd = self.size.w.min(self.size.h) >= 1080;
+        let (w, h) = self.project.aspect().size(hd);
+        self.size.w = w;
+        self.size.h = h;
     }
     fn start_export(&mut self) {
         let path = match platform::save_dialog(platform::MP4, &format!("{}.mp4", self.name())) { Some(p) => p, None => return };
@@ -1248,11 +1246,11 @@ impl Editor {
             self.canvas.label(tr(sub_vn, sub_en), 11.5, cx + 14.0 * k, cy + ch - 16.0 * k + lift, cw - 28.0 * k, DIM);
             if clicked {
                 match i {
-                    0 => { self.new_project(false); return; }
-                    1 => { self.new_project(true); return; }
+                    0 => { self.new_project(Aspect::Wide); return; }
+                    1 => { self.new_project(Aspect::Tall); return; }
                     2 => {
                         let files = platform::open_videos();
-                        if !files.is_empty() { self.new_project(false); self.add_files(files, None, 0); return; }
+                        if !files.is_empty() { self.new_project(Aspect::Wide); self.add_files(files, None, 0); return; }
                     }
                     _ => { self.choose_project(); if self.screen == Screen::Editor { return; } }
                 }
@@ -1289,7 +1287,7 @@ impl Editor {
                 let rec = &self.recents[i];
                 let badge = Rect::new(ox + 12.0 * k, ry + 15.0 * k + lift, 42.0 * k, 26.0 * k);
                 self.canvas.rect(badge, RAISED, 5.0 * k);
-                self.canvas.centered(if rec.tall { "9:16" } else { "16:9" }, 11.5, badge, ACCENT);
+                self.canvas.centered(&rec.aspect, 11.5, badge, ACCENT);
                 self.canvas.label(&rec.name.clone(), 14.0, ox + 66.0 * k, ry + 20.0 * k + lift, max_w - 220.0 * k, TEXT);
                 let meta = format!("{} clip · {} · {}", rec.clips, time(rec.duration), recent::ago(rec.opened, now));
                 self.canvas.label(&meta, 11.5, ox + 66.0 * k, ry + 39.0 * k + lift, max_w - 220.0 * k, DIM);
@@ -1374,7 +1372,7 @@ impl Editor {
             self.canvas.centered(tr("hoặc bấm để chọn file", "or click to choose files"), 13.0, Rect::new(card.x, card.y + half, card.w, half - 20.0 * k), DIM);
             if self.canvas.click(card) { let all = platform::open_videos(); self.add_files(all, None, 0); }
         } else {
-            let (fw, fh) = if self.project.tall() { (9.0, 16.0) } else { (16.0, 9.0) };
+            let (fw, fh) = self.project.aspect().ratio();
             let s = if view.w / fw < view.h / fh { view.w / fw } else { view.h / fh };
             let stage = Rect::new((view.x + (view.w - fw * s) / 2.0).floor(), (view.y + (view.h - fh * s) / 2.0).floor(), (fw * s).floor(), (fh * s).floor());
             self.stage = stage;
@@ -1393,8 +1391,10 @@ impl Editor {
         }
         let y = r.y + r.h - foot + 6.0 * k;
         if !self.project.track.clips.is_empty() {
-            let tall = self.project.tall();
-            if self.canvas.button(Rect::new(r.x + 8.0 * k, y, 38.0 * k, 30.0 * k), if tall { "9:16" } else { "16:9" }, tr("Đổi khung ngang hoặc dọc", "Switch between wide and tall"), true, false) { self.project.set_tall(!tall); }
+            let asp = self.project.aspect();
+            if self.canvas.button(Rect::new(r.x + 8.0 * k, y, 42.0 * k, 30.0 * k), asp.id(), tr("Đổi tỉ lệ khung hình (16:9 / 9:16 / 1:1 / 4:5)", "Cycle frame aspect ratio (16:9 / 9:16 / 1:1 / 4:5)"), true, false) {
+                self.project.set_aspect(asp.next());
+            }
         }
         if let Some(c) = self.chosen_clip() {
             let on = self.side == Side::Colors || c.view.look != PLAIN || c.view.moves(&COLOR);
@@ -3385,16 +3385,21 @@ impl Editor {
         if self.dialog == Dialog::Options {
             self.canvas.label(tr("Xuất video", "Export the video"), 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
             self.canvas.label(tr("Độ phân giải", "Resolution"), 13.0, r.x + 24.0 * k, r.y + 83.0 * k, 110.0 * k, DIM);
-            let (tall, fast) = (self.size.h > self.size.w, self.size.fps == 60);
-            let hd = self.size.w + self.size.h == 3000;
-            if self.canvas.button(at(136.0, 66.0, 104.0), "1080p", "", true, hd) { self.size.w = 1920; self.size.h = 1080; self.turn(tall); }
-            if self.canvas.button(at(248.0, 66.0, 104.0), "720p", "", true, !hd) { self.size.w = 1280; self.size.h = 720; self.turn(tall); }
+            let (asp, fast) = (self.project.aspect(), self.size.fps == 60);
+            let hd = self.size.w.min(self.size.h) >= 1080;
+            if self.canvas.button(at(136.0, 66.0, 104.0), "1080p", "", true, hd) { let (sw, sh) = asp.size(true); self.size.w = sw; self.size.h = sh; }
+            if self.canvas.button(at(248.0, 66.0, 104.0), "720p", "", true, !hd) { let (sw, sh) = asp.size(false); self.size.w = sw; self.size.h = sh; }
             self.canvas.label(tr("Khung/giây", "Frames/s"), 13.0, r.x + 24.0 * k, r.y + 127.0 * k, 110.0 * k, DIM);
             if self.canvas.button(at(136.0, 110.0, 104.0), "30", "", true, !fast) { self.size.fps = 30; }
             if self.canvas.button(at(248.0, 110.0, 104.0), "60", "", true, fast) { self.size.fps = 60; }
             self.canvas.label(tr("Khung hình", "Shape"), 13.0, r.x + 24.0 * k, r.y + 171.0 * k, 110.0 * k, DIM);
-            if self.canvas.button(at(136.0, 154.0, 104.0), tr("Ngang 16:9", "Wide 16:9"), "", true, !tall) { self.project.set_tall(false); self.turn(false); }
-            if self.canvas.button(at(248.0, 154.0, 104.0), tr("Dọc 9:16", "Tall 9:16"), "", true, tall) { self.project.set_tall(true); self.turn(true); }
+            for (i, a) in Aspect::ALL.iter().enumerate() {
+                if self.canvas.button(at(136.0 + i as f32 * 55.0, 154.0, 51.0), a.id(), "", true, asp == *a) {
+                    self.project.set_aspect(*a);
+                    let (sw, sh) = a.size(hd);
+                    self.size.w = sw; self.size.h = sh;
+                }
+            }
             if self.canvas.button(at(136.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) { self.dialog = Dialog::None; }
             if self.canvas.button(at(248.0, 226.0, 104.0), tr("Xuất…", "Export…"), "", true, true) { self.start_export(); }
         } else {

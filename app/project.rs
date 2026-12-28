@@ -31,6 +31,25 @@ impl Media {
     }
 }
 
+/// Supported output frame aspect ratios.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Aspect { Wide, Tall, Square, Portrait }
+impl Aspect {
+    pub const ALL: [Aspect; 4] = [Self::Wide, Self::Tall, Self::Square, Self::Portrait];
+    pub fn id(self) -> &'static str { match self { Self::Wide => "16:9", Self::Tall => "9:16", Self::Square => "1:1", Self::Portrait => "4:5" } }
+    pub fn from_id(s: &str) -> Option<Aspect> { Self::ALL.into_iter().find(|a| a.id() == s) }
+    pub fn ratio(self) -> (f32, f32) { match self { Self::Wide => (16.0, 9.0), Self::Tall => (9.0, 16.0), Self::Square => (1.0, 1.0), Self::Portrait => (4.0, 5.0) } }
+    pub fn size(self, hd: bool) -> (u32, u32) {
+        match (self, hd) {
+            (Self::Wide, true) => (1920, 1080), (Self::Wide, false) => (1280, 720),
+            (Self::Tall, true) => (1080, 1920), (Self::Tall, false) => (720, 1280),
+            (Self::Square, true) => (1080, 1080), (Self::Square, false) => (720, 720),
+            (Self::Portrait, true) => (1080, 1350), (Self::Portrait, false) => (720, 900),
+        }
+    }
+    pub fn next(self) -> Aspect { match self { Self::Wide => Self::Tall, Self::Tall => Self::Square, Self::Square => Self::Portrait, Self::Portrait => Self::Wide } }
+}
+
 pub struct Project {
     pub media: Vec<Media>,
     pub track: Track,
@@ -40,15 +59,15 @@ pub struct Project {
     pub revision: u64,
     /// Goes up with those changes that the player has to know of.
     pub played: u64,
-    /// Whether the frame is upright. `None`: as the first clip is.
-    pub upright: Option<bool>,
+    /// Frame aspect ratio. `None`: automatic from the first clip (16:9 or 9:16).
+    pub frame: Option<Aspect>,
     /// As a file was read: the ids of media, and where they are from its folder.
     pub beside: Vec<(u32, String)>,
 }
 
 impl Project {
     pub fn new() -> Project {
-        Project { media: Vec::new(), track: Track::new(), history: History::new(), next_id: 1, revision: 0, played: 0, upright: None, beside: Vec::new() }
+        Project { media: Vec::new(), track: Track::new(), history: History::new(), next_id: 1, revision: 0, played: 0, frame: None, beside: Vec::new() }
     }
     pub fn id(&mut self) -> u32 { self.next_id += 1; self.next_id - 1 }
     pub fn find(&self, id: u32) -> Option<&Media> { self.media.iter().find(|m| m.id == id) }
@@ -74,14 +93,15 @@ impl Project {
         if done { self.revision += 1; if !titles { self.played += 1; } }
         done
     }
-    pub fn tall(&self) -> bool {
-        match (self.upright, self.track.clips.first()) {
-            (Some(t), _) => t,
-            (_, Some(c)) => match self.find(c.media) { Some(m) => m.h > m.w, None => false },
-            _ => false,
+    pub fn aspect(&self) -> Aspect {
+        match (self.frame, self.track.clips.first()) {
+            (Some(a), _) => a,
+            (_, Some(c)) => match self.find(c.media) { Some(m) if m.h > m.w => Aspect::Tall, _ => Aspect::Wide },
+            _ => Aspect::Wide,
         }
     }
-    pub fn set_tall(&mut self, tall: bool) { if self.upright != Some(tall) { self.upright = Some(tall); self.revision += 1; } }
+    pub fn set_aspect(&mut self, a: Aspect) { if self.frame != Some(a) { self.frame = Some(a); self.revision += 1; } }
+    pub fn tall(&self) -> bool { matches!(self.aspect(), Aspect::Tall | Aspect::Portrait) }
     fn fits(&self, edit: &Edit) -> bool {
         match edit {
             Edit::Insert { clip, .. } => self.shown(clip),
@@ -212,7 +232,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 16,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 17,\n  \"frame\": \"{}\",\n  \"media\": [", match self.frame { None => "auto", Some(a) => a.id() });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -277,7 +297,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1..=16) => {}
+            Some(1..=17) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -337,7 +357,7 @@ impl Project {
             }
         }
         if version >= 3 {
-            p.upright = match root.get("frame").text()? { "auto" => None, "9:16" => Some(true), "16:9" => Some(false), _ => return None };
+            p.frame = match root.get("frame").text()? { "auto" => None, s => Some(Aspect::from_id(s)?) };
             let titles = root.get("titles").list()?;
             if titles.len() > 10_000 { return None; }
             for c in titles.iter() {

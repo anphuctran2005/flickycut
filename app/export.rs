@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 pub struct Size { pub w: u32, pub h: u32, pub fps: u32 }
 impl Size {
     fn bitrate(&self) -> u32 {
-        let base = if self.h >= 1080 { 12_000_000 } else { 6_000_000 };
+        let base = if self.w.min(self.h) >= 1080 { 12_000_000 } else { 6_000_000 };
         if self.fps > 30 { base * 3 / 2 } else { base }
     }
 }
