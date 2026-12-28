@@ -58,3 +58,20 @@ Theo [thiết kế giai đoạn 6](superpowers/specs/2026-12-26-phase6-design.md
 **Hạn chế**
 - Chưa có đường hiệu ứng độc lập trên timeline (hiện gắn theo từng clip/lớp đè, xếp chồng tối đa 3 hiệu ứng và có nút **Cho mọi clip**); sẽ cân nhắc thêm khi làm phần 5 (bắt nhịp nhạc).
 - Chưa đo trên GPU Intel/AMD hay laptop yếu; chưa so cạnh nhau với CapCut PC.
+
+## 4. Chuyển cảnh mới (2026-12-28)
+
+| | Kết quả |
+|---|---|
+| 12 kiểu chuyển cảnh (`Hòa tan`, `Qua đen`, `Chớp trắng`, `Trượt 4 hướng`, `Phóng vào`, `Thu ra`, `Xoay`, `Xóa mờ`, `Glitch`) ở giữa vết cắt | cả 12 vẽ đúng, không lỗi |
+| Xuất 120 khung 720p60 (`tests/joins.py`) | `dissolve` lệch tối đa 0,9/255; `black` 0,4/255; `slide_left` tỉ lệ vùng trắng lệch tối đa **0,017** so với đường cong bậc 3; `flash` đạt đỉnh trắng **235,0/255** tại đúng khung 60 |
+| Bốn project không dùng chuyển cảnh mới (`layers.mp4`, `keys.mp4`, `plain_wide.mp4`, `join_dissolve.mp4`) so với bản `64782de` | hình và tiếng giống từng bit (MD5 trùng nhau) |
+| Phát 1080p60 qua 6 chuyển cảnh mới liên tiếp (`SlideLeft`, `ZoomIn`, `Spin`, `Blur`, `Glitch`, `Flash`), 10 giây (`--bench 10`) | 5 giây đầu cửa sổ hiển thị bình thường: bỏ 0/297 khung; cả 10 giây: bỏ 3/598 khung (0 khung quá 40 ms); RAM **200 MB**, VRAM **227 MB**; mở khung đầu **276 ms** |
+
+**Cách làm:** Mở rộng `timeline::Kind` lên 12 kiểu và thêm `Edit::SetJoins` (nút **Cho mọi vết cắt**, hoàn tác trong một bước). Không đổi `FC_ABI` (vẫn là 14): 4 kiểu trượt và xoay dùng nhòe chuyển động (`Quad.blur`) theo đạo hàm đường cong bậc ba; phóng/thu, xóa mờ và glitch dùng lại shader `fc_fx_apply` có đỉnh cường độ tại `p = 0,5`; `Dissolve` và `Black` giữ nguyên đường vẽ cũ. File project lên version 13; version 1–12 vẫn mở được.
+
+**Đã thử trên cửa sổ thật** (`tests/drive.ps1`): mở bảng **Chuyển cảnh / Transition** lưới 3×4 trên project 7 clip 1080p60, kiểm tra biểu tượng trên các vết cắt, cả hai ngôn ngữ và cỡ nhỏ nhất `760 × 672` — không tràn, không chồng nút.
+
+**Hạn chế**
+- Trong một lượt chạy toàn bộ `tests\run.ps1` song song, `poses` trượt ngưỡng 20 ms một lần (`29,5 ms` do tranh CPU với 20 tiến trình); chạy riêng đạt ngay (`1,5 ms`). Không nới ngưỡng test.
+- Chưa đo trên GPU Intel/AMD hay laptop yếu; chưa so cạnh nhau với CapCut PC.

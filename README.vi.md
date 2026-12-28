@@ -12,7 +12,7 @@ Trình sửa video nhẹ cho Windows 11, viết bằng [Rust](https://www.rust-l
 
 Kéo video và ảnh vào cửa sổ. Trên timeline: kéo clip để đổi chỗ, kéo mép để cắt.
 
-- **Chuyển cảnh:** bấm nút tròn **+** giữa hai clip để thêm hòa tan. Bấm lần nữa để chọn **Hòa tan** hoặc **Qua đen**, đổi thời lượng từ 0,2 đến 2 giây, hoặc xóa. Độ dài video không đổi.
+- **Chuyển cảnh:** bấm nút tròn **+** giữa hai clip để thêm hòa tan. Bấm lần nữa để chọn 1 trong 12 kiểu (hòa tan, qua đen, chớp trắng, trượt bốn hướng kèm nhòe chuyển động, phóng vào, thu ra, xoay, xóa mờ, glitch), đổi thời lượng từ 0,2 đến 2 giây, dùng **Cho mọi vết cắt**, hoặc xóa. Độ dài video không đổi.
 - **Ảnh:** JPEG, PNG, BMP, TIFF và khung đầu của GIF. Ảnh vào timeline dài 3 giây; kéo mép để ngắn hoặc dài hơn. Phần trong suốt của PNG được giữ.
 - **Hình:** bấm vào hình trên khung xem trước để chọn clip. Kéo để dời, kéo góc để phóng, kéo nút tròn để xoay. Nút **Hình** dưới video mở các thanh kéo, lật, **Lấp khung** và **Cắt khung…** với các tỉ lệ có sẵn như 9:16, 1:1.
 - **Lớp đè:** kéo video hoặc ảnh từ Media thả ngay phía trên các clip để đè lên chúng. Tối đa hai lớp hiện cùng lúc. Lớp giữ nguyên thời điểm khi các clip thay đổi; kéo ngang để dời, kéo lên xuống để đổi đường, kéo mép để cắt.

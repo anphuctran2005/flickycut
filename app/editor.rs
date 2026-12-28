@@ -1368,12 +1368,18 @@ impl Editor {
         self.canvas.rect(r, PANEL, 0.0);
         self.canvas.label(tr("Chuyển cảnh", "Transition"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 160.0 * k, TEXT);
         if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.join = None; return; }
-        let half = (r.w - 32.0 * k) / 2.0;
-        for (i, (kind, name)) in [(Kind::Dissolve, tr("Hòa tan", "Dissolve")), (Kind::Black, tr("Qua đen", "Through black"))].iter().enumerate() {
-            let b = Rect::new(r.x + 12.0 * k + i as f32 * (half + 8.0 * k), r.y + 56.0 * k, half, 34.0 * k);
-            if self.canvas.button(b, name, "", true, j.kind == *kind) { self.project.run(Edit::SetJoin { at, join: Some(Join { kind: *kind, len: j.len }) }); }
+        let b = |i: usize, of: usize, y: f32, h: f32| {
+            let w = (r.w - 24.0 * k - 4.0 * k * (of - 1) as f32) / of as f32;
+            Rect::new(r.x + 12.0 * k + i as f32 * (w + 4.0 * k), r.y + y * k, w, h * k)
+        };
+        for (i, kind) in Kind::ALL.iter().enumerate() {
+            let (vn, en) = kind.label();
+            let cell = b(i % 3, 3, 46.0 + (i / 3) as f32 * 34.0, 30.0);
+            if self.canvas.button(cell, tr(vn, en), "", true, j.kind == *kind) {
+                self.project.run(Edit::SetJoin { at, join: Some(Join { kind: *kind, len: j.len }) });
+            }
         }
-        let y = r.y + 116.0 * k;
+        let y = r.y + 196.0 * k;
         self.canvas.label(tr("Dài", "Length"), 12.0, r.x + 12.0 * k, y, 60.0 * k, DIM);
         let now = match self.drag { Drag::Length { now } => now, _ => j.len };
         let part = (now - MIN_JOIN) as f32 / (MAX_JOIN - MIN_JOIN) as f32;
@@ -1385,10 +1391,15 @@ impl Editor {
         let grip = Rect::new(line.x - 8.0 * k, y - 14.0 * k, line.w + 16.0 * k, 28.0 * k);
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
         if self.canvas.click(grip) { self.drag = Drag::Length { now: j.len }; }
-        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 142.0 * k, r.w - 24.0 * k, 34.0 * k), tr("Xóa chuyển cảnh", "Remove the transition"), tr("Xóa (Delete)", "Remove (Delete)"), true, false) { self.delete(); return; }
+        if self.canvas.button(b(0, 2, 222.0, 30.0), tr("Xóa", "Remove"), tr("Xóa chuyển cảnh (Delete)", "Remove the transition (Delete)"), true, false) { self.delete(); return; }
+        let n = self.project.track.clips.len();
+        if self.canvas.button(b(1, 2, 222.0, 30.0), tr("Cho mọi vết cắt", "For all cuts"), tr("Dùng chuyển cảnh này cho mọi vết cắt", "Use this transition on every cut"), n > 2, false) {
+            let joins = (1..n).map(|i| (i, Some(j))).collect();
+            if self.project.run(Edit::SetJoins { joins }) { self.say(tr("Đã dùng cho mọi vết cắt", "Used for every cut")); }
+        }
         // The clips may be too short for all of it.
         if let Some((_, half)) = self.project.track.joined(at) {
-            if half * 2 < j.len { self.canvas.label(&format!("{} {}", tr("Clip ngắn nên chỉ dài được", "The clips are short, so it takes"), seconds(half * 2)), 12.0, r.x + 12.0 * k, r.y + 196.0 * k, r.w - 24.0 * k, DIM); }
+            if half * 2 < j.len { self.canvas.label(&format!("{} {}", tr("Clip ngắn nên chỉ dài được", "The clips are short, so it takes"), seconds(half * 2)), 12.0, r.x + 12.0 * k, r.y + 266.0 * k, r.w - 24.0 * k, DIM); }
         }
     }
     /// In place of the files: the colors of the clip that is selected.
@@ -2251,7 +2262,7 @@ impl Editor {
             let on = c.join.is_some();
             self.canvas.rect(b.inset(-1.5 * k), BACK, 8.0 * k);
             self.canvas.rect(*b, if on { ACCENT } else if over { HOVER } else { RAISED }, 6.0 * k);
-            let name = match c.join { Some(Join { kind: Kind::Black, .. }) => "■", Some(_) => "◧", None => "+" };
+            let name = match c.join { Some(j) => j.kind.glyph(), None => "+" };
             self.canvas.centered(name, 12.0, *b, if on { 0xFF17_1513 } else { TEXT });
             self.canvas.tip(*b, if on { tr("Đổi chuyển cảnh", "Change the transition") } else { tr("Thêm chuyển cảnh", "Add a transition") });
             if over { self.canvas.cursor = 2; }

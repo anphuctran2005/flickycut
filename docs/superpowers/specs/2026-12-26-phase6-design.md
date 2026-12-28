@@ -79,3 +79,21 @@ Trạng thái: hướng đi và thứ tự đã duyệt 2026-12-26 ([lộ trình
 **Đạt khi:** project không có hiệu ứng xuất giống bản trước từng bit; cả 12 hiệu ứng có kiểm chứng tự động (pixel/Python cho Bloom, Gaussian Blur, Vignette, Chromatic); phát 1080p60 với 3 hiệu ứng chồng nhau không bỏ khung trên máy phát triển và RAM < 400 MB; mở được file version 11; đã thử cửa sổ thật cả hai ngôn ngữ và cỡ nhỏ nhất.
 
 **Không làm trong phần này:** đường hiệu ứng độc lập trên timeline (xem xét ở phần 5 bắt nhịp nhạc), hiệu ứng cho chữ (giai đoạn chữ).
+
+## 4. Chuyển cảnh mới
+
+**Dùng**
+- Bấm nút tròn **+** giữa hai clip trên timeline để mở bảng **Chuyển cảnh**, chọn một trong **12 kiểu** (lưới 3×4):
+  - Cơ bản: **Hòa tan** (*Dissolve*), **Qua đen** (*Through black*), **Chớp trắng** (*White flash*).
+  - Đẩy khung kèm nhòe chuyển động: **Trượt trái**, **Trượt phải**, **Trượt lên**, **Trượt xuống**.
+  - Động & quang học: **Phóng vào** (*Zoom in*), **Thu ra** (*Zoom out*), **Xoay** (*Spin*), **Xóa mờ** (*Blur dissolve*), **Glitch**.
+- Giữ nguyên thanh chỉnh thời lượng (0,2–2,0 giây), nút **Xóa** và thêm nút **Cho mọi vết cắt** để áp dụng nhanh cho toàn bộ các vết cắt trên timeline (hoàn tác được trong một bước).
+
+**Kỹ thuật và dữ liệu**
+- Mở rộng `timeline::Kind` lên 12 kiểu; không cần đổi `FC_ABI` (vẫn là 14) vì mọi chuyển cảnh mới dựng trực tiếp trên nhòe chuyển động (`Quad.blur`) và shader hiệu ứng (`fc_fx_apply`) đã có ở phần 2 và 3.
+- **Giữ nguyên 100% đường cũ:** `Dissolve` và `Black` giữ nguyên mã vẽ và trộn tiếng, không đổi điểm ảnh nào.
+- **Âm thanh và chồng hình:** `Black` và `Flash` cắt ở giữa (âm thanh nhỏ/to tuyến tính nửa thời lượng mỗi bên); 10 kiểu còn lại chồng hai clip trên hai luồng `runs[0..2]` suốt `[t - half, t + half]` với âm thanh hòa theo cung phần tư đường tròn (giữ độ to ổn định).
+- **Chuyển động mượt:** các kiểu trượt, phóng, xoay dùng đường cong bậc ba (*cubic ease-in-out*) và tính vận tốc tức thời để tạo nhòe chuyển động thật hoặc *Zoom Blur* / *Gaussian Blur* / *Glitch* đạt đỉnh đúng giữa vết cắt (`p = 0,5`).
+- File project lên **version 13** (version 1–12 vẫn mở được; `"dissolve"` và `"black"` giữ nguyên tên chuỗi cũ).
+
+**Đạt khi:** `join_dissolve.mp4`, `join_black.mp4` và các project không dùng chuyển cảnh mới xuất giống bản `64782de` từng bit; cả 12 kiểu chuyển cảnh chạy đúng, có kiểm chứng Python cho chuyển cảnh trượt (vị trí ranh giới hai clip di chuyển đúng theo đường cong) và chớp trắng; phát qua 10 chuyển cảnh mới không bỏ khung; mở được file version 12; đã thử trên cửa sổ thật cả hai ngôn ngữ và cỡ nhỏ nhất.

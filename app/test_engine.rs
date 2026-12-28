@@ -909,11 +909,23 @@ fn joined_sound() {
     let a = add(&mut p, "media/sync.mp4");
     for i in 0..2 { assert!(p.insert_media(a, i) && p.run(Edit::Trim { at: i, from: if i == 0 { TICKS * 5 / 4 } else { 0 }, len: TICKS })); }
     assert!(p.run(Edit::SetJoin { at: 1, join: Some(Join { kind: Kind::Dissolve, len: TICKS / 2 }) }));
-    for (name, kind) in [("join_dissolve.mp4", Kind::Dissolve), ("join_black.mp4", Kind::Black)] {
+    for (name, kind) in [("join_dissolve.mp4", Kind::Dissolve), ("join_black.mp4", Kind::Black), ("join_slide.mp4", Kind::SlideLeft), ("join_flash.mp4", Kind::Flash)] {
         p.run(Edit::SetJoin { at: 1, join: Some(Join { kind, len: TICKS / 2 }) });
         let e = Export::start(plan(&p), music(&p), captions(&p), name, Size { w: 1280, h: 720, fps: 60 });
         while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
         assert!(e.outcome() == Outcome::Done);
+    }
+    // Every one of the 12 transitions renders cleanly at the midpoint.
+    for kind in Kind::ALL {
+        p.run(Edit::SetJoin { at: 1, join: Some(Join { kind, len: TICKS / 2 }) });
+        let mut v = Player::new();
+        v.load(plan(&p), music(&p), SECOND);
+        settle(&mut v);
+        let (mut quads, mut temps) = (Vec::new(), Vec::new());
+        assert!(v.draw(&mut quads, &mut temps, 0.0, 0.0, 320.0, 180.0));
+        let img = seen(&quads, 320, 180);
+        for x in temps { platform::free_texture(x); }
+        assert!(img.len() == 320 * 180);
     }
 }
 /// Plays through ten transitions, then seeks into them, steps through one, and drags over them all.

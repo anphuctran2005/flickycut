@@ -124,19 +124,96 @@ impl Plan {
         let mut whole = true;
         let cross = self.crosses.iter().find(|c| c.start <= t && t < c.end);
         let part = match cross { Some(c) => (t - c.start) as f32 / (c.end - c.start) as f32, None => 1.0 };
-        if let Some(r) = under { if let Some(p) = pics[r] { match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => out.push(q), None => whole = false } } }
-        if let Some(r) = over {
-            let q = match pics[r] { Some(p) => match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
-            if let Some(q) = q {
-                // The black around it dissolves as well: first the frame gets darker, then the picture's light is added.
-                out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(part), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
-                out.push(Quad { color: 0xFF_FFFF | alpha(part * (q.color >> 24) as f32 / 255.0), kind: q.kind | ADDS, ..q });
+        let kind = cross.map(|c| c.kind);
+        let plain = kind.is_none() || matches!(kind, Some(Kind::Dissolve | Kind::Black | Kind::Flash));
+        if plain {
+            if let Some(r) = under { if let Some(p) = pics[r] { match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => out.push(q), None => whole = false } } }
+            if let Some(r) = over {
+                let q = match pics[r] { Some(p) => match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
+                if let Some(q) = q {
+                    // The black around it dissolves as well: first the frame gets darker, then the picture's light is added.
+                    out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(part), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
+                    out.push(Quad { color: 0xFF_FFFF | alpha(part * (q.color >> 24) as f32 / 255.0), kind: q.kind | ADDS, ..q });
+                }
+            }
+            if let Some(c) = cross {
+                if c.kind == Kind::Black || c.kind == Kind::Flash {
+                    let level = 1.0 - (part * 2.0 - 1.0).abs();
+                    let rgb = if c.kind == Kind::Flash { 0xFF_FFFF } else { 0 };
+                    out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: rgb | alpha(level), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
+                }
+            }
+        } else if let Some(c) = cross {
+            let e = if part < 0.5 { 4.0 * part * part * part } else { 1.0 - (-2.0 * part + 2.0).powi(3) / 2.0 };
+            let de = if part < 0.5 { 12.0 * part * part } else { 12.0 * (1.0 - part) * (1.0 - part) };
+            let dur = ((c.end - c.start) as f32 / 10_000_000.0).max(0.01);
+            let dp = (1.0 / 60.0) / dur;
+            let peak = 1.0 - (2.0 * part - 1.0).abs();
+            let mut get = |r: Option<usize>| -> Option<Quad> {
+                let r = r?;
+                let p = pics[r]?;
+                match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => Some(q), None => { whole = false; None } }
+            };
+            let (qa, qb) = (get(under), get(over));
+            let scale_frame = |mut q: Quad, s: f32| -> Quad {
+                let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+                q.x = cx + (q.x - cx) * s; q.y = cy + (q.y - cy) * s; q.w *= s; q.h *= s; q.kind |= SOFT; q
+            };
+            let mut wrap_fx = |q: Quad, fx: Fx| -> Quad {
+                let (rw, rh) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+                let local = Quad { x: q.x - x, y: q.y - y, ..q };
+                match platform::fx_apply(&[local], rw, rh, &[fx]) {
+                    Some(tex) => { temps.push(tex); Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 5, turns: 0, tex, look: [0; 4], angle: 0.0, blur: [0.0; 5] } }
+                    None => q,
+                }
+            };
+            match c.kind {
+                Kind::SlideLeft | Kind::SlideRight | Kind::SlideUp | Kind::SlideDown => {
+                    let (sx, sy) = match c.kind { Kind::SlideLeft => (-1.0, 0.0), Kind::SlideRight => (1.0, 0.0), Kind::SlideUp => (0.0, -1.0), _ => (0.0, 1.0) };
+                    let (bx, by) = (sx * de * dp * w, sy * de * dp * h);
+                    if let Some(mut q) = qa {
+                        q.x += sx * e * w; q.y += sy * e * h; q.blur[0] += bx; q.blur[1] += by; q.kind |= SOFT;
+                        out.push(q);
+                    }
+                    if let Some(mut q) = qb {
+                        q.x += sx * (e - 1.0) * w; q.y += sy * (e - 1.0) * h; q.blur[0] += bx; q.blur[1] += by; q.kind |= SOFT;
+                        out.push(q);
+                    }
+                }
+                Kind::Spin => {
+                    let turn = std::f32::consts::FRAC_PI_2;
+                    let ba = turn * de * dp;
+                    if let Some(mut q) = qa { q.angle += turn * e; q.blur[4] += ba; q.kind |= SOFT; out.push(q); }
+                    if let Some(mut q) = qb {
+                        q.angle -= turn * (1.0 - e); q.blur[4] += ba; q.kind |= SOFT;
+                        out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(e), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
+                        out.push(Quad { color: 0xFF_FFFF | alpha(e * (q.color >> 24) as f32 / 255.0), kind: q.kind | ADDS, ..q });
+                    }
+                }
+                Kind::ZoomIn | Kind::ZoomOut => {
+                    let (sa, sb) = if c.kind == Kind::ZoomIn { (1.0 + 0.55 * e, 0.65 + 0.35 * e) } else { (1.0 - 0.35 * e, 1.55 - 0.55 * e) };
+                    let fx = Fx { kind: 6, strength: peak * 0.75, time: 0.0 };
+                    if let Some(q) = qa { let q = scale_frame(q, sa); out.push(if peak > 0.02 { wrap_fx(q, fx) } else { q }); }
+                    if let Some(q) = qb {
+                        let q = scale_frame(q, sb);
+                        let q = if peak > 0.02 { wrap_fx(q, fx) } else { q };
+                        out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(e), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
+                        out.push(Quad { color: 0xFF_FFFF | alpha(e * (q.color >> 24) as f32 / 255.0), kind: q.kind | ADDS, ..q });
+                    }
+                }
+                Kind::Blur | Kind::Glitch => {
+                    let (mix, fx) = if c.kind == Kind::Blur { (e, Fx { kind: 5, strength: peak * 0.85, time: 0.0 }) }
+                        else { (((part - 0.35) / 0.30).max(0.0).min(1.0), Fx { kind: 9, strength: peak * 0.90, time: (t as f64 / 10_000_000.0) as f32 }) };
+                    if let Some(q) = qa { out.push(if peak > 0.02 { wrap_fx(q, fx) } else { q }); }
+                    if let Some(q) = qb {
+                        let q = if peak > 0.02 { wrap_fx(q, fx) } else { q };
+                        out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(mix), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
+                        out.push(Quad { color: 0xFF_FFFF | alpha(mix * (q.color >> 24) as f32 / 255.0), kind: q.kind | ADDS, ..q });
+                    }
+                }
+                _ => {}
             }
         }
-        if let Some(c) = cross { if c.kind == Kind::Black {
-            let dark = 1.0 - (part * 2.0 - 1.0).abs();
-            out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(dark), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
-        } }
         self.over(out, temps, t, pics, x, y, w, h);
         whole
     }
@@ -166,7 +243,7 @@ pub fn plan(p: &Project) -> Plan {
         let end = t + c.len;
         let (before, after) = (p.track.joined(i), p.track.joined(i + 1));
         // How far it reaches into the clips beside it, and how long its sound takes to come and to go.
-        let reach = |j: Option<(Kind, i64)>| match j { Some((Kind::Dissolve, half)) => (half, half * 2), Some((Kind::Black, half)) => (0, half), None => (0, 0) };
+        let reach = |j: Option<(Kind, i64)>| match j { Some((k, half)) if k.overlaps() => (half, half * 2), Some((_, half)) => (0, half), None => (0, 0) };
         let ((early, rise), (late, fade)) = (reach(before), reach(after));
         if early > 0 { run = 1 - run; }
         if let Some((kind, half)) = before { if half > 0 { crosses.push(Cross { start: to_100ns(t - half), end: to_100ns(t + half), kind }); } }

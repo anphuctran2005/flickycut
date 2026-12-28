@@ -208,7 +208,7 @@ fn layers() {
     // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
     let q = sample();
     let text = q.write("");
-    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 12"));
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 13"));
     let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
     let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
@@ -216,7 +216,7 @@ fn layers() {
     assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 2"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
-    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 12", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 13", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
     let old = Project::read(&old).unwrap();
     assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
 }
@@ -525,7 +525,7 @@ fn joins() {
     assert!(p.undo() && p.track == was && p.redo() && p.undo() && p.track == was);
     let text = p.write("");
     assert!(Project::read(&text).unwrap().track == p.track);
-    for (from, to) in [("\"dissolve\"", "\"spin\""), ("\"dissolve\"", "3"), ("\"join_length\": 705600000", "\"join_length\": 1"), ("\"join_length\": 705600000", "\"x\": 1")] {
+    for (from, to) in [("\"dissolve\"", "\"unknown_join\""), ("\"dissolve\"", "3"), ("\"join_length\": 705600000", "\"join_length\": 1"), ("\"join_length\": 705600000", "\"x\": 1")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
     while p.undo() {}
@@ -626,7 +626,7 @@ fn poses() {
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 12", "\"version\": 13")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 13", "\"version\": 14")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
@@ -661,7 +661,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 12", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 13", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -842,6 +842,25 @@ fn fx_logic() {
     let v11 = "{\"version\": 11, \"frame\": \"16:9\", \"media\": [{\"id\": 1, \"path\": \"a\", \"duration\": 7056000000, \"width\": 1920, \"height\": 1080, \"audio\": true}], \"clips\": [{\"id\": 2, \"media\": 1, \"from\": 0, \"length\": 2116800000, \"muted\": false, \"volume\": 100, \"speed\": 100, \"enter\": {\"kind\": \"fade_in\", \"length\": 352800000}, \"blur\": 50}], \"layers\": [], \"music\": [], \"titles\": []}";
     let q = Project::read(v11).unwrap();
     assert!(q.track.clips[0].view.effects.is_empty() && q.track.clips[0].view.blur == 50 && q.track.clips[0].view.enter.is_some());
+
+    // All 12 transition kinds: save/load, overlap runs, SetJoins undo, and version 12 files.
+    let mut pj = Project::new();
+    let mj = pj.add_media("a", 10 * TICKS, 1920, 1080, true);
+    for i in 0..3 { assert!(pj.insert_media(mj, i) && pj.run(Edit::Trim { at: i, from: 0, len: 2 * TICKS })); }
+    for kind in Kind::ALL {
+        assert!(Kind::from_id(kind.id()) == Some(kind));
+        assert!(pj.run(Edit::SetJoin { at: 1, join: Some(Join { kind, len: TICKS / 2 }) }));
+        let pl = plan(&pj);
+        assert_eq!(!pl.runs[1].is_empty(), kind.overlaps());
+        assert_eq!(Project::read(&pj.write("")).unwrap().track, pj.track);
+    }
+    let before = pj.track.clone();
+    let all_j = Some(Join { kind: Kind::SlideLeft, len: TICKS / 2 });
+    assert!(pj.run(Edit::SetJoins { joins: vec![(1, all_j), (2, all_j)] }));
+    assert!(pj.track.clips[1].join == all_j && pj.track.clips[2].join == all_j);
+    assert!(pj.undo() && pj.track == before);
+    let v12 = pj.write("").replace("\"version\": 13", "\"version\": 12");
+    assert_eq!(Project::read(&v12).unwrap().track, pj.track);
 }
 
 fn main() {

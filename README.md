@@ -12,7 +12,7 @@ A light video editor for Windows 11, written in [Rust](https://www.rust-lang.org
 
 Drag videos and photos into the window. On the timeline, drag a clip to move it and drag its edges to trim it.
 
-- **Transitions:** press the round **+** button between two clips to add a dissolve. Press it again to choose **Dissolve** or **Through black**, set a length of 0.2 to 2 seconds, or remove it. The length of the video stays the same.
+- **Transitions:** press the round **+** button between two clips to add a dissolve. Press it again to pick from 12 transitions (dissolve, black, white flash, four-way slides with motion blur, zoom in/out, spin, blur dissolve, glitch), set a length of 0.2 to 2 seconds, apply **For all cuts**, or remove it. The length of the video stays the same.
 - **Photos:** JPEG, PNG, BMP, TIFF and the first frame of a GIF. A photo is added for 3 seconds; pull its edges to make it shorter or longer. Transparent parts of a PNG stay transparent.
 - **Picture:** click the picture in the preview to select its clip. Drag it to move it, a corner to scale it, the round handle to turn it. **Picture** under the video opens sliders, mirroring, **Fill the frame** and **Crop…**, which has ready-made shapes such as 9:16 and 1:1.
 - **Layers:** drag a video or photo from Media to just above the clips to lay it over them. Up to two layers can be on at once. They stay at their time when the clips change; drag one sideways to move it, up or down to change its lane, and pull its edges to trim it.

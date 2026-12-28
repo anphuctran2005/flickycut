@@ -37,7 +37,36 @@ pub const STILL: i64 = TICKS * 86_400;
 pub const STILL_LEN: i64 = TICKS * 3;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Dissolve, Black }
+pub enum Kind { Dissolve, Black, Flash, SlideLeft, SlideRight, SlideUp, SlideDown, ZoomIn, ZoomOut, Spin, Blur, Glitch }
+impl Kind {
+    pub const ALL: [Kind; 12] = [Self::Dissolve, Self::Black, Self::Flash, Self::SlideLeft, Self::SlideRight, Self::SlideUp, Self::SlideDown, Self::ZoomIn, Self::ZoomOut, Self::Spin, Self::Blur, Self::Glitch];
+    /// Whether both clips are on simultaneously across the cut (equal-power audio crossfade).
+    pub fn overlaps(self) -> bool { !matches!(self, Self::Black | Self::Flash) }
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Dissolve => "dissolve", Self::Black => "black", Self::Flash => "flash",
+            Self::SlideLeft => "slide_left", Self::SlideRight => "slide_right", Self::SlideUp => "slide_up", Self::SlideDown => "slide_down",
+            Self::ZoomIn => "zoom_in", Self::ZoomOut => "zoom_out", Self::Spin => "spin", Self::Blur => "blur", Self::Glitch => "glitch",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Kind> { Self::ALL.into_iter().find(|k| k.id() == s) }
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Dissolve => ("Hòa tan", "Dissolve"), Self::Black => ("Qua đen", "Black"), Self::Flash => ("Chớp trắng", "Flash"),
+            Self::SlideLeft => ("Trượt trái", "Slide left"), Self::SlideRight => ("Trượt phải", "Slide right"),
+            Self::SlideUp => ("Trượt lên", "Slide up"), Self::SlideDown => ("Trượt xuống", "Slide down"),
+            Self::ZoomIn => ("Phóng vào", "Zoom in"), Self::ZoomOut => ("Thu ra", "Zoom out"),
+            Self::Spin => ("Xoay", "Spin"), Self::Blur => ("Xóa mờ", "Blur"), Self::Glitch => ("Glitch", "Glitch"),
+        }
+    }
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Black => "■", Self::Flash => "□", Self::SlideLeft | Self::SlideRight => "↔",
+            Self::SlideUp | Self::SlideDown => "↕", Self::ZoomIn | Self::ZoomOut => "⊕", Self::Spin => "↻",
+            Self::Glitch => "≈", _ => "◧",
+        }
+    }
+}
 /// How a clip follows the one before it. The cut is in the middle of it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Join { pub kind: Kind, pub len: i64 }
@@ -237,6 +266,8 @@ pub enum Edit {
     /// How clips and layers look, by their ids.
     SetViews { views: Vec<(u32, View)> },
     SetJoin { at: usize, join: Option<Join> },
+    /// Sets transitions on several cuts at once (e.g. "For all cuts"), undoable in one step.
+    SetJoins { joins: Vec<(usize, Option<Join>)> },
     AddSound { sound: Sound },
     DeleteSound { id: u32 },
     /// Replaces the one with the same id.
@@ -423,6 +454,14 @@ impl Track {
                 let old = self.clips[at].join;
                 self.clips[at].join = join;
                 Some(Edit::SetJoin { at, join: old })
+            }
+            Edit::SetJoins { joins } => {
+                if joins.is_empty() || joins.iter().any(|(at, j)| *at >= n || j.is_some_and(|x| !x.valid())) { return None; }
+                let mut old = Vec::new();
+                for (at, _) in joins.iter() { old.push((*at, self.clips[*at].join)); }
+                if old == joins { return None; }
+                for (at, j) in joins { self.clips[at].join = j; }
+                Some(Edit::SetJoins { joins: old })
             }
             Edit::AddSound { sound } => {
                 if self.sound(sound.id).is_some() || !self.put(sound) { return None; }
