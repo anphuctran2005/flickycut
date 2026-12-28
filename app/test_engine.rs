@@ -240,6 +240,8 @@ fn fading() {
 }
 /// Exports the silent file with a title from 1 to 2 s, upright and lying. `tests/titles.py` looks at them.
 fn with_titles() {
+    let fonts = platform::fonts_list();
+    assert!(fonts.iter().any(|f| f == "Segoe UI") && fonts.iter().any(|f| f == "Arial"), "fonts_list missing system fonts");
     let mut p = Project::new();
     let v = add(&mut p, "media/vfr_silent.mp4");
     assert!(p.insert_media(v, 0));
@@ -252,6 +254,16 @@ fn with_titles() {
         while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
         assert!(e.outcome() == Outcome::Done);
     }
+    // Styled title: custom font, yellow text, black outline, shadow, and blue translucent pill box.
+    let t2 = Title {
+        font: String::from("Georgia"), italic: true, color: 0xFF_D60A,
+        stroke_color: 0x00_0000, stroke_width: 45, shadow: 60, bg_color: 0x00_40FF, bg_alpha: 90,
+        x: 5000, y: 5000, size: 100, ..p.track.titles[0].clone()
+    };
+    assert!(p.run(Edit::SetTitle { title: t2 }));
+    let e = Export::start(plan(&p), music(&p), captions(&p), "title_styled.mp4", Size { w: 1280, h: 720, fps: 30 });
+    while e.outcome() == Outcome::Running { std::thread::sleep(std::time::Duration::from_millis(5)); }
+    assert!(e.outcome() == Outcome::Done);
 }
 /// Three titles in one place at once, in the order of their lanes and not in the one that they were made in. `tests/titles.py` looks at it.
 fn over_each_other() {

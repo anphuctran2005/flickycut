@@ -4,7 +4,7 @@ use crate::json;
 use crate::json::Json;
 use crate::lang::tr;
 use crate::motion::{Anim, AnimKind, Ease, Effect, FxKind, Key, View};
-use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, LANES, LAYERS, PLAIN, STILL, STILL_LEN, TICKS, WHOLE};
+use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, DEFAULT_STROKE, LANES, LAYERS, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, PLAIN, STILL, STILL_LEN, STROKE_AUTO, TICKS, WHOLE};
 use crate::words::Word;
 
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
@@ -151,7 +151,7 @@ impl Project {
         let (lane, (start, end)) = to;
         let len = if end - start < TICKS * 3 { end - start } else { TICKS * 3 };
         let id = self.id();
-        let title = Title { id, start, len, text: String::from(text), size: 90, color: 0xFF_FFFF, x: WHOLE / 2, y: WHOLE * 8 / 10, lane, caption: false };
+        let title = Title::plain(id, start, len, String::from(text), 90, 0xFF_FFFF, WHOLE / 2, WHOLE * 8 / 10, lane, false);
         if self.run(Edit::AddTitle { title }) { Some(id) } else { None }
     }
     /// Captions near the bottom, as one step, each on the first lane that is free then. Returns how many there was room for.
@@ -166,7 +166,7 @@ impl Project {
             let free = (0..LANES).find(|lane| !stay.iter().any(|t| t.lane == *lane && t.start < end && t.end() > start));
             if let Some(lane) = free {
                 let y = WHOLE * if tall { 78 } else { 88 } / 100;
-                titles.push(Title { id: self.id(), start, len: end - start, text: l.text.clone(), size: 60, color: 0xFF_FFFF, x: WHOLE / 2, y, lane, caption: true });
+                titles.push(Title::plain(self.id(), start, end - start, l.text.clone(), 60, 0xFF_FFFF, WHOLE / 2, y, lane, true));
             }
         }
         let n = titles.len();
@@ -209,7 +209,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 14,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
+        let mut s = format!("{{\n  \"version\": 15,\n  \"frame\": \"{}\",\n  \"media\": [", match self.upright { None => "auto", Some(true) => "9:16", Some(false) => "16:9" });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -239,7 +239,18 @@ impl Project {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"start\": {}, \"length\": {}, \"text\": ", c.id, c.start, c.len));
             json::quote(&c.text, &mut s);
-            s.push_str(&format!(", \"size\": {}, \"color\": {}, \"x\": {}, \"y\": {}, \"lane\": {}{}}}", c.size, c.color, c.x, c.y, c.lane, if c.caption { ", \"caption\": true" } else { "" }));
+            s.push_str(&format!(", \"size\": {}, \"color\": {}, \"x\": {}, \"y\": {}, \"lane\": {}", c.size, c.color, c.x, c.y, c.lane));
+            if c.caption { s.push_str(", \"caption\": true"); }
+            if !c.font.is_empty() { s.push_str(", \"font\": "); json::quote(&c.font, &mut s); }
+            if !c.bold { s.push_str(", \"bold\": false"); }
+            if c.italic { s.push_str(", \"italic\": true"); }
+            if c.align != 0 { s.push_str(&format!(", \"align\": {}", c.align)); }
+            if c.stroke_color != STROKE_AUTO { s.push_str(&format!(", \"stroke_color\": {}", c.stroke_color)); }
+            if c.stroke_width != DEFAULT_STROKE { s.push_str(&format!(", \"stroke_width\": {}", c.stroke_width)); }
+            if c.shadow != 0 { s.push_str(&format!(", \"shadow\": {}", c.shadow)); }
+            if c.bg_color != 0 { s.push_str(&format!(", \"bg_color\": {}", c.bg_color)); }
+            if c.bg_alpha != 0 { s.push_str(&format!(", \"bg_alpha\": {}", c.bg_alpha)); }
+            s.push('}');
         }
         s.push_str("\n  ]\n}\n");
         s
@@ -249,7 +260,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1) | Some(2) | Some(3) | Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) | Some(10) | Some(11) | Some(12) | Some(13) | Some(14) => {}
+            Some(1..=15) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -313,12 +324,21 @@ impl Project {
             let titles = root.get("titles").list()?;
             if titles.len() > 10_000 { return None; }
             for c in titles.iter() {
-                let title = Title {
-                    id: small(c.get("id"))?, start: c.get("start").int()?, len: c.get("length").int()?, text: String::from(c.get("text").text()?),
-                    size: small(c.get("size"))?, color: small(c.get("color"))?, x: small(c.get("x"))? as i32, y: small(c.get("y"))? as i32,
-                    lane: if version >= 7 { small(c.get("lane"))? } else { 0 },
-                    caption: c.get("caption").flag().unwrap_or(false),   // only written when it is one
-                };
+                let mut title = Title::plain(
+                    small(c.get("id"))?, c.get("start").int()?, c.get("length").int()?, String::from(c.get("text").text()?),
+                    small(c.get("size"))?, small(c.get("color"))?, small(c.get("x"))? as i32, small(c.get("y"))? as i32,
+                    if version >= 7 { small(c.get("lane"))? } else { 0 },
+                    c.get("caption").flag().unwrap_or(false),
+                );
+                if let Some(f) = c.get("font").text() { title.font = String::from(f); }
+                if let Some(b) = c.get("bold").flag() { title.bold = b; }
+                if let Some(it) = c.get("italic").flag() { title.italic = it; }
+                if let Some(al) = c.get("align").int() { if (0..=2).contains(&al) { title.align = al as u8; } else { return None; } }
+                if let Some(sc) = c.get("stroke_color").int() { if sc >= 0 && sc <= 0xFF_FFFF { title.stroke_color = sc as u32; } else { return None; } }
+                if let Some(sw) = c.get("stroke_width").int() { if (0..=100).contains(&sw) { title.stroke_width = sw as u8; } else { return None; } }
+                if let Some(sh) = c.get("shadow").int() { if (0..=100).contains(&sh) { title.shadow = sh as u8; } else { return None; } }
+                if let Some(bc) = c.get("bg_color").int() { if bc >= 0 && bc <= 0xFF_FFFF { title.bg_color = bc as u32; } else { return None; } }
+                if let Some(ba) = c.get("bg_alpha").int() { if (0..=100).contains(&ba) { title.bg_alpha = ba as u8; } else { return None; } }
                 if title.start > LONGEST || title.len > LONGEST { return None; }
                 if title.id > top { top = title.id; }
                 p.track.apply(Edit::AddTitle { title })?;

@@ -80,9 +80,12 @@ unsafe extern "C" {
     fn fc_window_size(w: *mut u32, h: *mut u32, scale: *mut f32);
     fn fc_frame_draw(quads: *const Quad, n: usize, clear: u32, vsync: u32) -> i32;
     fn fc_text_raster(text: *const u8, len: usize, px: f32, tex: *mut u64, w: *mut u32, h: *mut u32) -> i32;
-    fn fc_lines_raster(text: *const u8, len: usize, px: f32, max_w: f32, scale: f32, kind: u32, tex: *mut u64, w: *mut u32, h: *mut u32) -> i32;
-    fn fc_lines_caret(text: *const u8, len: usize, px: f32, max_w: f32, kind: u32, at: usize, x: *mut f32, y: *mut f32, h: *mut f32) -> i32;
-    fn fc_lines_index(text: *const u8, len: usize, px: f32, max_w: f32, kind: u32, x: f32, y: f32) -> usize;
+    fn fc_fonts_list(out: *mut u8, cap: usize) -> usize;
+    fn fc_fonts_load(dir: *const u8, len: usize) -> i32;
+    fn fc_title_raster(text: *const u8, len: usize, font: *const u8, font_len: usize, px: f32, max_w: f32, scale: f32, flags: u32,
+        text_color: u32, hl_start: usize, hl_end: usize, hl_color: u32, tex: *mut u64, w: *mut u32, h: *mut u32) -> i32;
+    fn fc_title_caret(text: *const u8, len: usize, font: *const u8, font_len: usize, px: f32, max_w: f32, flags: u32, at: usize, x: *mut f32, y: *mut f32, h: *mut f32) -> i32;
+    fn fc_title_index(text: *const u8, len: usize, font: *const u8, font_len: usize, px: f32, max_w: f32, flags: u32, x: f32, y: f32) -> usize;
     fn fc_clipboard(out: *mut u8, cap: usize) -> usize;
     fn fc_texture_free(tex: u64) -> i32;
     fn fc_media_open(path: *const u8, len: usize, want: u32, out: *mut u64) -> i32;
@@ -109,7 +112,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 14 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 15 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -255,16 +258,41 @@ pub fn raster(s: &str, px: f32) -> Option<(u64, f32, f32)> {
     let r = unsafe { fc_text_raster(s.as_ptr(), s.len(), px, &mut t, &mut w, &mut h) };
     if r == 0 { Some((t, w as f32, h as f32)) } else { None }
 }
+/// Lists all installed system fonts plus any private fonts loaded from `%LOCALAPPDATA%\FlickyCut\fonts\`.
+pub fn fonts_list() -> Vec<String> {
+    let mut b = vec![0u8; 65_536];
+    let n = unsafe { fc_fonts_list(b.as_mut_ptr(), b.len()) };
+    text(b, n).split('\n').filter(|s| !s.is_empty()).map(String::from).collect()
+}
+/// Loads all .ttf/.otf files in `dir` privately into DirectWrite (no admin rights needed).
+pub fn fonts_load(dir: &str) -> i32 { unsafe { fc_fonts_load(dir.as_ptr(), dir.len()) } }
+
 /// Text of several lines, laid out at `px` to fit `max_w`, then scaled.
+/// `flags`: bit 0 = bold, bit 1 = italic, bits 2..3 = align (0 center, 1 left, 2 right).
+/// When `hl.0 < hl.1`, draws colored text with `[hl.0..hl.1)` highlighted (premultiplied RGBA, Quad kind 5).
 #[derive(Clone, PartialEq)]
-pub struct Lines { pub text: String, pub px: f32, pub max_w: f32, pub scale: f32, pub title: bool }
+pub struct Lines {
+    pub text: String,
+    pub font: String,
+    pub px: f32,
+    pub max_w: f32,
+    pub scale: f32,
+    pub flags: u32,
+    pub color: u32,
+    pub hl: (usize, usize, u32),
+}
 impl Lines {
-    fn kind(&self) -> u32 { if self.title { 1 } else { 0 } }
+    pub fn plain(text: String, px: f32, max_w: f32) -> Lines {
+        Lines { text, font: String::new(), px, max_w, scale: 1.0, flags: 1 << 2, color: 0xFFFF_FFFF, hl: (0, 0, 0) }
+    }
     pub fn raster(&self) -> Option<(u64, f32, f32)> {
         let mut t = 0u64;
         let mut w = 0u32;
         let mut h = 0u32;
-        let r = unsafe { fc_lines_raster(self.text.as_ptr(), self.text.len(), self.px, self.max_w, self.scale, self.kind(), &mut t, &mut w, &mut h) };
+        let r = unsafe {
+            fc_title_raster(self.text.as_ptr(), self.text.len(), self.font.as_ptr(), self.font.len(),
+                self.px, self.max_w, self.scale, self.flags, self.color, self.hl.0, self.hl.1, self.hl.2, &mut t, &mut w, &mut h)
+        };
         if r == 0 { Some((t, w as f32, h as f32)) } else { None }
     }
     /// The caret's place before the byte `at`, and its height.
@@ -272,12 +300,12 @@ impl Lines {
         let mut x = 0.0f32;
         let mut y = 0.0f32;
         let mut h = 0.0f32;
-        unsafe { fc_lines_caret(self.text.as_ptr(), self.text.len(), self.px, self.max_w, self.kind(), at, &mut x, &mut y, &mut h); }
+        unsafe { fc_title_caret(self.text.as_ptr(), self.text.len(), self.font.as_ptr(), self.font.len(), self.px, self.max_w, self.flags, at, &mut x, &mut y, &mut h); }
         (x, y, h)
     }
     /// The byte before which a click at a point puts the caret.
     pub fn index(&self, x: f32, y: f32) -> usize {
-        unsafe { fc_lines_index(self.text.as_ptr(), self.text.len(), self.px, self.max_w, self.kind(), x, y) }
+        unsafe { fc_title_index(self.text.as_ptr(), self.text.len(), self.font.as_ptr(), self.font.len(), self.px, self.max_w, self.flags, x, y) }
     }
 }
 pub fn clipboard() -> String {

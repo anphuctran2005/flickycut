@@ -6,6 +6,8 @@ use crate::canvas::*;
 use crate::caption;
 use crate::caption::Captions;
 use crate::export::{Export, Outcome, Size};
+use crate::fonts;
+use crate::fonts::FontFetch;
 use crate::lang;
 use crate::lang::tr;
 use crate::light::Lights;
@@ -44,6 +46,8 @@ enum Drag {
     /// A title on the picture: `now` is its middle, and `dx`, `dy` are from the mouse to it.
     Place { id: u32, now: (i32, i32), dx: f32, dy: f32, x: f32, y: f32, moved: bool, again: bool },
     Size { now: u32 },
+    /// Title style slider: 0 = stroke_width, 1 = shadow, 2 = bg_alpha.
+    TitleSlider { which: u8, now: u8 },
     /// One of the four numbers of a clip's colors, and all of them as they were and as they would be.
     Look { which: usize, old: Look, now: Look },
     /// How a clip's picture lies: as it was, and as it would be. `x`, `y` is where the mouse went down.
@@ -68,6 +72,10 @@ enum How { Move, Scale, Turn, Slider(usize), Crop(u32) }
 /// What is in place of the files while a clip is selected.
 #[derive(Clone, Copy, PartialEq)]
 enum Side { Files, Colors, Picture, Crop, Curve, Motion, Effects }
+#[derive(Clone, Copy, PartialEq)]
+enum TitleTab { Style, Decor, Fonts }
+#[derive(Clone, Copy, PartialEq)]
+enum FontTab { Quick, System, More }
 /// A picture on the stage: its middle, half its size before it is turned, and the sine and cosine of its angle.
 struct Shape { x: f32, y: f32, w: f32, h: f32, sin: f32, cos: f32 }
 impl Shape {
@@ -169,6 +177,11 @@ pub struct Editor {
     side: Side,
     anim_tab: AnimGroup,
     fx_tab: FxGroup,
+    title_tab: TitleTab,
+    font_tab: FontTab,
+    font_scroll: f32,
+    sys_fonts: Vec<String>,
+    font_fetch: Option<FontFetch>,
     /// Temporary effect textures rendered for the current frame, freed at the next frame.
     fx_temps: Vec<u64>,
     /// How the clips look, as the player has it.
@@ -212,10 +225,12 @@ impl Editor {
         let language = match &dir { Some(d) => Some(format!("{}\\language", d)), None => None };
         let chosen = match &language { Some(p) => std::fs::read_to_string(p).unwrap_or_default(), None => String::new() };
         lang::choose(match chosen.trim() { "en" => true, "vi" => false, _ => !platform::speaks_vietnamese() });
+        if let Some(d) = &dir { fonts::load_local(d); }
         let recovery = match &dir { Some(d) if platform::only_copy() => Some(format!("{}\\recovery.flicky", d)), _ => None };
         Editor {
             canvas: Canvas::new(), project: Project::new(), player: Player::new(), loader: Loader::new(cache.clone()), cache, lights: None, measuring: false, asked: Vec::new(), light: Vec::new(), percent: None, path: None, saved: 0,
-            loaded: 0, selected: None, layer: None, sound: None, title: None, join: None, key: None, side: Side::Files, anim_tab: AnimGroup::Enter, fx_tab: FxGroup::Light, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
+            loaded: 0, selected: None, layer: None, sound: None, title: None, join: None, key: None, side: Side::Files, anim_tab: AnimGroup::Enter, fx_tab: FxGroup::Light,
+            title_tab: TitleTab::Style, font_tab: FontTab::Quick, font_scroll: 0.0, sys_fonts: Vec::new(), font_fetch: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, replacing: false, folder: dir,
             toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
@@ -658,6 +673,7 @@ impl Editor {
             Drag::Title { id, now, lane, .. } if id == t.id => { t.start = now.0; t.len = now.1; t.lane = lane; }
             Drag::Place { id, now, .. } if id == t.id => { t.x = now.0; t.y = now.1; }
             Drag::Size { now } if self.title == Some(t.id) => t.size = now,
+            Drag::TitleSlider { which, now } if self.title == Some(t.id) => match which { 0 => t.stroke_width = now, 1 => t.shadow = now, _ => t.bg_alpha = now },
             _ => {}
         }
         t
@@ -1017,6 +1033,21 @@ impl Editor {
                 _ => self.say(tr("Đã hủy phụ đề", "The captions were cancelled")),
             }
         }
+        let font_out = match &self.font_fetch { Some(f) => { dirty = true; f.outcome() } None => fonts::Outcome::Running };
+        if font_out != fonts::Outcome::Running {
+            self.font_fetch = None;
+            match font_out {
+                fonts::Outcome::Done(name) => {
+                    if let Some(d) = &self.folder { fonts::load_local(d); }
+                    self.sys_fonts.clear();
+                    self.titles.clear();
+                    if let Some(t) = self.chosen_title() { self.project.run(Edit::SetTitle { title: Title { font: name.clone(), ..t } }); }
+                    self.say(&format!("{}: {}", tr("Đã tải phông", "Downloaded font"), name));
+                }
+                fonts::Outcome::Failed(why) => self.say(&why),
+                fonts::Outcome::Running => {}
+            }
+        }
         let title = format!("{}{} - FlickyCut", self.name(), if self.unsaved() { "*" } else { "" });
         if title != self.heading { platform::set_title(&title); self.heading = title; }
         dirty
@@ -1301,9 +1332,9 @@ impl Editor {
     fn field_lines(&self) -> Lines {
         let k = self.canvas.k;
         let text = match (&self.typing, self.chosen_title()) { (Some(y), _) => y.text.clone(), (_, Some(t)) => t.text, _ => String::new() };
-        Lines { text, px: 15.0 * k, max_w: 250.0 * k, scale: 1.0, title: false }
+        Lines::plain(text, 15.0 * k, 250.0 * k)
     }
-    /// In place of the files while a title is selected: its text, size and color.
+    /// In place of the files while a title is selected: text, style, decor and fonts.
     fn title_panel(&mut self, r: Rect) {
         let k = self.canvas.k;
         let t = match self.chosen_title() { Some(t) => t, None => { self.title = None; return; } };
@@ -1312,12 +1343,12 @@ impl Editor {
         if self.canvas.button(Rect::new(r.x + r.w - 160.0 * k, r.y + 10.0 * k, 72.0 * k, 28.0 * k), tr("+ Chữ", "+ Title"), tr("Thêm chữ tại đầu phát", "Add a title at the playhead"), true, false) { self.add_title(); return; }
         if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.title = None; return; }
 
-        let field = Rect::new(r.x + 12.0 * k, r.y + 48.0 * k, r.w - 24.0 * k, 84.0 * k);
+        let field = Rect::new(r.x + 12.0 * k, r.y + 44.0 * k, r.w - 24.0 * k, 50.0 * k);
         self.field = field;
         let writing = self.typing.is_some();
         if writing { self.canvas.rect(field.inset(-1.5 * k), ACCENT, 7.0 * k); }
         self.canvas.rect(field, BACK, 6.0 * k);
-        let inner = Rect::new(field.x + 6.0 * k, field.y + 6.0 * k, field.w - 12.0 * k, field.h - 12.0 * k);
+        let inner = Rect::new(field.x + 6.0 * k, field.y + 5.0 * k, field.w - 12.0 * k, field.h - 10.0 * k);
         let lines = self.field_lines();
         let (caret, all) = match &self.typing { Some(y) => (y.caret, y.all), None => (0, false) };
         let (cx, cy, ch) = lines.caret(caret);
@@ -1338,27 +1369,177 @@ impl Editor {
             if let Some(y) = &mut self.typing { y.caret = at; y.all = false; }
         }
 
-        let y = r.y + 154.0 * k;
-        self.canvas.label(tr("Cỡ chữ", "Size"), 12.0, r.x + 12.0 * k, y, 60.0 * k, DIM);
-        let part = (t.size - MIN_SIZE) as f32 / (MAX_SIZE - MIN_SIZE) as f32;
-        let line = Rect::new(r.x + 72.0 * k, y - 2.0 * k, 160.0 * k, 4.0 * k);
-        self.canvas.rect(line, RAISED, 2.0 * k);
-        self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
-        self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
-        self.canvas.label(&format!("{}", t.size), 12.0, line.x + line.w + 14.0 * k, y, 40.0 * k, TEXT);
-        let grip = Rect::new(line.x - 8.0 * k, y - 14.0 * k, line.w + 16.0 * k, 28.0 * k);
-        if self.canvas.over(grip) { self.canvas.cursor = 2; }
-        if self.canvas.click(grip) { self.drag = Drag::Size { now: t.size }; }
-
-        let y = r.y + 178.0 * k;
-        for (i, c) in COLORS.iter().enumerate() {
-            let b = Rect::new(r.x + (12.0 + i as f32 * 34.0) * k, y, 26.0 * k, 26.0 * k);
-            if t.color == *c { self.canvas.rect(b.inset(-3.0 * k), ACCENT, 9.0 * k); self.canvas.rect(b.inset(-1.0 * k), PANEL, 7.0 * k); }
-            self.canvas.rect(b, 0xFF00_0000 | (*c & 255) << 16 | (*c & 0xFF00) | *c >> 16, 6.0 * k);
-            if self.canvas.over(b) { self.canvas.cursor = 2; }
-            if self.canvas.click(b) { let color = *c; self.project.run(Edit::SetTitle { title: Title { color, ..t.clone() } }); }
+        let b = |i: usize, of: usize, y: f32, h: f32| {
+            let w = (r.w - 24.0 * k - 4.0 * k * (of - 1) as f32) / of as f32;
+            Rect::new(r.x + 12.0 * k + i as f32 * (w + 4.0 * k), r.y + y * k, w, h * k)
+        };
+        for (i, (tab, vn, en)) in [(TitleTab::Style, "Kiểu", "Style"), (TitleTab::Decor, "Trang trí", "Decor"), (TitleTab::Fonts, "Phông", "Fonts")].iter().enumerate() {
+            if self.canvas.button(b(i, 3, 100.0, 24.0), tr(vn, en), "", true, self.title_tab == *tab) { self.title_tab = *tab; }
         }
-        if r.h > 244.0 * k { self.canvas.label(tr("Kéo chữ trên video để đổi chỗ", "Drag the title on the video to move it"), 12.0, r.x + 12.0 * k, r.y + 226.0 * k, r.w - 24.0 * k, DIM); }
+
+        match self.title_tab {
+            TitleTab::Style => {
+                let font_name = if t.font.is_empty() { "Segoe UI" } else { t.font.as_str() };
+                if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 130.0 * k, 140.0 * k, 26.0 * k), font_name, tr("Chọn phông chữ", "Choose font"), true, false) {
+                    self.title_tab = TitleTab::Fonts;
+                }
+                if self.canvas.button(Rect::new(r.x + 156.0 * k, r.y + 130.0 * k, 26.0 * k, 26.0 * k), "B", tr("In đậm", "Bold"), true, t.bold) {
+                    self.project.run(Edit::SetTitle { title: Title { bold: !t.bold, ..t.clone() } });
+                }
+                if self.canvas.button(Rect::new(r.x + 186.0 * k, r.y + 130.0 * k, 26.0 * k, 26.0 * k), "I", tr("In nghiêng", "Italic"), true, t.italic) {
+                    self.project.run(Edit::SetTitle { title: Title { italic: !t.italic, ..t.clone() } });
+                }
+                let align_lbl = match t.align { 1 => tr("Trái", "Left"), 2 => tr("Phải", "Right"), _ => tr("Giữa", "Center") };
+                if self.canvas.button(Rect::new(r.x + 216.0 * k, r.y + 130.0 * k, 64.0 * k, 26.0 * k), align_lbl, tr("Đổi canh lề", "Cycle alignment"), true, t.align != 0) {
+                    self.project.run(Edit::SetTitle { title: Title { align: (t.align + 1) % 3, ..t.clone() } });
+                }
+
+                let y = r.y + 174.0 * k;
+                self.canvas.label(tr("Cỡ chữ", "Size"), 12.0, r.x + 12.0 * k, y, 58.0 * k, DIM);
+                let part = (t.size - MIN_SIZE) as f32 / (MAX_SIZE - MIN_SIZE) as f32;
+                let line = Rect::new(r.x + 72.0 * k, y - 2.0 * k, 160.0 * k, 4.0 * k);
+                self.canvas.rect(line, RAISED, 2.0 * k);
+                self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+                self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
+                self.canvas.label(&format!("{}", t.size), 12.0, line.x + line.w + 14.0 * k, y, 40.0 * k, TEXT);
+                let grip = Rect::new(line.x - 8.0 * k, y - 14.0 * k, line.w + 16.0 * k, 28.0 * k);
+                if self.canvas.over(grip) { self.canvas.cursor = 2; }
+                if self.canvas.click(grip) { self.drag = Drag::Size { now: t.size }; }
+
+                let y = r.y + 194.0 * k;
+                for (i, c) in COLORS.iter().enumerate() {
+                    let sw = Rect::new(r.x + (12.0 + i as f32 * 34.0) * k, y, 26.0 * k, 26.0 * k);
+                    if t.color == *c { self.canvas.rect(sw.inset(-3.0 * k), ACCENT, 9.0 * k); self.canvas.rect(sw.inset(-1.0 * k), PANEL, 7.0 * k); }
+                    self.canvas.rect(sw, 0xFF00_0000 | (*c & 255) << 16 | (*c & 0xFF00) | *c >> 16, 6.0 * k);
+                    if self.canvas.over(sw) { self.canvas.cursor = 2; }
+                    if self.canvas.click(sw) { let color = *c; self.project.run(Edit::SetTitle { title: Title { color, ..t.clone() } }); }
+                }
+
+                // 4 quick style presets.
+                let presets: [(&str, &str, u32, u32, u8, u8, u32, u8); 4] = [
+                    ("Cơ bản", "Classic", 0xFF_FFFF, STROKE_AUTO, DEFAULT_STROKE, 0, 0x00_0000, 0),
+                    ("Phụ đề", "Caption", 0xFF_FFFF, STROKE_AUTO, 0, 0, 0x00_0000, 75),
+                    ("Vàng nổi", "Pop", 0xFF_D60A, 0x00_0000, 55, 50, 0x00_0000, 0),
+                    ("Hộp sáng", "Box", 0x10_1010, STROKE_AUTO, 0, 25, 0xFF_FFFF, 92),
+                ];
+                for (i, &(vn, en, color, stroke_color, stroke_width, shadow, bg_color, bg_alpha)) in presets.iter().enumerate() {
+                    let on = t.color == color && t.stroke_color == stroke_color && t.stroke_width == stroke_width && t.shadow == shadow && t.bg_color == bg_color && t.bg_alpha == bg_alpha;
+                    if self.canvas.button(b(i, 4, 228.0, 28.0), tr(vn, en), tr("Áp dụng mẫu chữ nhanh", "Apply quick text style"), true, on) {
+                        self.project.run(Edit::SetTitle { title: Title { color, stroke_color, stroke_width, shadow, bg_color, bg_alpha, ..t.clone() } });
+                    }
+                }
+                if r.h > 286.0 * k { self.canvas.label(tr("Kéo chữ trên video để đổi chỗ", "Drag the title on the video to move it"), 11.0, r.x + 12.0 * k, r.y + 274.0 * k, r.w - 24.0 * k, DIM); }
+            }
+            TitleTab::Decor => {
+                // Outline width slider + 6 color dots.
+                let sliders = [(0u8, tr("Viền", "Outline"), t.stroke_width, 144.0f32), (1, tr("Bóng", "Shadow"), t.shadow, 202.0), (2, tr("Nền", "Box"), t.bg_alpha, 232.0)];
+                for (which, name, val, row_y) in sliders {
+                    let y = r.y + row_y * k;
+                    self.canvas.label(name, 12.0, r.x + 12.0 * k, y, 56.0 * k, DIM);
+                    let line = Rect::new(r.x + 72.0 * k, y - 2.0 * k, 158.0 * k, 4.0 * k);
+                    let part = val as f32 / 100.0;
+                    self.canvas.rect(line, RAISED, 2.0 * k);
+                    self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+                    self.canvas.rect(Rect::new(line.x + line.w * part - 5.0 * k, y - 5.0 * k, 10.0 * k, 10.0 * k), TEXT, 5.0 * k);
+                    self.canvas.label(&format!("{}%", val), 11.0, line.x + line.w + 10.0 * k, y, 42.0 * k, TEXT);
+                    let grip = Rect::new(line.x - 8.0 * k, y - 12.0 * k, line.w + 16.0 * k, 24.0 * k);
+                    if self.canvas.over(grip) { self.canvas.cursor = 2; }
+                    if self.canvas.click(grip) { self.drag = Drag::TitleSlider { which, now: val }; }
+                }
+                let stroke_cols: [u32; 6] = [STROKE_AUTO, 0x00_0000, 0xFF_FFFF, 0xFF_D60A, 0xFF_3B30, 0x32_ADE6];
+                for (i, &c) in stroke_cols.iter().enumerate() {
+                    let sw = Rect::new(r.x + (72.0 + i as f32 * 30.0) * k, r.y + 162.0 * k, 22.0 * k, 20.0 * k);
+                    if t.stroke_color == c { self.canvas.rect(sw.inset(-2.5 * k), ACCENT, 6.0 * k); }
+                    if c == STROKE_AUTO {
+                        self.canvas.rect(sw, RAISED, 4.0 * k);
+                        self.canvas.centered("A", 11.0, sw, TEXT);
+                        self.canvas.tip(sw, tr("Tự động tương phản", "Auto contrast"));
+                    } else {
+                        self.canvas.rect(sw, 0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | c >> 16, 4.0 * k);
+                    }
+                    if self.canvas.over(sw) { self.canvas.cursor = 2; }
+                    if self.canvas.click(sw) { self.project.run(Edit::SetTitle { title: Title { stroke_color: c, ..t.clone() } }); }
+                }
+                let bg_cols: [u32; 6] = [0x00_0000, 0xFF_FFFF, 0xFF_D60A, 0xFF_3B30, 0x32_ADE6, 0x34_C759];
+                for (i, &c) in bg_cols.iter().enumerate() {
+                    let sw = Rect::new(r.x + (72.0 + i as f32 * 30.0) * k, r.y + 250.0 * k, 22.0 * k, 20.0 * k);
+                    if t.bg_color == c && t.bg_alpha > 0 { self.canvas.rect(sw.inset(-2.5 * k), ACCENT, 6.0 * k); }
+                    self.canvas.rect(sw, 0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | c >> 16, 4.0 * k);
+                    if self.canvas.over(sw) { self.canvas.cursor = 2; }
+                    if self.canvas.click(sw) {
+                        let bg_alpha = if t.bg_alpha == 0 { 75 } else { t.bg_alpha };
+                        self.project.run(Edit::SetTitle { title: Title { bg_color: c, bg_alpha, ..t.clone() } });
+                    }
+                }
+            }
+            TitleTab::Fonts => {
+                for (i, (ft, vn, en)) in [(FontTab::Quick, "Nhanh", "Quick"), (FontTab::System, "Trên máy", "Installed"), (FontTab::More, "Tải thêm", "More")].iter().enumerate() {
+                    if self.canvas.button(b(i, 3, 130.0, 22.0), tr(vn, en), "", true, self.font_tab == *ft) {
+                        self.font_tab = *ft;
+                        self.font_scroll = 0.0;
+                    }
+                }
+                let list_area = Rect::new(r.x + 12.0 * k, r.y + 158.0 * k, r.w - 24.0 * k, (r.h - 166.0 * k).max(60.0 * k));
+                let cur = if t.font.is_empty() { "Segoe UI" } else { t.font.as_str() };
+                match self.font_tab {
+                    FontTab::Quick => {
+                        for (i, &name) in fonts::QUICK.iter().enumerate() {
+                            let cell = b(i % 2, 2, 160.0 + (i / 2) as f32 * 32.0, 28.0);
+                            if self.canvas.button(cell, name, "", true, cur == name) {
+                                let font = if name == "Segoe UI" { String::new() } else { String::from(name) };
+                                self.project.run(Edit::SetTitle { title: Title { font, ..t.clone() } });
+                            }
+                        }
+                    }
+                    FontTab::System => {
+                        if self.sys_fonts.is_empty() { self.sys_fonts = platform::fonts_list(); }
+                        let row_h = 26.0 * k;
+                        let total = self.sys_fonts.len() as f32 * row_h;
+                        let max_s = (total - list_area.h).max(0.0);
+                        if self.canvas.over(list_area) && self.canvas.wheel != 0.0 { self.font_scroll = limit(self.font_scroll - self.canvas.wheel * 48.0 * k, 0.0, max_s); }
+                        let first = (self.font_scroll / row_h).floor() as usize;
+                        let count = (list_area.h / row_h).ceil() as usize + 1;
+                        let mut picked: Option<String> = None;
+                        for idx in first..(first + count).min(self.sys_fonts.len()) {
+                            let y = list_area.y + idx as f32 * row_h - self.font_scroll;
+                            if y < list_area.y - 2.0 * k || y + row_h - 4.0 * k > list_area.y + list_area.h + 2.0 * k { continue; }
+                            let cell = Rect::new(list_area.x, y, list_area.w, row_h - 3.0 * k);
+                            let name = &self.sys_fonts[idx];
+                            if self.canvas.button(cell, name, "", true, cur == name.as_str()) { picked = Some(name.clone()); }
+                        }
+                        if let Some(name) = picked {
+                            let font = if name == "Segoe UI" { String::new() } else { name };
+                            self.project.run(Edit::SetTitle { title: Title { font, ..t.clone() } });
+                        }
+                    }
+                    FontTab::More => {
+                        let row_h = 28.0 * k;
+                        let total = fonts::EXTRAS.len() as f32 * row_h;
+                        let max_s = (total - list_area.h).max(0.0);
+                        if self.canvas.over(list_area) && self.canvas.wheel != 0.0 { self.font_scroll = limit(self.font_scroll - self.canvas.wheel * 48.0 * k, 0.0, max_s); }
+                        let first = (self.font_scroll / row_h).floor() as usize;
+                        let count = (list_area.h / row_h).ceil() as usize + 1;
+                        for idx in first..(first + count).min(fonts::EXTRAS.len()) {
+                            let y = list_area.y + idx as f32 * row_h - self.font_scroll;
+                            if y < list_area.y - 2.0 * k || y + row_h - 4.0 * k > list_area.y + list_area.h + 2.0 * k { continue; }
+                            let extra = &fonts::EXTRAS[idx];
+                            let have = self.folder.as_ref().is_some_and(|d| fonts::has(d, extra));
+                            let busy = self.font_fetch.as_ref().is_some_and(|f| f.name == extra.name);
+                            let label = if busy { format!("…  {}", extra.name) } else if have { format!("✓  {}", extra.name) } else { format!("↓  {}", extra.name) };
+                            let cell = Rect::new(list_area.x, y, list_area.w, row_h - 3.0 * k);
+                            let tip = if have { tr("Đã tải sẵn (Google Fonts, miễn phí OFL)", "Downloaded (Google Fonts, free OFL)") } else { tr("Bấm để tải về theo nhu cầu (Google Fonts, miễn phí OFL)", "Click to download on demand (Google Fonts, free OFL)") };
+                            if self.canvas.button(cell, &label, tip, self.font_fetch.is_none() || have, cur == extra.name) {
+                                if have {
+                                    self.project.run(Edit::SetTitle { title: Title { font: String::from(extra.name), ..t.clone() } });
+                                } else if let Some(d) = self.folder.clone() {
+                                    self.font_fetch = Some(FontFetch::start(&d, extra));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// In place of the files while a transition is selected.
@@ -2461,6 +2642,11 @@ impl Editor {
                 self.drag = Drag::Size { now: MIN_SIZE + (part * ((MAX_SIZE - MIN_SIZE) / 5) as f32 + 0.5) as u32 * 5 };
                 self.canvas.cursor = 2;
             }
+            Drag::TitleSlider { which, .. } => {
+                let part = limit((mx / k - 72.0) / 158.0, 0.0, 1.0);
+                self.drag = Drag::TitleSlider { which, now: (part * 100.0).round() as u8 };
+                self.canvas.cursor = 2;
+            }
             Drag::Look { which, old, now } => {
                 let mut now = now;
                 let x = (limit((mx / k - BAR.0) / BAR.1, 0.0, 1.0) * 200.0).round() as i32 - 100;
@@ -2708,6 +2894,13 @@ impl Editor {
             Drag::Size { now } => {
                 if !keep { return; }
                 if let Some(t) = self.chosen_title() { self.project.run(Edit::SetTitle { title: Title { size: now, ..t } }); }
+            }
+            Drag::TitleSlider { which, now } => {
+                if !keep { return; }
+                if let Some(mut t) = self.chosen_title() {
+                    match which { 0 => t.stroke_width = now, 1 => t.shadow = now, _ => t.bg_alpha = now }
+                    self.project.run(Edit::SetTitle { title: t });
+                }
             }
             Drag::Sound { old, now, x, .. } => {
                 if !keep { return; }

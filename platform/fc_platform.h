@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 14
+#define FC_ABI 15
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -70,6 +70,17 @@ FC_API int32_t fc_lines_raster(const char* text, size_t len, float px, float max
 // Where the caret goes before byte `at`, and the byte nearest to a point, both in pixels of the texture at scale 1.
 FC_API int32_t fc_lines_caret(const char* text, size_t len, float px, float max_w, uint32_t kind, size_t at, float* x, float* y, float* h);
 FC_API size_t fc_lines_index(const char* text, size_t len, float px, float max_w, uint32_t kind, float x, float y);
+// Lists all installed system font families plus any private fonts loaded via fc_fonts_load, separated by '\n' (UTF-8, sorted).
+FC_API size_t fc_fonts_list(char* out, size_t cap);
+// Loads all .ttf / .otf files from `dir` (UTF-8) privately into DirectWrite (no admin rights required). Returns count loaded or <0.
+FC_API int32_t fc_fonts_load(const char* dir, size_t len);
+// flags: bit 0 = bold, bit 1 = italic, bits 2..3 = align (0 center, 1 left, 2 right).
+// If hl_start < hl_end (UTF-8 byte offsets), draws text in text_color (0xAABBGGRR) with [hl_start..hl_end) in hl_color (0xAABBGGRR)
+// and returns a premultiplied RGBA texture (use Quad kind = 5). Otherwise draws white coverage (use Quad kind = 1).
+FC_API int32_t fc_title_raster(const char* text, size_t len, const char* font, size_t font_len, float px, float max_w, float scale, uint32_t flags,
+    uint32_t text_color, size_t hl_start, size_t hl_end, uint32_t hl_color, uint64_t* tex, uint32_t* w, uint32_t* h);
+FC_API int32_t fc_title_caret(const char* text, size_t len, const char* font, size_t font_len, float px, float max_w, uint32_t flags, size_t at, float* x, float* y, float* h);
+FC_API size_t fc_title_index(const char* text, size_t len, const char* font, size_t font_len, float px, float max_w, uint32_t flags, float x, float y);
 // The clipboard's text. Returns its length, 0 if there is none or it doesn't fit.
 FC_API size_t fc_clipboard(char* out, size_t cap);
 // Draws into a new texture of its own.

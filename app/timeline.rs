@@ -157,6 +157,11 @@ impl Sound {
     }
 }
 
+/// Auto-contrast outline color (black around light text, white around dark text).
+pub const STROKE_AUTO: u32 = 0xFF00_0000;
+/// Default outline thickness (matches 0.035 * px).
+pub const DEFAULT_STROKE: u8 = 35;
+
 /// Words over the picture. Like music, they stay at their time when the clips change.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Title {
@@ -174,13 +179,41 @@ pub struct Title {
     pub lane: u32,
     /// Made from speech, so that making captions again can replace it. It stays so when it is edited.
     pub caption: bool,
+    /// Font family name; empty means default ("Segoe UI").
+    pub font: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// 0 = center, 1 = left, 2 = right.
+    pub align: u8,
+    /// 0xRRGGBB, or `STROKE_AUTO` for automatic dark/light outline.
+    pub stroke_color: u32,
+    /// 0..=100 (default 35).
+    pub stroke_width: u8,
+    /// 0..=100 (default 0 = off).
+    pub shadow: u8,
+    /// 0xRRGGBB background box color.
+    pub bg_color: u32,
+    /// 0..=100 (default 0 = off).
+    pub bg_alpha: u8,
 }
 impl Title {
+    pub fn plain(id: u32, start: i64, len: i64, text: String, size: u32, color: u32, x: i32, y: i32, lane: u32, caption: bool) -> Title {
+        Title {
+            id, start, len, text, size, color, x, y, lane, caption,
+            font: String::new(), bold: true, italic: false, align: 0,
+            stroke_color: STROKE_AUTO, stroke_width: DEFAULT_STROKE, shadow: 0, bg_color: 0, bg_alpha: 0,
+        }
+    }
+    /// Style flags for DirectWrite: bit 0 = bold, bit 1 = italic, bits 2..3 = align.
+    pub fn flags(&self) -> u32 { (self.bold as u32) | ((self.italic as u32) << 1) | ((self.align as u32 & 3) << 2) }
     pub fn end(&self) -> i64 { self.start + self.len }
     fn valid(&self) -> bool {
         self.start >= 0 && self.len >= MIN_LEN && !self.text.is_empty() && self.text.len() <= MAX_TITLE
             && self.size >= MIN_SIZE && self.size <= MAX_SIZE && self.color <= 0xFF_FFFF
             && self.x >= 0 && self.x <= WHOLE && self.y >= 0 && self.y <= WHOLE && self.lane < LANES
+            && self.font.len() <= 128 && self.align <= 2
+            && (self.stroke_color == STROKE_AUTO || self.stroke_color <= 0xFF_FFFF)
+            && self.stroke_width <= 100 && self.shadow <= 100 && self.bg_color <= 0xFF_FFFF && self.bg_alpha <= 100
     }
 }
 

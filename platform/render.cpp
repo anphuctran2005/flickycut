@@ -3,8 +3,11 @@
 #include <d2d1.h>
 #include <d3dcompiler.h>
 #include <dwrite.h>
+#include <dwrite_3.h>
 #include <psapi.h>
 #include <math.h>
+#include <set>
+#include <string>
 #include <vector>
 
 // PROCESS_MEMORY_COUNTERS_EX2, which mingw-w64's headers lack.
@@ -26,6 +29,7 @@ static Com<ID3D11SamplerState> g_samp;
 static Com<ID3D11RasterizerState> g_rast;
 static Com<ID2D1Factory> g_d2d;
 static Com<IDWriteFactory> g_dw;
+static Com<IDWriteFontCollection1> g_custom_fonts;
 static uint32_t g_w, g_h;
 bool g_test_lost;
 static const uint32_t MAX_QUADS = 8192;
@@ -442,7 +446,7 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
 void render_destroy() {
     for (Slot& s : g_slots) if (s.used) { s.used = false; s.fx = -1; s.gen++; s.t.reset(); s.a.reset(); s.b.reset(); }
     for (FxRt& r : g_fx_pool) { r.w = r.h = 0; r.busy = false; r.rtv.reset(); r.srv.reset(); r.t.reset(); }
-    g_dw.reset(); g_d2d.reset(); g_rast.reset(); g_samp.reset(); g_blend.reset(); g_fx_cb.reset(); g_cb.reset(); g_inst.reset();
+    g_custom_fonts.reset(); g_dw.reset(); g_d2d.reset(); g_rast.reset(); g_samp.reset(); g_blend.reset(); g_fx_cb.reset(); g_cb.reset(); g_inst.reset();
     g_layout.reset(); g_fx_ps.reset(); g_fx_vs.reset(); g_ps.reset(); g_vs.reset(); g_rtv.reset(); g_swap.reset();
     if (g_ready) CloseHandle(g_ready);
     g_ready = nullptr;
@@ -668,8 +672,14 @@ FC_API int32_t fc_texture_read(uint64_t tex, uint8_t* out, size_t len) {
     return FC_OK;
 }
 
-// Draws a layout in white on a texture of its own, `left` pixels in from its side.
-static int32_t raster(IDWriteTextLayout* lay, float left, float scale, uint32_t w, uint32_t h, uint64_t* tex) {
+static D2D1_COLOR_F d2d_color(uint32_t c) {
+    return D2D1_COLOR_F{(c & 255) / 255.f, ((c >> 8) & 255) / 255.f, ((c >> 16) & 255) / 255.f, ((c >> 24) & 255) / 255.f};
+}
+
+// Draws a layout on a texture of its own, `left` pixels in from its side.
+// When hl_start < hl_end (UTF-16 indices), draws in text_color with [hl_start..hl_end) in hl_color (premultiplied RGBA).
+static int32_t raster(IDWriteTextLayout* lay, float left, float scale, uint32_t w, uint32_t h, uint64_t* tex,
+    uint32_t text_color = 0xFFFF'FFFF, size_t hl_start = 0, size_t hl_end = 0, uint32_t hl_color = 0) {
     HRESULT hr;
     D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
         D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
@@ -677,7 +687,7 @@ static int32_t raster(IDWriteTextLayout* lay, float left, float scale, uint32_t 
     Com<ID3D11ShaderResourceView> v;
     Com<IDXGISurface> surf;
     Com<ID2D1RenderTarget> rt;
-    Com<ID2D1SolidColorBrush> br;
+    Com<ID2D1SolidColorBrush> br, br_hl;
     if (FAILED(hr = g_dev->CreateTexture2D(&d, nullptr, t.put()))) return fail("text texture", hr);
     if (FAILED(hr = g_dev->CreateShaderResourceView(t.p, nullptr, v.put()))) return fail("text view", hr);
     if (FAILED(hr = t.as(surf))) return fail("text surface", hr);
@@ -685,8 +695,14 @@ static int32_t raster(IDWriteTextLayout* lay, float left, float scale, uint32_t 
     D2D1_RENDER_TARGET_PROPERTIES p{D2D1_RENDER_TARGET_TYPE_DEFAULT, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED},
         96, 96, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT};
     if (FAILED(hr = g_d2d->CreateDxgiSurfaceRenderTarget(surf.p, &p, rt.put()))) return fail("text target", hr);
-    D2D1_COLOR_F white{1, 1, 1, 1}, clear{0, 0, 0, 0};
-    if (FAILED(hr = rt->CreateSolidColorBrush(&white, nullptr, br.put()))) return fail("text brush", hr);
+    bool hl = hl_start < hl_end;
+    D2D1_COLOR_F main_col = hl ? d2d_color(text_color) : D2D1_COLOR_F{1, 1, 1, 1}, clear{0, 0, 0, 0};
+    if (FAILED(hr = rt->CreateSolidColorBrush(&main_col, nullptr, br.put()))) return fail("text brush", hr);
+    if (hl) {
+        D2D1_COLOR_F hc = d2d_color(hl_color);
+        if (FAILED(hr = rt->CreateSolidColorBrush(&hc, nullptr, br_hl.put()))) return fail("text hl brush", hr);
+        lay->SetDrawingEffect(br_hl.p, DWRITE_TEXT_RANGE{(UINT32)hl_start, (UINT32)(hl_end - hl_start)});
+    }
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     D2D1_MATRIX_3X2_F m{};
     m._11 = m._22 = scale;
@@ -698,17 +714,92 @@ static int32_t raster(IDWriteTextLayout* lay, float left, float scale, uint32_t 
     *tex = tex_add(t, v, {});
     return *tex ? FC_OK : FC_BUSY;
 }
-static HRESULT layout(const std::wstring& s, float px, float max_w, bool bold, Com<IDWriteTextLayout>& lay) {
+static HRESULT layout_ex(const std::wstring& s, const std::wstring& font, float px, float max_w, bool bold, bool italic, Com<IDWriteTextLayout>& lay) {
     Com<IDWriteTextFormat> f;
-    HRESULT hr = g_dw->CreateTextFormat(L"Segoe UI", nullptr, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"vi-VN", f.put());
+    const wchar_t* name = font.empty() ? L"Segoe UI" : font.c_str();
+    IDWriteFontCollection* coll = nullptr;
+    if (!font.empty() && g_custom_fonts) {
+        UINT32 idx = 0; BOOL exists = FALSE;
+        if (SUCCEEDED(g_custom_fonts->FindFamilyName(name, &idx, &exists)) && exists) coll = g_custom_fonts.p;
+    }
+    HRESULT hr = g_dw->CreateTextFormat(name, coll, bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+        italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, L"vi-VN", f.put());
     return FAILED(hr) ? hr : g_dw->CreateTextLayout(s.data(), (UINT32)s.size(), f.p, max_w, 4096, lay.put());
 }
 static uint32_t texels(float x) { return x < 1 ? 1 : x > 4096 ? 4096 : (uint32_t)ceilf(x); }
 
+static void collect_font_names(IDWriteFontCollection* coll, std::set<std::string>& names) {
+    if (!coll) return;
+    UINT32 n = coll->GetFontFamilyCount();
+    for (UINT32 i = 0; i < n; i++) {
+        Com<IDWriteFontFamily> fam;
+        Com<IDWriteLocalizedStrings> fn;
+        if (FAILED(coll->GetFontFamily(i, fam.put())) || FAILED(fam->GetFamilyNames(fn.put()))) continue;
+        UINT32 idx = 0; BOOL exists = FALSE;
+        if (FAILED(fn->FindLocaleName(L"en-us", &idx, &exists)) || !exists) idx = 0;
+        UINT32 len = 0;
+        if (FAILED(fn->GetStringLength(idx, &len)) || len == 0) continue;
+        std::wstring w(len + 1, 0);
+        if (FAILED(fn->GetString(idx, w.data(), len + 1))) continue;
+        w.resize(len);
+        int need = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+        if (need <= 0) continue;
+        std::string u(need, 0);
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), u.data(), need, nullptr, nullptr);
+        names.insert(std::move(u));
+    }
+}
+
+FC_API size_t fc_fonts_list(char* out, size_t cap) {
+    if (!g_dw || !out || !cap) return 0;
+    std::set<std::string> names;
+    Com<IDWriteFontCollection> sys;
+    if (SUCCEEDED(g_dw->GetSystemFontCollection(sys.put(), FALSE))) collect_font_names(sys.p, names);
+    collect_font_names(g_custom_fonts.p, names);
+    size_t pos = 0;
+    for (const std::string& s : names) {
+        size_t need = s.size() + (pos ? 1 : 0);
+        if (pos + need > cap) break;
+        if (pos) out[pos++] = '\n';
+        memcpy(out + pos, s.data(), s.size());
+        pos += s.size();
+    }
+    return pos;
+}
+
+FC_API int32_t fc_fonts_load(const char* dir, size_t len) {
+    if (!g_dw) return FC_FAIL;
+    Com<IDWriteFactory5> dw5;
+    if (FAILED(g_dw.as(dw5))) return FC_UNSUPPORTED;
+    Com<IDWriteFontSetBuilder1> builder;
+    if (FAILED(dw5->CreateFontSetBuilder(builder.put()))) return FC_FAIL;
+    std::wstring base = widen(dir, len);
+    while (!base.empty() && (base.back() == L'\\' || base.back() == L'/')) base.pop_back();
+    int32_t count = 0;
+    const wchar_t* pats[2] = {L"\\*.ttf", L"\\*.otf"};
+    for (const wchar_t* pat : pats) {
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW((base + pat).c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::wstring full = base + L"\\" + fd.cFileName;
+            Com<IDWriteFontFile> ff;
+            if (SUCCEEDED(dw5->CreateFontFileReference(full.c_str(), nullptr, ff.put())) && SUCCEEDED(builder->AddFontFile(ff.p))) count++;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (count == 0) { g_custom_fonts.reset(); return 0; }
+    Com<IDWriteFontSet> set;
+    Com<IDWriteFontCollection1> coll;
+    if (FAILED(builder->CreateFontSet(set.put())) || FAILED(dw5->CreateFontCollectionFromFontSet(set.p, coll.put()))) return FC_FAIL;
+    g_custom_fonts = std::move(coll);
+    return count;
+}
+
 FC_API int32_t fc_text_raster(const char* text, size_t len, float px, uint64_t* tex, uint32_t* w, uint32_t* h) {
     Com<IDWriteTextLayout> lay;
-    HRESULT hr = layout(widen(text, len), px, 4096, false, lay);
+    HRESULT hr = layout_ex(widen(text, len), L"", px, 4096, false, false, lay);
     if (FAILED(hr)) return fail("text layout", hr);
     lay->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     DWRITE_TEXT_METRICS m;
@@ -719,47 +810,69 @@ FC_API int32_t fc_text_raster(const char* text, size_t len, float px, uint64_t* 
 }
 
 // A layout of several lines, and how far to the right it is drawn on its texture. Letters may lean out of their box.
-static HRESULT lines(const std::wstring& s, float px, float max_w, uint32_t kind, Com<IDWriteTextLayout>& lay, DWRITE_TEXT_METRICS& m, float& left) {
-    HRESULT hr = layout(s, px, max_w, kind == 1, lay);
+// flags: bit 0 = bold, bit 1 = italic, bits 2..3 = align (0 center, 1 left, 2 right).
+static HRESULT lines_ex(const std::wstring& s, const std::wstring& font, float px, float max_w, uint32_t flags,
+    Com<IDWriteTextLayout>& lay, DWRITE_TEXT_METRICS& m, float& left) {
+    bool bold = (flags & 1) != 0, italic = (flags & 2) != 0;
+    uint32_t align = (flags >> 2) & 3;
+    HRESULT hr = layout_ex(s, font, px, max_w, bold, italic, lay);
     if (FAILED(hr)) return hr;
-    if (kind == 1) lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (align == 0) lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    else if (align == 2) lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     hr = lay->GetMetrics(&m);
-    left = ceilf(px * 0.1f) - m.left;
+    left = ceilf(px * (italic ? 0.18f : 0.1f)) - m.left;
     return hr;
 }
-FC_API int32_t fc_lines_raster(const char* text, size_t len, float px, float max_w, float scale, uint32_t kind, uint64_t* tex, uint32_t* w, uint32_t* h) {
+FC_API int32_t fc_title_raster(const char* text, size_t len, const char* font, size_t font_len, float px, float max_w, float scale, uint32_t flags,
+    uint32_t text_color, size_t hl_start, size_t hl_end, uint32_t hl_color, uint64_t* tex, uint32_t* w, uint32_t* h) {
     Com<IDWriteTextLayout> lay;
     DWRITE_TEXT_METRICS m;
     float left;
-    HRESULT hr = lines(widen(text, len), px, max_w, kind, lay, m, left);
+    HRESULT hr = lines_ex(widen(text, len), font && font_len ? widen(font, font_len) : L"", px, max_w, flags, lay, m, left);
     if (FAILED(hr)) return fail("text layout", hr);
     *w = texels((m.width + 2 * (left + m.left)) * scale);
     *h = texels(m.height * scale);
-    return raster(lay.p, left, scale, *w, *h, tex);
+    size_t u16_a = 0, u16_b = 0;
+    if (hl_start < hl_end && hl_start < len) {
+        size_t b = hl_end < len ? hl_end : len;
+        u16_a = widen(text, hl_start).size();
+        u16_b = widen(text, b).size();
+    }
+    return raster(lay.p, left, scale, *w, *h, tex, text_color, u16_a, u16_b, hl_color);
 }
-FC_API int32_t fc_lines_caret(const char* text, size_t len, float px, float max_w, uint32_t kind, size_t at, float* x, float* y, float* h) {
+FC_API int32_t fc_title_caret(const char* text, size_t len, const char* font, size_t font_len, float px, float max_w, uint32_t flags, size_t at, float* x, float* y, float* h) {
     Com<IDWriteTextLayout> lay;
     DWRITE_TEXT_METRICS m;
     DWRITE_HIT_TEST_METRICS hit;
     float left;
-    HRESULT hr = lines(widen(text, len), px, max_w, kind, lay, m, left);
+    HRESULT hr = lines_ex(widen(text, len), font && font_len ? widen(font, font_len) : L"", px, max_w, flags, lay, m, left);
     if (SUCCEEDED(hr)) hr = lay->HitTestTextPosition((UINT32)widen(text, at < len ? at : len).size(), FALSE, x, y, &hit);
     if (FAILED(hr)) return fail("caret", hr);
     *x += left;
     *h = hit.height;
     return FC_OK;
 }
-FC_API size_t fc_lines_index(const char* text, size_t len, float px, float max_w, uint32_t kind, float x, float y) {
+FC_API size_t fc_title_index(const char* text, size_t len, const char* font, size_t font_len, float px, float max_w, uint32_t flags, float x, float y) {
     std::wstring s = widen(text, len);
     Com<IDWriteTextLayout> lay;
     DWRITE_TEXT_METRICS m;
     DWRITE_HIT_TEST_METRICS hit;
     BOOL after = FALSE, in = FALSE;
     float left;
-    if (FAILED(lines(s, px, max_w, kind, lay, m, left)) || FAILED(lay->HitTestPoint(x - left, y, &after, &in, &hit))) return len;
+    if (FAILED(lines_ex(s, font && font_len ? widen(font, font_len) : L"", px, max_w, flags, lay, m, left)) || FAILED(lay->HitTestPoint(x - left, y, &after, &in, &hit))) return len;
     size_t n = hit.textPosition + (after ? hit.length : 0);
     if (n >= s.size()) return len;
     return n ? (size_t)WideCharToMultiByte(CP_UTF8, 0, s.data(), (int)n, nullptr, 0, nullptr, nullptr) : 0;
+}
+
+FC_API int32_t fc_lines_raster(const char* text, size_t len, float px, float max_w, float scale, uint32_t kind, uint64_t* tex, uint32_t* w, uint32_t* h) {
+    return fc_title_raster(text, len, "", 0, px, max_w, scale, kind == 1 ? 1u : (1u << 2), 0xFFFF'FFFF, 0, 0, 0, tex, w, h);
+}
+FC_API int32_t fc_lines_caret(const char* text, size_t len, float px, float max_w, uint32_t kind, size_t at, float* x, float* y, float* h) {
+    return fc_title_caret(text, len, "", 0, px, max_w, kind == 1 ? 1u : (1u << 2), at, x, y, h);
+}
+FC_API size_t fc_lines_index(const char* text, size_t len, float px, float max_w, uint32_t kind, float x, float y) {
+    return fc_title_index(text, len, "", 0, px, max_w, kind == 1 ? 1u : (1u << 2), x, y);
 }
 
 FC_API size_t fc_adapter_name(char* out, size_t cap) {

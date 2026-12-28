@@ -28,4 +28,16 @@ want = [None] * 15 + [(0, 255, 0)] * 15 + [(0, 0, 255)] * 15 + [(255, 0, 0)] * 1
 wrong = [i for i in range(15, 60) if np.abs(mid[i] - want[i]).max() > 40]
 print(f'three lanes: {len(mid)} frames, {len(wrong)} in the wrong order: {"ok" if len(mid) == 60 and not wrong else "WRONG"}')
 bad |= bool(wrong) or len(mid) != 60
+# Styled title: blue background pill + yellow text from 1 to 2 s (frames 30..60) at 1280x720.
+r = subprocess.run(['ffmpeg', '-v', 'error', '-i', 'title_styled.mp4', '-frames:v', '45', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True, check=True)
+styled = np.frombuffer(r.stdout, 'u1').reshape(-1, 720, 1280, 3).astype('i2')
+r0 = subprocess.run(['ffmpeg', '-v', 'error', '-i', 'plain_small.mp4', '-frames:v', '45', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True, check=True)
+plain = np.frombuffer(r0.stdout, 'u1').reshape(-1, 720, 1280, 3).astype('i2')
+before_diff = (np.abs(styled[10] - plain[10]).max(2) > 20).sum()
+during_diff = (np.abs(styled[40, 280:440, 240:1040] - plain[40, 280:440, 240:1040]).max(2) > 20).sum()
+crop = styled[40, 280:440, 240:1040]
+yellow_txt = ((crop[:, :, 0] > 180) & (crop[:, :, 1] > 150) & (crop[:, :, 2] < 80)).sum()
+styled_ok = before_diff == 0 and during_diff > 25000 and yellow_txt > 5000
+print(f'styled title: before_diff={before_diff} during_diff={during_diff} yellow_txt={yellow_txt}: {"ok" if styled_ok else "WRONG"}')
+bad |= not styled_ok
 sys.exit(bad)

@@ -7,6 +7,7 @@ mod canvas;
 mod caption;
 mod editor;
 mod export;
+mod fonts;
 mod json;
 mod lang;
 mod light;
