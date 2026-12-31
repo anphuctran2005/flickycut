@@ -134,7 +134,7 @@ static HRESULT begin(const wchar_t* path, const FcExportSpec& spec, const char**
         if (FAILED(hr = video_type(hevc ? HEVC_FMT : MFVideoFormat_H264, spec.w, spec.h, spec.fps, vo))) return hr;
         vo->SetUINT32(MF_MT_AVG_BITRATE, spec.bitrate);
         if (hevc) {
-            vo->SetUINT32(MF_MT_VIDEO_PROFILE, HEVC_PROFILE_MAIN);
+            vo->SetUINT32(MF_MT_MPEG2_PROFILE, HEVC_PROFILE_MAIN);
         } else {
             vo->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
             if (spec.w > 1920 || spec.h > 1080) vo->SetUINT32(MF_MT_MPEG2_LEVEL, H264_LEVEL_5_1);
