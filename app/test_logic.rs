@@ -2,22 +2,28 @@
 //! Tests of the parts that need no window: the track, its history, times and project files.
 
 mod beats;
+mod export;
 mod json;
 mod lang;
+mod mixer;
 mod motion;
 mod mp3;
 mod mp4;
 mod platform;
+mod player;
 mod project;
 mod recent;
 mod sequence;
+mod source;
 mod srt;
+mod stretch;
 mod timeline;
 mod title;
 mod words;
 
+use export::{wav_header, AudioFormat, ExportMode, ExportOpts, Size, VideoCodec};
 use motion::{Ease, Key, View, COLORS, MOST_KEYS, PLACE, POSE};
-use project::{joined, relative, Aspect, Project};
+use project::{joined, relative, Aspect, Project, Resolution};
 use sequence::plan;
 use timeline::*;
 use words::{lines, Line, Word};
@@ -1102,6 +1108,77 @@ fn styled_titles() {
     assert!(pm.undo() && pm.track.music[pm.track.sound(ids[0]).unwrap()].fade == FADE);
 }
 
+/// Phase 9.2 Export Pro: Resolution matrix (12 even pairs), bitrate/audio_bitrate, estimated_bytes, and WAV header.
+fn export_pro() {
+    let expected = [
+        (Aspect::Wide, (1280, 720), (1920, 1080), (3840, 2160)),
+        (Aspect::Tall, (720, 1280), (1080, 1920), (2160, 3840)),
+        (Aspect::Square, (720, 720), (1080, 1080), (2160, 2160)),
+        (Aspect::Portrait, (720, 900), (1080, 1350), (2160, 2700)),
+    ];
+    for (aspect, sd, hd, uhd) in expected {
+        assert_eq!(aspect.size_for(Resolution::Sd720), sd);
+        assert_eq!(aspect.size_for(Resolution::Hd1080), hd);
+        assert_eq!(aspect.size_for(Resolution::Uhd4k), uhd);
+        assert_eq!(aspect.size(false), sd);
+        assert_eq!(aspect.size(true), hd);
+        for (w, h) in [sd, hd, uhd] {
+            assert!(w % 2 == 0 && h % 2 == 0, "{:?} {}x{} must be even", aspect, w, h);
+        }
+    }
+
+    let h264 = ExportOpts::DEFAULT;
+    let hevc = ExportOpts { bitrate: 0, mode: ExportMode::Video(VideoCodec::Hevc) };
+    let custom = ExportOpts { bitrate: 25_000_000, mode: ExportMode::Video(VideoCodec::H264) };
+    let wav = ExportOpts { bitrate: 0, mode: ExportMode::AudioOnly(AudioFormat::Wav) };
+    let m4a = ExportOpts { bitrate: 0, mode: ExportMode::AudioOnly(AudioFormat::M4a) };
+    let mp3 = ExportOpts { bitrate: 0, mode: ExportMode::AudioOnly(AudioFormat::Mp3) };
+
+    assert_eq!(Size { w: 1280, h: 720, fps: 30 }.effective_bitrate(h264), 6_000_000);
+    assert_eq!(Size { w: 1280, h: 720, fps: 60 }.effective_bitrate(h264), 9_000_000);
+    assert_eq!(Size { w: 1920, h: 1080, fps: 30 }.effective_bitrate(h264), 12_000_000);
+    assert_eq!(Size { w: 1920, h: 1080, fps: 60 }.effective_bitrate(h264), 18_000_000);
+    assert_eq!(Size { w: 3840, h: 2160, fps: 30 }.effective_bitrate(h264), 40_000_000);
+    assert_eq!(Size { w: 3840, h: 2160, fps: 60 }.effective_bitrate(h264), 60_000_000);
+    assert_eq!(Size { w: 3840, h: 2160, fps: 24 }.effective_bitrate(hevc), 35_000_000);
+    assert_eq!(Size { w: 3840, h: 2160, fps: 50 }.effective_bitrate(hevc), 50_000_000);
+    assert_eq!(Size { w: 2160, h: 3840, fps: 30 }.effective_bitrate(hevc), 35_000_000);
+    assert_eq!(Size { w: 3840, h: 2160, fps: 30 }.effective_bitrate(custom), 25_000_000);
+    assert_eq!(Size { w: 1920, h: 1080, fps: 30 }.effective_bitrate(wav), 0);
+    assert_eq!(Size { w: 1920, h: 1080, fps: 30 }.effective_bitrate(m4a), 0);
+    assert_eq!(Size { w: 1920, h: 1080, fps: 30 }.effective_bitrate(mp3), 0);
+
+    let s = Size { w: 1920, h: 1080, fps: 30 };
+    assert_eq!(s.audio_bitrate(h264), 192_000);
+    assert_eq!(s.audio_bitrate(m4a), 192_000);
+    assert_eq!(s.audio_bitrate(mp3), 192_000);
+    assert_eq!(s.audio_bitrate(wav), 1_536_000);
+
+    let ten_sec = 10 * 10_000_000i64;
+    assert_eq!(s.estimated_bytes(h264, 0), 0);
+    assert_eq!(s.estimated_bytes(h264, -100), 0);
+    assert_eq!(s.estimated_bytes(h264, ten_sec), (12_000_000 + 192_000) * 10 / 8);
+    assert_eq!(s.estimated_bytes(wav, ten_sec), 1_536_000 * 10 / 8);
+    assert_eq!(s.estimated_bytes(m4a, ten_sec), 192_000 * 10 / 8);
+
+    // 44-byte RIFF/WAVE header for 48 kHz stereo pcm_s16le
+    let data_len = 48_000u32 * 4; // 1 second
+    let hdr = wav_header(data_len);
+    assert_eq!(&hdr[0..4], b"RIFF");
+    assert_eq!(u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]), 36 + data_len);
+    assert_eq!(&hdr[8..12], b"WAVE");
+    assert_eq!(&hdr[12..16], b"fmt ");
+    assert_eq!(u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]), 16);
+    assert_eq!(u16::from_le_bytes([hdr[20], hdr[21]]), 1);
+    assert_eq!(u16::from_le_bytes([hdr[22], hdr[23]]), 2);
+    assert_eq!(u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]), 48_000);
+    assert_eq!(u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]), 192_000);
+    assert_eq!(u16::from_le_bytes([hdr[32], hdr[33]]), 4);
+    assert_eq!(u16::from_le_bytes([hdr[34], hdr[35]]), 16);
+    assert_eq!(&hdr[36..40], b"data");
+    assert_eq!(u32::from_le_bytes([hdr[40], hdr[41], hdr[42], hdr[43]]), data_len);
+}
+
 fn main() {
     caption_lines();
     lanes();
@@ -1112,6 +1189,7 @@ fn main() {
     fx_logic();
     beat_detection();
     styled_titles();
+    export_pro();
     joins();
     paths();
     times();

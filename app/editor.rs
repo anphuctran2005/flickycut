@@ -5,7 +5,7 @@ use crate::cache::Cache;
 use crate::canvas::*;
 use crate::caption;
 use crate::caption::Captions;
-use crate::export::{Export, Outcome, Size};
+use crate::export::{AudioFormat, Export, ExportMode, ExportOpts, Outcome, Size, VideoCodec};
 use crate::fonts;
 use crate::fonts::FontFetch;
 use crate::lang;
@@ -16,7 +16,7 @@ use crate::motion::{Anim, AnimGroup, AnimKind, Ease, FxGroup, FxKind, Values, Vi
 use crate::platform;
 use crate::platform::{Event, Lines, Quad};
 use crate::player::{Player, SECOND};
-use crate::project::{joined, Aspect, Project};
+use crate::project::{joined, Aspect, Project, Resolution};
 use crate::recent;
 use crate::recent::Recent;
 use crate::reverse;
@@ -142,7 +142,7 @@ enum Pick { Clip(u32), Layer(u32), Sound(u32), Title(u32) }
 #[derive(Clone)]
 enum Copied { Clip(Clip), Layer(Layer), Sound(Sound), Title(Title) }
 #[derive(Clone, Copy, PartialEq)]
-enum Dialog { None, Options, Exporting, Captions, Reversing }
+enum Dialog { None, Options, Exporting, ExportDone, Captions, Reversing }
 /// What to do with a file once it has been looked into.
 #[derive(Clone, Copy)]
 /// A file with only sound goes under the clips at `time`, others before clip `at`.
@@ -235,6 +235,10 @@ pub struct Editor {
     next_tag: u64,
     dialog: Dialog,
     size: Size,
+    export_opts: ExportOpts,
+    export_caps: u32,
+    export_bit_drag: bool,
+    export_done: Option<(String, u64, bool)>,
     export: Option<Export>,
     captions: Option<Captions>,
     /// Active background video reverse job: `(clip_index, clip_id, worker)`.
@@ -274,7 +278,7 @@ impl Editor {
             screen: Screen::Intro, intro_start: Instant::now(), logo_tex: 0, recents, home_scroll: 0.0,
             sticker_tab: StickerTab::Builtin, sticker_scroll: 0.0, sticker_tex: [0; 16], sticker_fetch: None, recording: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
-            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, reversing: None, replacing: false, folder: dir,
+            waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export_opts: ExportOpts::DEFAULT, export_caps: 0, export_bit_drag: false, export_done: None, export: None, captions: None, reversing: None, replacing: false, folder: dir,
             toast: None, recovery, recovery_lock: Arc::new(Mutex::new(())), recovery_gen: Arc::new(AtomicU64::new(0)), language, changed: None, recovered: 0, heading: String::new(), last_click: None, shortcuts: false, quit: false,
         }
     }
@@ -1255,7 +1259,8 @@ impl Editor {
             return;
         }
         if self.dialog != Dialog::None {
-            if code == 0x1B && self.dialog == Dialog::Options { self.dialog = Dialog::None; }
+            if code == 0x1B && self.dialog == Dialog::Options { self.dialog = Dialog::None; self.export_bit_drag = false; }
+            if (code == 0x1B || code == 0x0D) && self.dialog == Dialog::ExportDone { self.dialog = Dialog::None; self.export_done = None; }
             if code == 0x1B { if let Some(c) = &self.captions { c.cancel(); } }
             return;
         }
@@ -1301,27 +1306,49 @@ impl Editor {
             if let Some(m) = self.project.find(c.media) { if m.missing { self.say(tr("Có đoạn nhạc bị thiếu file. Hãy tìm lại file trước khi xuất", "The file of some music is missing. Find it before you export")); return; } }
         }
         self.player.set_playing(false);
+        self.export_caps = platform::export_caps();
+        self.export_bit_drag = false;
+        self.export_done = None;
+        let hevc_ok = (self.export_caps & (platform::CAP_HEVC_HW | platform::CAP_HEVC_SW)) != 0;
+        if !hevc_ok && matches!(self.export_opts.mode, ExportMode::Video(VideoCodec::Hevc)) {
+            self.export_opts.mode = ExportMode::Video(VideoCodec::H264);
+        }
+        let mp3_ok = (self.export_caps & platform::CAP_MP3_ENC) != 0;
+        if !mp3_ok && matches!(self.export_opts.mode, ExportMode::AudioOnly(AudioFormat::Mp3)) {
+            self.export_opts.mode = ExportMode::AudioOnly(AudioFormat::M4a);
+        }
         self.shape();
         self.dialog = Dialog::Options;
     }
-    /// Turns the exported picture the way the project's frame is.
+    /// Turns the exported picture the way the project's frame is, preserving 720p/1080p/4K tier.
     fn shape(&mut self) {
-        let hd = self.size.w.min(self.size.h) >= 1080;
-        let (w, h) = self.project.aspect().size(hd);
+        let res = size_res(self.size);
+        let (w, h) = self.project.aspect().size_for(res);
         self.size.w = w;
         self.size.h = h;
     }
     fn start_export(&mut self) {
-        let path = match platform::save_dialog(platform::MP4, &format!("{}.mp4", self.name())) { Some(p) => p, None => return };
+        let ext = export_ext(self.export_opts.mode);
+        let mut path = match platform::save_dialog(platform::MP4, &format!("{}.{}", self.name(), ext)) { Some(p) => p, None => return };
+        if !matches!(self.export_opts.mode, ExportMode::Video(_)) {
+            let lower = path.to_lowercase();
+            let want = format!(".{}", ext);
+            if !lower.ends_with(&want) {
+                if lower.ends_with(".mp4") { path.truncate(path.len() - 4); }
+                path.push_str(&want);
+            }
+        }
         for m in self.project.media.iter() {
             if m.path.to_lowercase() == path.to_lowercase() { platform::tell(tr("Đây là một file đang dùng trong project. Hãy chọn tên khác.", "The project uses this file. Please choose another name.")); return; }
         }
+        self.export_bit_drag = false;
         self.export_to(&path);
     }
     pub fn export_to(&mut self, path: &str) {
         self.shape();
         self.stop_lights(); // there is only one encoder
-        self.export = Some(Export::start(plan(&self.project), music(&self.project), captions(&self.project), path, self.size));
+        self.export_done = None;
+        self.export = Some(Export::start_pro(plan(&self.project), music(&self.project), captions(&self.project), path, self.size, self.export_opts));
         self.dialog = Dialog::Exporting;
     }
     /// Makes captions from what the clips say, or if they are silent, from what the music does: it may be a voice.
@@ -1393,12 +1420,26 @@ impl Editor {
         if let Some((s, t)) = &self.toast { if t.elapsed().as_millis() > 2500.max(s.chars().count() as u128 * 70) { self.toast = None; dirty = true; } }
         let outcome = match &self.export { Some(e) => { dirty = true; e.outcome() } None => Outcome::Running };
         if outcome != Outcome::Running {
+            let done_info = self.export.as_ref().map(|e| (e.out_path(), e.elapsed_ms(), e.codec_fallback()));
             self.export = None;
-            self.dialog = Dialog::None;
             match outcome {
-                Outcome::Done => self.say(tr("Đã xuất xong", "The video is exported")),
-                Outcome::Cancelled => self.say(tr("Đã hủy xuất", "The export was cancelled")),
-                Outcome::Failed(why) => platform::tell(&format!("{}: {}", tr("Xuất không thành công", "The export failed"), why)),
+                Outcome::Done => {
+                    if let Some(info) = done_info {
+                        self.export_done = Some(info);
+                        self.dialog = Dialog::ExportDone;
+                    } else {
+                        self.dialog = Dialog::None;
+                    }
+                    self.say(tr("Đã xuất xong", "Export complete"));
+                }
+                Outcome::Cancelled => {
+                    self.dialog = Dialog::None;
+                    self.say(tr("Đã hủy xuất", "The export was cancelled"));
+                }
+                Outcome::Failed(why) => {
+                    self.dialog = Dialog::None;
+                    platform::tell(&format!("{}: {}", tr("Xuất không thành công", "The export failed"), why));
+                }
                 Outcome::Running => {}
             }
         }
@@ -3894,42 +3935,259 @@ impl Editor {
         let a = self.canvas.anim_from(0xD1A1_0001, 0.0, 1.0, 16.0);
         self.canvas.rect(Rect::new(0.0, 0.0, w, h), with_alpha(0xA800_0000, a), 0.0);
         let slide = (1.0 - a) * 12.0 * k;
-        let r = Rect::new(w / 2.0 - 190.0 * k, h / 2.0 - 142.0 * k + slide, 380.0 * k, 284.0 * k);
-        self.canvas.box_border(r, PANEL, BORDER, 12.0 * k);
-        let at = |x: f32, y: f32, w: f32| Rect::new(r.x + x * k, r.y + y * k, w * k, 34.0 * k);
         if self.dialog == Dialog::Options {
-            self.canvas.label(tr("Xuất video", "Export the video"), 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
-            self.canvas.label(tr("Độ phân giải", "Resolution"), 13.0, r.x + 24.0 * k, r.y + 83.0 * k, 110.0 * k, DIM);
-            let (asp, fast) = (self.project.aspect(), self.size.fps == 60);
-            let hd = self.size.w.min(self.size.h) >= 1080;
-            if self.canvas.button(at(136.0, 66.0, 104.0), "1080p", "", true, hd) { let (sw, sh) = asp.size(true); self.size.w = sw; self.size.h = sh; }
-            if self.canvas.button(at(248.0, 66.0, 104.0), "720p", "", true, !hd) { let (sw, sh) = asp.size(false); self.size.w = sw; self.size.h = sh; }
-            self.canvas.label(tr("Khung/giây", "Frames/s"), 13.0, r.x + 24.0 * k, r.y + 127.0 * k, 110.0 * k, DIM);
-            if self.canvas.button(at(136.0, 110.0, 104.0), "30", "", true, !fast) { self.size.fps = 30; }
-            if self.canvas.button(at(248.0, 110.0, 104.0), "60", "", true, fast) { self.size.fps = 60; }
-            self.canvas.label(tr("Khung hình", "Shape"), 13.0, r.x + 24.0 * k, r.y + 171.0 * k, 110.0 * k, DIM);
-            for (i, a) in Aspect::ALL.iter().enumerate() {
-                if self.canvas.button(at(136.0 + i as f32 * 55.0, 154.0, 51.0), a.id(), "", true, asp == *a) {
-                    self.project.set_aspect(*a);
-                    let (sw, sh) = a.size(hd);
-                    self.size.w = sw; self.size.h = sh;
-                }
+            let (pw, ph) = (456.0 * k, 412.0 * k);
+            let r = Rect::new((w - pw) / 2.0, (h - ph) / 2.0 + slide, pw, ph);
+            self.canvas.box_border(r, PANEL, BORDER, 12.0 * k);
+            let at = |x: f32, y: f32, bw: f32| Rect::new(r.x + x * k, r.y + y * k, bw * k, 30.0 * k);
+            let dur_ticks = self.project.track.duration();
+            let dur_100ns = to_100ns(dur_ticks);
+            let est = self.size.estimated_bytes(self.export_opts, dur_100ns);
+            let est_s = format_bytes(est);
+
+            self.canvas.label(tr("Xuất dự án", "Export project"), 17.0, r.x + 24.0 * k, r.y + 28.0 * k, 240.0 * k, TEXT);
+            let badge_w = (self.canvas.width(&est_s, 12.0) + 18.0 * k).max(74.0 * k);
+            let badge = Rect::new(r.x + pw - 24.0 * k - badge_w, r.y + 15.0 * k, badge_w, 24.0 * k);
+            self.canvas.box_border(badge, CARD, BORDER, 12.0 * k);
+            self.canvas.centered(&est_s, 12.0, badge, ACCENT);
+            self.canvas.tip(badge, tr("Dung lượng file ước tính", "Estimated file size"));
+
+            let is_video = matches!(self.export_opts.mode, ExportMode::Video(_));
+            self.canvas.label(tr("Chế độ", "Mode"), 12.5, r.x + 24.0 * k, r.y + 71.0 * k, 102.0 * k, DIM);
+            if self.canvas.button(at(132.0, 56.0, 146.0), "Video (MP4)", "", true, is_video) && !is_video {
+                self.export_opts.mode = ExportMode::Video(VideoCodec::H264);
+                self.export_bit_drag = false;
             }
-            if self.canvas.button(at(136.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) { self.dialog = Dialog::None; }
-            if self.canvas.button(at(248.0, 226.0, 104.0), tr("Xuất…", "Export…"), "", true, true) { self.start_export(); }
+            if self.canvas.button(at(286.0, 56.0, 146.0), tr("Chỉ âm thanh", "Audio only"), "", true, !is_video) && is_video {
+                self.export_opts.mode = ExportMode::AudioOnly(AudioFormat::Wav);
+                self.export_bit_drag = false;
+            }
+
+            if let ExportMode::Video(codec) = self.export_opts.mode {
+                let asp = self.project.aspect();
+                let res = size_res(self.size);
+                self.canvas.label(tr("Độ phân giải", "Resolution"), 12.5, r.x + 24.0 * k, r.y + 111.0 * k, 102.0 * k, DIM);
+                for (i, (label, tier)) in [("720p", Resolution::Sd720), ("1080p", Resolution::Hd1080), ("4K", Resolution::Uhd4k)].iter().enumerate() {
+                    if self.canvas.button(at(132.0 + i as f32 * 102.0, 96.0, 96.0), label, "", true, res == *tier) {
+                        let (sw, sh) = asp.size_for(*tier);
+                        self.size.w = sw;
+                        self.size.h = sh;
+                    }
+                }
+
+                self.canvas.label(tr("Khung/giây", "FPS"), 12.5, r.x + 24.0 * k, r.y + 149.0 * k, 102.0 * k, DIM);
+                for (i, &fps) in [24u32, 25, 30, 50, 60].iter().enumerate() {
+                    let s = fps.to_string();
+                    if self.canvas.button(at(132.0 + i as f32 * 61.0, 134.0, 56.0), &s, "", true, self.size.fps == fps) {
+                        self.size.fps = fps;
+                    }
+                }
+
+                self.canvas.label(tr("Khung hình", "Shape"), 12.5, r.x + 24.0 * k, r.y + 187.0 * k, 102.0 * k, DIM);
+                for (i, a) in Aspect::ALL.iter().enumerate() {
+                    if self.canvas.button(at(132.0 + i as f32 * 76.5, 172.0, 70.5), a.id(), "", true, asp == *a) {
+                        self.project.set_aspect(*a);
+                        let (sw, sh) = a.size_for(res);
+                        self.size.w = sw;
+                        self.size.h = sh;
+                    }
+                }
+
+                let hevc_hw = (self.export_caps & platform::CAP_HEVC_HW) != 0;
+                let hevc_sw = (self.export_caps & platform::CAP_HEVC_SW) != 0;
+                let hevc_ok = hevc_hw || hevc_sw;
+                let hevc_label = if hevc_hw { "HEVC" } else if hevc_sw { "HEVC (CPU)" } else { "HEVC" };
+                let hevc_tip = if hevc_hw {
+                    tr("H.265 phần cứng — gọn nhẹ hơn cho 4K", "Hardware H.265 — smaller files for 4K")
+                } else if hevc_sw {
+                    tr("H.265 bằng CPU (sẽ chậm hơn GPU)", "Software H.265 on CPU (slower than GPU)")
+                } else {
+                    tr("Máy này chưa hỗ trợ bộ mã hóa HEVC", "HEVC encoder unavailable on this PC")
+                };
+                self.canvas.label("Codec", 12.5, r.x + 24.0 * k, r.y + 225.0 * k, 102.0 * k, DIM);
+                if self.canvas.button(at(132.0, 210.0, 146.0), "H.264", tr("Tương thích rộng trên mọi thiết bị", "Widest compatibility across devices"), true, codec == VideoCodec::H264) {
+                    self.export_opts.mode = ExportMode::Video(VideoCodec::H264);
+                }
+                if self.canvas.button(at(286.0, 210.0, 146.0), hevc_label, hevc_tip, hevc_ok, codec == VideoCodec::Hevc) {
+                    self.export_opts.mode = ExportMode::Video(VideoCodec::Hevc);
+                }
+
+                let auto_bps = self.size.effective_bitrate(ExportOpts { bitrate: 0, mode: self.export_opts.mode });
+                let eco_bps = ((auto_bps as u64 * 6 / 10) / 1_000_000).clamp(2, 120) as u32 * 1_000_000;
+                let bal_bps = ((auto_bps as u64) / 1_000_000).clamp(2, 120) as u32 * 1_000_000;
+                let hi_bps = ((auto_bps as u64 * 16 / 10) / 1_000_000).clamp(2, 120) as u32 * 1_000_000;
+                let cur_bps = self.export_opts.bitrate;
+                self.canvas.label(tr("Chất lượng", "Quality"), 12.5, r.x + 24.0 * k, r.y + 263.0 * k, 102.0 * k, DIM);
+                let presets: [(&str, u32); 4] = [
+                    (tr("Tự động", "Auto"), 0),
+                    (tr("Tiết kiệm", "Small"), eco_bps),
+                    (tr("Cân bằng", "Balanced"), bal_bps),
+                    (tr("Cao", "High"), hi_bps),
+                ];
+                for (i, (label, bps)) in presets.iter().enumerate() {
+                    if self.canvas.button(at(132.0 + i as f32 * 76.5, 248.0, 70.5), label, "", true, cur_bps == *bps) {
+                        self.export_opts.bitrate = *bps;
+                    }
+                }
+
+                // Bitrate slider (2..=120 Mbps, wheel ±2 Mbps, double-click resets to Auto)
+                let eff_mbps = (self.size.effective_bitrate(self.export_opts) / 1_000_000).clamp(2, 120);
+                let bit_label = if cur_bps == 0 {
+                    format!("Auto ({} Mbps)", eff_mbps)
+                } else {
+                    format!("{} Mbps", eff_mbps)
+                };
+                self.canvas.label("Bitrate", 12.5, r.x + 24.0 * k, r.y + 303.0 * k, 102.0 * k, DIM);
+                let track = Rect::new(r.x + 132.0 * k, r.y + 300.0 * k, 198.0 * k, 6.0 * k);
+                let hit = Rect::new(track.x - 6.0 * k, track.y - 12.0 * k, track.w + 12.0 * k, 30.0 * k);
+                if self.canvas.over(hit) {
+                    self.canvas.cursor = 2;
+                    self.canvas.tip(hit, tr("Kéo chỉnh 2–120 Mbps · Cuộn ±2 · 2× click: Tự động", "Drag 2–120 Mbps · Scroll ±2 · 2× click: Auto"));
+                    if self.canvas.wheel != 0.0 {
+                        let step = if self.canvas.wheel > 0.0 { 2i32 } else { -2i32 };
+                        let next = (eff_mbps as i32 + step).clamp(2, 120) as u32;
+                        self.export_opts.bitrate = next * 1_000_000;
+                    }
+                    if self.canvas.double_click {
+                        self.export_opts.bitrate = 0;
+                    }
+                }
+                if self.canvas.pressed && self.canvas.over(hit) { self.export_bit_drag = true; }
+                if !self.canvas.held { self.export_bit_drag = false; }
+                if self.export_bit_drag {
+                    let t = ((self.canvas.mx - track.x) / track.w).clamp(0.0, 1.0);
+                    let mbps = (2.0 + t * 118.0).round() as u32;
+                    self.export_opts.bitrate = mbps.clamp(2, 120) * 1_000_000;
+                }
+                let eff_mbps = (self.size.effective_bitrate(self.export_opts) / 1_000_000).clamp(2, 120);
+                let t = (eff_mbps.saturating_sub(2) as f32 / 118.0).clamp(0.0, 1.0);
+                self.canvas.rect(track, RAISED, 3.0 * k);
+                self.canvas.rect(Rect::new(track.x, track.y, track.w * t, track.h), ACCENT, 3.0 * k);
+                let knob = Rect::new(track.x + track.w * t - 7.0 * k, track.y - 4.0 * k, 14.0 * k, 14.0 * k);
+                self.canvas.box_border(knob, if self.export_bit_drag || self.canvas.over(hit) { ACCENT_HI } else { TEXT }, BACK, 7.0 * k);
+                self.canvas.label(&bit_label, 12.0, r.x + 340.0 * k, r.y + 303.0 * k, 96.0 * k, TEXT);
+
+                let summary = if !hevc_ok {
+                    format!("{}×{} · {} fps · {}", self.size.w, self.size.h, self.size.fps, tr("HEVC không khả dụng trên máy này", "HEVC unavailable on this PC"))
+                } else {
+                    format!("{}×{} · {} fps · {} · {}", self.size.w, self.size.h, self.size.fps, if codec == VideoCodec::Hevc { hevc_label } else { "H.264" }, est_s)
+                };
+                self.canvas.label(&summary, 11.5, r.x + 24.0 * k, r.y + 334.0 * k, pw - 48.0 * k, DIM);
+            } else if let ExportMode::AudioOnly(fmt) = self.export_opts.mode {
+                let mp3_ok = (self.export_caps & platform::CAP_MP3_ENC) != 0;
+                self.canvas.label(tr("Định dạng", "Format"), 12.5, r.x + 24.0 * k, r.y + 123.0 * k, 102.0 * k, DIM);
+                if self.canvas.button(at(132.0, 108.0, 96.0), "WAV", tr("Không nén PCM 16-bit, ghi thuần Rust", "Lossless 16-bit PCM, pure Rust"), true, fmt == AudioFormat::Wav) {
+                    self.export_opts.mode = ExportMode::AudioOnly(AudioFormat::Wav);
+                }
+                if self.canvas.button(at(234.0, 108.0, 96.0), "M4A", tr("AAC 192 kbps gọn nhẹ, tương thích cao", "AAC 192 kbps, compact & widely supported"), true, fmt == AudioFormat::M4a) {
+                    self.export_opts.mode = ExportMode::AudioOnly(AudioFormat::M4a);
+                }
+                let mp3_tip = if mp3_ok { tr("MP3 192 kbps", "MP3 192 kbps") } else { tr("Máy này chưa có bộ mã hóa MP3 — hãy chọn M4A", "MP3 encoder unavailable — use M4A") };
+                if self.canvas.button(at(336.0, 108.0, 96.0), "MP3", mp3_tip, mp3_ok, fmt == AudioFormat::Mp3) {
+                    self.export_opts.mode = ExportMode::AudioOnly(AudioFormat::Mp3);
+                }
+
+                let info = Rect::new(r.x + 24.0 * k, r.y + 162.0 * k, pw - 48.0 * k, 122.0 * k);
+                self.canvas.box_border(info, CARD, BORDER, 8.0 * k);
+                let (title, detail) = match fmt {
+                    AudioFormat::Wav => (
+                        tr("WAV — PCM 16-bit · 48 kHz Stereo", "WAV — PCM 16-bit · 48 kHz Stereo"),
+                        tr("Không nén, ghi trực tiếp không qua GPU (rất nhanh)", "Uncompressed lossless, written directly without GPU"),
+                    ),
+                    AudioFormat::M4a => (
+                        tr("M4A — AAC 192 kbps · 48 kHz Stereo", "M4A — AAC 192 kbps · 48 kHz Stereo"),
+                        tr("Dung lượng nhỏ, phù hợp podcast và chia sẻ nhanh", "Compact size, great for podcasts and quick sharing"),
+                    ),
+                    AudioFormat::Mp3 => (
+                        tr("MP3 — 192 kbps · 48 kHz Stereo", "MP3 — 192 kbps · 48 kHz Stereo"),
+                        tr("Tương thích tốt với mọi trình phát nhạc cũ và mới", "Compatible with virtually all audio players"),
+                    ),
+                };
+                self.canvas.label(title, 13.0, info.x + 16.0 * k, info.y + 30.0 * k, info.w - 32.0 * k, TEXT);
+                self.canvas.label(detail, 11.5, info.x + 16.0 * k, info.y + 56.0 * k, info.w - 32.0 * k, DIM);
+                let meta = format!("{} {}  ·  {} {}", tr("Thời lượng:", "Duration:"), format_mmss((dur_100ns.max(0) / 10_000) as u64), tr("Ước tính:", "Est.:"), est_s);
+                self.canvas.label(&meta, 12.0, info.x + 16.0 * k, info.y + 92.0 * k, info.w - 32.0 * k, ACCENT);
+                self.canvas.label(tr("Bỏ qua giải mã hình ảnh để xuất nhanh tối đa.", "Skips video decoding for maximum speed."), 11.5, r.x + 24.0 * k, r.y + 318.0 * k, pw - 48.0 * k, DIM);
+            }
+
+            let btn_y = 358.0;
+            self.canvas.line((r.x + 24.0 * k, r.y + (btn_y - 14.0) * k), (r.x + pw - 24.0 * k, r.y + (btn_y - 14.0) * k), k, BORDER);
+            self.canvas.label(if is_video { tr("Xuất nguyên tử (.part → file)", "Atomic write (.part → file)") } else { tr("Chỉ xuất âm thanh từ timeline", "Exports timeline audio only") }, 11.0, r.x + 24.0 * k, r.y + (btn_y + 15.0) * k, 196.0 * k, DIM);
+            if self.canvas.button(at(222.0, btn_y, 98.0), tr("Hủy", "Cancel"), "", true, false) {
+                self.dialog = Dialog::None;
+                self.export_bit_drag = false;
+            }
+            if self.canvas.button(at(328.0, btn_y, 104.0), tr("Xuất…", "Export…"), "", true, true) {
+                self.start_export();
+            }
+        } else if self.dialog == Dialog::ExportDone {
+            let (pw, ph) = (420.0 * k, 242.0 * k);
+            let r = Rect::new((w - pw) / 2.0, (h - ph) / 2.0 + slide, pw, ph);
+            self.canvas.box_border(r, PANEL, BORDER, 12.0 * k);
+            let at = |x: f32, y: f32, bw: f32| Rect::new(r.x + x * k, r.y + y * k, bw * k, 34.0 * k);
+            let (out_path, elapsed_ms, fallback) = match &self.export_done {
+                Some((p, ms, fb)) => (p.clone(), *ms, *fb),
+                None => (String::new(), 0, false),
+            };
+            let file_name = out_path.rsplit(['\\', '/']).next().unwrap_or(&out_path);
+            self.canvas.rect(Rect::new(r.x + 24.0 * k, r.y + 26.0 * k, 10.0 * k, 10.0 * k), ACCENT, 5.0 * k);
+            self.canvas.label(tr("Đã xuất xong", "Export complete"), 17.0, r.x + 42.0 * k, r.y + 31.0 * k, pw - 66.0 * k, TEXT);
+            let time_s = format!("{} {}", tr("Thời gian xuất:", "Elapsed:"), format_mmss(elapsed_ms));
+            self.canvas.label(&time_s, 13.0, r.x + 24.0 * k, r.y + 78.0 * k, pw - 48.0 * k, ACCENT);
+            let box_r = Rect::new(r.x + 24.0 * k, r.y + 98.0 * k, pw - 48.0 * k, 36.0 * k);
+            self.canvas.box_border(box_r, CARD, BORDER, 6.0 * k);
+            self.canvas.label(file_name, 12.5, box_r.x + 12.0 * k, box_r.y + 18.0 * k, box_r.w - 24.0 * k, TEXT);
+            self.canvas.tip(box_r, &out_path);
+            if fallback {
+                self.canvas.label(tr("Không có HEVC → đã chuyển sang H.264", "HEVC unavailable → fell back to H.264"), 11.5, r.x + 24.0 * k, r.y + 154.0 * k, pw - 48.0 * k, WARN);
+            }
+            if self.canvas.button(at(154.0, 184.0, 104.0), tr("Đóng", "Close"), "", true, false) {
+                self.dialog = Dialog::None;
+                self.export_done = None;
+            }
+            if self.canvas.button(at(268.0, 184.0, 128.0), tr("Mở thư mục", "Open folder"), tr("Hiện file trong File Explorer", "Show file in File Explorer"), !out_path.is_empty(), true) {
+                platform::reveal_file(&out_path);
+            }
         } else {
-            let (part, hardware) = match &self.export { Some(e) => (e.part(), e.hardware()), None => (1.0, true) };
+            let (pw, ph) = (420.0 * k, 260.0 * k);
+            let r = Rect::new((w - pw) / 2.0, (h - ph) / 2.0 + slide, pw, ph);
+            self.canvas.box_border(r, PANEL, BORDER, 12.0 * k);
+            let at = |x: f32, y: f32, bw: f32| Rect::new(r.x + x * k, r.y + y * k, bw * k, 34.0 * k);
+            let (part, hardware, elapsed_ms, eta_ms, fallback) = match &self.export {
+                Some(e) => (e.part(), e.hardware(), e.elapsed_ms(), e.eta_ms(), e.codec_fallback()),
+                None => (1.0, true, 0, None, false),
+            };
             let (fetching, part) = match &self.captions { Some(c) => c.part(), None => (false, part) };
             let part = match &self.reversing { Some((_, _, r)) => r.part(), None => part };
-            self.canvas.label(if self.reversing.is_some() { tr("Đang tạo video tua ngược", "Reversing the clip") } else if fetching { tr("Đang tải bộ nhận dạng giọng nói", "Downloading speech recognition") } else if self.captions.is_some() { tr("Đang nghe để làm phụ đề", "Listening to make captions") }
-                else { tr("Đang xuất video", "Exporting the video") }, 17.0, r.x + 24.0 * k, r.y + 32.0 * k, r.w, TEXT);
-            let line = Rect::new(r.x + 24.0 * k, r.y + 90.0 * k, r.w - 48.0 * k, 10.0 * k);
+            let is_audio = !matches!(self.export_opts.mode, ExportMode::Video(_));
+            self.canvas.label(
+                if self.reversing.is_some() { tr("Đang tạo video tua ngược", "Reversing the clip") }
+                else if fetching { tr("Đang tải bộ nhận dạng giọng nói", "Downloading speech recognition") }
+                else if self.captions.is_some() { tr("Đang nghe để làm phụ đề", "Listening to make captions") }
+                else if is_audio { tr("Đang xuất âm thanh", "Exporting audio") }
+                else { tr("Đang xuất video", "Exporting the video") },
+                17.0, r.x + 24.0 * k, r.y + 32.0 * k, pw - 48.0 * k, TEXT,
+            );
+            let line = Rect::new(r.x + 24.0 * k, r.y + 88.0 * k, pw - 48.0 * k, 10.0 * k);
             self.canvas.rect(line, RAISED, 5.0 * k);
-            self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 5.0 * k);
-            let s = format!("{}%", (part * 100.0) as i32);
-            self.canvas.label(&s, 14.0, r.x + 24.0 * k, r.y + 122.0 * k, 80.0 * k, TEXT);
-            if !hardware { self.canvas.label(tr("Không dùng được GPU để nén, nên sẽ chậm hơn", "The GPU can't encode this, so it will be slower"), 12.0, r.x + 24.0 * k, r.y + 148.0 * k, r.w - 48.0 * k, DIM); }
-            if self.canvas.button(at(248.0, 226.0, 104.0), tr("Hủy", "Cancel"), "", true, false) {
+            self.canvas.rect(Rect::new(line.x, line.y, line.w * part.clamp(0.0, 1.0), line.h), ACCENT, 5.0 * k);
+            let s = format!("{}%", (part.clamp(0.0, 1.0) * 100.0) as i32);
+            self.canvas.label(&s, 14.0, r.x + 24.0 * k, r.y + 120.0 * k, 80.0 * k, TEXT);
+            if self.export.is_some() {
+                let timing = match eta_ms {
+                    Some(eta) => format!("{}  ·  ETA ~{}", format_mmss(elapsed_ms), format_mmss(eta)),
+                    None => format_mmss(elapsed_ms),
+                };
+                let tw = self.canvas.width(&timing, 12.5);
+                self.canvas.label(&timing, 12.5, r.x + pw - 24.0 * k - tw, r.y + 120.0 * k, pw - 120.0 * k, DIM);
+            }
+            if !hardware && !is_audio && self.export.is_some() {
+                self.canvas.label(tr("Không dùng được GPU để nén, nên sẽ chậm hơn", "The GPU can't encode this, so it will be slower"), 12.0, r.x + 24.0 * k, r.y + 148.0 * k, pw - 48.0 * k, DIM);
+            }
+            if fallback && self.export.is_some() {
+                self.canvas.label(tr("Không có HEVC → đã chuyển sang H.264", "HEVC unavailable → fell back to H.264"), 12.0, r.x + 24.0 * k, r.y + 170.0 * k, pw - 48.0 * k, WARN);
+            }
+            if self.canvas.button(at(292.0, 204.0, 104.0), tr("Hủy", "Cancel"), "", true, false) {
                 if let Some(e) = &self.export { e.cancel(); }
                 if let Some(c) = &self.captions { c.cancel(); }
                 if let Some((_, _, r)) = &self.reversing { r.cancel(); }
@@ -4085,3 +4343,38 @@ fn write_whole(path: &str, text: &str) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+fn size_res(size: Size) -> Resolution {
+    let min_side = size.w.min(size.h);
+    if min_side >= 2160 { Resolution::Uhd4k }
+    else if min_side >= 1080 { Resolution::Hd1080 }
+    else { Resolution::Sd720 }
+}
+
+fn export_ext(mode: ExportMode) -> &'static str {
+    match mode {
+        ExportMode::Video(_) => "mp4",
+        ExportMode::AudioOnly(AudioFormat::M4a) => "m4a",
+        ExportMode::AudioOnly(AudioFormat::Wav) => "wav",
+        ExportMode::AudioOnly(AudioFormat::Mp3) => "mp3",
+    }
+}
+
+fn format_mmss(ms: u64) -> String {
+    let total_s = ms / 1000;
+    let h = total_s / 3600;
+    let m = (total_s / 60) % 60;
+    let s = total_s % 60;
+    if h > 0 { format!("{}:{:02}:{:02}", h, m, s) } else { format!("{:02}:{:02}", m, s) }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("~{:.2} GB", bytes as f64 / 1_000_000_000.0)
+    } else if bytes >= 1_000_000 {
+        format!("~{:.1} MB", bytes as f64 / 1_000_000.0)
+    } else {
+        format!("~{} KB", (bytes + 500) / 1000)
+    }
+}
+

@@ -31,6 +31,10 @@ impl Media {
     }
 }
 
+/// Supported export resolutions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Resolution { Sd720, Hd1080, Uhd4k }
+
 /// Supported output frame aspect ratios.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Aspect { Wide, Tall, Square, Portrait }
@@ -39,13 +43,24 @@ impl Aspect {
     pub fn id(self) -> &'static str { match self { Self::Wide => "16:9", Self::Tall => "9:16", Self::Square => "1:1", Self::Portrait => "4:5" } }
     pub fn from_id(s: &str) -> Option<Aspect> { Self::ALL.into_iter().find(|a| a.id() == s) }
     pub fn ratio(self) -> (f32, f32) { match self { Self::Wide => (16.0, 9.0), Self::Tall => (9.0, 16.0), Self::Square => (1.0, 1.0), Self::Portrait => (4.0, 5.0) } }
-    pub fn size(self, hd: bool) -> (u32, u32) {
-        match (self, hd) {
-            (Self::Wide, true) => (1920, 1080), (Self::Wide, false) => (1280, 720),
-            (Self::Tall, true) => (1080, 1920), (Self::Tall, false) => (720, 1280),
-            (Self::Square, true) => (1080, 1080), (Self::Square, false) => (720, 720),
-            (Self::Portrait, true) => (1080, 1350), (Self::Portrait, false) => (720, 900),
+    pub fn size_for(self, res: Resolution) -> (u32, u32) {
+        match (self, res) {
+            (Self::Wide, Resolution::Sd720) => (1280, 720),
+            (Self::Wide, Resolution::Hd1080) => (1920, 1080),
+            (Self::Wide, Resolution::Uhd4k) => (3840, 2160),
+            (Self::Tall, Resolution::Sd720) => (720, 1280),
+            (Self::Tall, Resolution::Hd1080) => (1080, 1920),
+            (Self::Tall, Resolution::Uhd4k) => (2160, 3840),
+            (Self::Square, Resolution::Sd720) => (720, 720),
+            (Self::Square, Resolution::Hd1080) => (1080, 1080),
+            (Self::Square, Resolution::Uhd4k) => (2160, 2160),
+            (Self::Portrait, Resolution::Sd720) => (720, 900),
+            (Self::Portrait, Resolution::Hd1080) => (1080, 1350),
+            (Self::Portrait, Resolution::Uhd4k) => (2160, 2700),
         }
+    }
+    pub fn size(self, hd: bool) -> (u32, u32) {
+        self.size_for(if hd { Resolution::Hd1080 } else { Resolution::Sd720 })
     }
     pub fn next(self) -> Aspect { match self { Self::Wide => Self::Tall, Self::Tall => Self::Square, Self::Square => Self::Portrait, Self::Portrait => Self::Wide } }
 }

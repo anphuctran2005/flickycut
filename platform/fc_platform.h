@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 18
+#define FC_ABI 19
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -141,3 +141,19 @@ FC_API int32_t fc_export_video(const FcQuad* quads, size_t n, int64_t time, int6
 FC_API int32_t fc_export_audio(const float* data, uint32_t frames, int64_t time);
 FC_API int32_t fc_export_finish();
 FC_API void fc_export_abort();
+
+// --- Export Pro (ABI 19) ---
+enum { FC_CODEC_H264 = 0, FC_CODEC_HEVC = 1 };
+enum { FC_EXPORT_MP4 = 0, FC_EXPORT_M4A = 1, FC_EXPORT_WAV = 2, FC_EXPORT_MP3 = 3 };
+enum { FC_CAP_HEVC_HW = 1, FC_CAP_HEVC_SW = 2, FC_CAP_MP3_ENC = 4 };
+struct FcExportSpec {
+    uint32_t w, h, fps, bitrate;
+    uint32_t codec;         // FC_CODEC_*
+    uint32_t format;        // FC_EXPORT_*
+    uint32_t audio_bitrate; // bps (0 = default 192_000)
+    uint32_t keys;          // 0 = normal export, >0 = light proxy GOP
+};
+FC_API int32_t fc_export_caps(uint32_t* caps);
+FC_API int32_t fc_export_begin_ex(const char* path, size_t len, const FcExportSpec* spec, uint32_t* hardware);
+FC_API int32_t fc_reveal_file(const char* path, size_t len);
+

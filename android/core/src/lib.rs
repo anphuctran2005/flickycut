@@ -48,7 +48,7 @@ pub mod timeline;
 pub mod words;
 
 /// Matches `FC_ABI` in `platform/fc_platform.h`.
-pub const FC_ABI: i32 = 18;
+pub const FC_ABI: i32 = 19;
 
 /// Status codes matching `platform/fc_platform.h`.
 pub const FC_OK: i32 = 0;
@@ -88,7 +88,7 @@ fn get_last_error() -> String {
 // Pure C ABI (`fc_core_*`)
 // ---------------------------------------------------------------------------
 
-/// Returns the `FC_ABI` version implemented by this core library (18).
+/// Returns the `FC_ABI` version implemented by this core library (19).
 #[unsafe(no_mangle)]
 pub extern "C" fn fc_core_abi() -> i32 {
     FC_ABI
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn abi_version_matches_fc_platform_header() {
-        assert_eq!(fc_core_abi(), 18);
+        assert_eq!(fc_core_abi(), 19);
     }
 
     #[test]

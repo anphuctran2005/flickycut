@@ -287,3 +287,23 @@ FC_API void fc_window_size(uint32_t* w, uint32_t* h, float* scale) {
     *h = r.bottom;
     *scale = GetDpiForWindow(g_hwnd) / 96.0f;
 }
+FC_API int32_t fc_reveal_file(const char* path, size_t len) {
+    if (!path || !len) return fail("empty path", E_INVALIDARG);
+    std::wstring w = widen(path, len);
+    if (w.empty()) return fail("empty path", E_INVALIDARG);
+    for (wchar_t& c : w) if (c == L'/') c = L'\\';
+    std::wstring args = L"/select,\"" + w + L"\"";
+    std::wstring cmd = L"explorer.exe " + args;
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return FC_OK;
+    }
+    HINSTANCE r = ShellExecuteW(g_hwnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+    return (INT_PTR)r > 32 ? FC_OK : fail("explorer", HRESULT_FROM_WIN32(GetLastError()));
+}

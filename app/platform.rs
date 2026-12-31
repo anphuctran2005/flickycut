@@ -42,6 +42,31 @@ pub struct Info { pub duration: i64, pub w: u32, pub h: u32, pub fps_num: u32, p
 #[derive(Clone, Copy)]
 pub struct Memory { pub private_ws: u64, pub private_bytes: u64, pub vram: u64, pub free: u64 }
 
+pub const CAP_HEVC_HW: u32 = 1;
+pub const CAP_HEVC_SW: u32 = 2;
+pub const CAP_MP3_ENC: u32 = 4;
+
+pub const CODEC_H264: u32 = 0;
+pub const CODEC_HEVC: u32 = 1;
+
+pub const EXPORT_MP4: u32 = 0;
+pub const EXPORT_M4A: u32 = 1;
+pub const EXPORT_WAV: u32 = 2;
+pub const EXPORT_MP3: u32 = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ExportSpec {
+    pub w: u32,
+    pub h: u32,
+    pub fps: u32,
+    pub bitrate: u32,
+    pub codec: u32,
+    pub format: u32,
+    pub audio_bitrate: u32,
+    pub keys: u32,
+}
+
 #[link(name = "fc_platform")]
 unsafe extern "C" {
     fn fc_abi_version() -> u32;
@@ -72,7 +97,10 @@ unsafe extern "C" {
     fn fc_fx_apply(quads: *const Quad, n: usize, w: u32, h: u32, fx: *const Fx, fx_n: usize, tex: *mut u64) -> i32;
     fn fc_media_key_gap(media: u64, time: i64, gap: *mut i64) -> i32;
     fn fc_light_begin(path: *const u8, len: usize, w: u32, h: u32, fps: u32, bitrate: u32, keys: u32) -> i32;
+    fn fc_export_caps(caps: *mut u32) -> i32;
     fn fc_export_begin(path: *const u8, len: usize, w: u32, h: u32, fps: u32, bitrate: u32, hardware: *mut u32) -> i32;
+    fn fc_export_begin_ex(path: *const u8, len: usize, spec: *const ExportSpec, hardware: *mut u32) -> i32;
+    fn fc_reveal_file(path: *const u8, len: usize) -> i32;
     fn fc_export_video(quads: *const Quad, n: usize, time: i64, duration: i64) -> i32;
     fn fc_export_audio(data: *const f32, frames: u32, time: i64) -> i32;
     fn fc_export_finish() -> i32;
@@ -117,7 +145,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 18 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 19 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -238,11 +266,26 @@ pub fn fx_apply(quads: &[Quad], w: u32, h: u32, fx: &[Fx]) -> Option<u64> {
     let r = unsafe { fc_fx_apply(quads.as_ptr(), quads.len(), w, h, fx.as_ptr(), fx.len(), &mut t) };
     if r == 0 { Some(t) } else { None }
 }
+/// Queries optional encoder capabilities (`CAP_HEVC_HW`, `CAP_HEVC_SW`, `CAP_MP3_ENC`).
+pub fn export_caps() -> u32 {
+    let mut caps = 0u32;
+    unsafe { if fc_export_caps(&mut caps) == 0 { caps } else { 0 } }
+}
 /// Whether the encoder is the GPU's, or `None` if there is none.
 pub fn export_begin(path: &str, w: u32, h: u32, fps: u32, bitrate: u32) -> Option<bool> {
     let mut hw = 0u32;
     let r = unsafe { fc_export_begin(path.as_ptr(), path.len(), w, h, fps, bitrate, &mut hw) };
     if r == 0 { Some(hw == 1) } else { None }
+}
+/// Begins an extended export (H.264/HEVC MP4, M4A, or MP3) using `ExportSpec`.
+pub fn export_begin_ex(path: &str, spec: &ExportSpec) -> Result<bool, String> {
+    let mut hw = 0u32;
+    let r = unsafe { fc_export_begin_ex(path.as_ptr(), path.len(), spec as *const ExportSpec, &mut hw) };
+    if r == 0 { Ok(hw == 1) } else { Err(last_error()) }
+}
+/// Opens the folder containing `path` and selects the file in the OS file manager.
+pub fn reveal_file(path: &str) -> bool {
+    unsafe { fc_reveal_file(path.as_ptr(), path.len()) == 0 }
 }
 /// Begins a video without sound that has a key frame every `keys` frames. The rest is as for an export.
 pub fn light_begin(path: &str, w: u32, h: u32, fps: u32, bitrate: u32, keys: u32) -> bool {
