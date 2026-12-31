@@ -47,6 +47,22 @@ impl Stretch {
         self.made = vec![0.0; self.half * 2];
         self.given = self.half;
     }
+    /// Updates playback speed (percent, clamped to `25..=400`) without clearing `tail` or seeking `from`,
+    /// preserving continuity across grains during speed ramps.
+    pub fn set_speed(&mut self, speed: i64) {
+        let clamped = speed.clamp(25, 400);
+        let new_half = if clamped < 50 { 480 } else { 960 };
+        if clamped == self.speed && new_half == self.half { return; }
+        let cur_pos = self.origin + self.pieces * self.half as i64 * self.speed / 100;
+        self.speed = clamped;
+        if new_half != self.half {
+            self.half = new_half;
+            if self.tail.len() != new_half * 2 { self.tail.resize(new_half * 2, 0.0); }
+            if self.made.len() != new_half * 2 { self.made.resize(new_half * 2, 0.0); }
+            if self.given > new_half { self.given = new_half; }
+        }
+        self.origin = cur_pos - self.pieces * self.half as i64 * self.speed / 100;
+    }
     pub fn read<I: Input>(&mut self, from: &mut I, out: &mut Vec<f32>, at: usize, n: usize) {
         let mut done = 0;
         while done < n {

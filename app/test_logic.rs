@@ -5,6 +5,7 @@ mod beats;
 mod export;
 mod json;
 mod lang;
+mod lut;
 mod mixer;
 mod motion;
 mod mp3;
@@ -12,6 +13,7 @@ mod mp4;
 mod platform;
 mod player;
 mod project;
+mod ramp;
 mod recent;
 mod sequence;
 mod source;
@@ -220,7 +222,7 @@ fn layers() {
     // In the file: one with an id that a clip has, one over another, and one on a lane that there isn't are refused.
     let q = sample();
     let text = q.write("");
-    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 17"));
+    assert!(q.track.layers.len() == 2 && Project::read(&text).unwrap().track == q.track && text.contains("\"version\": 18"));
     let line = |i: usize| text[text.find("\"layers\"").unwrap()..].lines().nth(i + 1).unwrap().trim_end_matches(',').to_string();
     let l = q.track.layers[0].clone();
     let first = format!("\"id\": {},", l.clip.id);
@@ -228,7 +230,7 @@ fn layers() {
     assert!(Project::read(&text.replace(&line(0), &line(0).replace("\"lane\": 0", "\"lane\": 4"))).is_err());
     assert!(Project::read(&text.replace(&line(0), &format!("{},{}", line(0), line(0).replace(&first, "\"id\": 900,")))).is_err());
     // As version 8 wrote it, without them.
-    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 17", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
+    let old = text[..text.find("\"layers\"").unwrap()].replace("\"version\": 18", "\"version\": 8") + &text[text.find("\"music\"").unwrap()..];
     let old = Project::read(&old).unwrap();
     assert!(old.track.layers.is_empty() && old.track.clips == q.track.clips && old.track.titles == q.track.titles);
 }
@@ -585,9 +587,9 @@ fn keys() {
     assert!(v.valid() && v.moves(&PLACE) && !v.moves(&COLORS) && v.moments() == vec![TICKS, 2 * TICKS, 3 * TICKS]);
     let x = |t: i64| v.values(t)[0];
     assert!(x(0) == 0.0 && x(TICKS) == 0.0 && x(2 * TICKS) == 500.0 && x(3 * TICKS) == 1000.0 && x(9 * TICKS) == 1000.0 && (x(TICKS + TICKS / 1000) - 0.5).abs() < 1e-3);
-    assert!(v.values(TICKS * 3 / 2)[1..] == [5000.0, 100.0, 360.0, 100.0, 0.0, 0.0, 0.0, 0.0]);
+    assert!(v.values(TICKS * 3 / 2)[1..9] == [5000.0, 100.0, 360.0, 100.0, 0.0, 0.0, 0.0, 0.0]);
     assert!(View { keys: vec![Key { ease: Ease::Curve([34, 200, 64, 200]), ..key(4, 0, 0) }, key(4, 1, 100)], ..View::PLAIN }.values(TICKS / 2)[4] == 100.0); // no more than all of it
-    for bad in [vec![key(0, 2, 0), key(0, 1, 0)], vec![key(0, 1, 0), key(0, 1, 1)], vec![key(9, 1, 0)], vec![key(2, 1, 9)], vec![key(3, 1, 3601)], vec![key(0, -1, 0)], vec![Key { ease: Ease::Curve([101, 0, 0, 0]), ..key(0, 1, 0) }],
+    for bad in [vec![key(0, 2, 0), key(0, 1, 0)], vec![key(0, 1, 0), key(0, 1, 1)], vec![key(15, 1, 0)], vec![key(2, 1, 9)], vec![key(3, 1, 3601)], vec![key(0, -1, 0)], vec![Key { ease: Ease::Curve([101, 0, 0, 0]), ..key(0, 1, 0) }],
         vec![Key { ease: Ease::Curve([0, 201, 0, 0]), ..key(0, 1, 0) }], (0..MOST_KEYS as i64 + 1).map(|i| key(0, i, 0)).collect()] { assert!(!View { keys: bad, ..View::PLAIN }.valid()); }
 
     // What moves gets a key where it is changed, and the rest is changed for all of the clip.
@@ -644,7 +646,7 @@ fn poses() {
     for (from, to) in [("\"scale\": 1000", "\"scale\": 1001"), ("\"scale\": 1000", "\"scale\": 99999999999"), ("\"flip\": [true, false]", "\"flip\": [true]"), ("\"opacity\": 0, ", ""), ("[9500, 0, 0, 9500]", "[9500, 0, 1, 9500]")] {
         assert!(text.contains(from) && Project::read(&text.replacen(from, to, 1)).is_err());
     }
-    assert!(Project::read(&text.replace("\"version\": 17", "\"version\": 18")).is_err());
+    assert!(Project::read(&text.replace("\"version\": 18", "\"version\": 19")).is_err());
     // A picture: some seconds from the middle of its long time, so that both ends can be pulled; and no speed.
     let mut p = Project::new();
     let s = p.add_picture("b.jpg", 3000, 4000);
@@ -679,7 +681,7 @@ fn lanes() {
     for bad in ["\"lane\": 3", "\"lane\": -1", "\"x\": 1", "\"lane\": 1"] { assert!(Project::read(&text.replace("\"lane\": 2", bad)).is_err()); }
     // Before version 7 all of them were on one lane, and the file didn't say so.
     while p.track.titles.len() > 1 { let id = p.track.titles.last().unwrap().id; p.run(Edit::DeleteTitle { id }); }
-    let old = p.write("").replace("\"version\": 17", "\"version\": 6").replace(", \"lane\": 0", "");
+    let old = p.write("").replace("\"version\": 18", "\"version\": 6").replace(", \"lane\": 0", "");
     assert!(!old.contains("lane") && Project::read(&old).unwrap().track == p.track);
 }
 
@@ -877,7 +879,7 @@ fn fx_logic() {
     assert!(pj.run(Edit::SetJoins { joins: vec![(1, all_j), (2, all_j)] }));
     assert!(pj.track.clips[1].join == all_j && pj.track.clips[2].join == all_j);
     assert!(pj.undo() && pj.track == before);
-    let v12 = pj.write("").replace("\"version\": 17", "\"version\": 12");
+    let v12 = pj.write("").replace("\"version\": 18", "\"version\": 12");
     assert_eq!(Project::read(&v12).unwrap().track, pj.track);
 }
 
@@ -933,7 +935,7 @@ fn beat_detection() {
     let text = p.write("");
     assert!(text.contains("\"beats\": true"));
     assert_eq!(Project::read(&text).unwrap().track, p.track);
-    let v13 = text.replace("\"version\": 17", "\"version\": 13").replace(", \"beats\": true", "");
+    let v13 = text.replace("\"version\": 18", "\"version\": 13").replace(", \"beats\": true", "");
     assert!(!Project::read(&v13).unwrap().track.music[0].beats);
 }
 
@@ -955,7 +957,7 @@ fn styled_titles() {
     };
     assert!(p.run(Edit::SetTitle { title: styled.clone() }));
     let text = p.write("");
-    assert!(text.contains("\"version\": 17") && text.contains("\"font\": \"Georgia\"") && text.contains("\"bg_alpha\": 80"));
+    assert!(text.contains("\"version\": 18") && text.contains("\"font\": \"Georgia\"") && text.contains("\"bg_alpha\": 80"));
     assert_eq!(Project::read(&text).unwrap().track, p.track);
     // Validation rejects out-of-range fields.
     assert!(!p.run(Edit::SetTitle { title: Title { align: 3, ..styled.clone() } }));
@@ -964,7 +966,7 @@ fn styled_titles() {
     assert!(!p.run(Edit::SetTitle { title: Title { bg_alpha: 101, ..styled.clone() } }));
     assert!(Project::read(&text.replace("\"bg_alpha\": 80", "\"bg_alpha\": 120")).is_err());
     // Backward compatibility: version 14 project opens with default title style.
-    let v14 = plain.replace("\"version\": 17", "\"version\": 14");
+    let v14 = plain.replace("\"version\": 18", "\"version\": 14");
     let q = Project::read(&v14).unwrap();
     assert_eq!(q.track.titles[0], t);
 
@@ -982,7 +984,7 @@ fn styled_titles() {
     assert!(v16_text.contains("\"typewriter\"") && v16_text.contains("\"highlight\": 16766474") && v16_text.contains("\"words\":"));
     assert_eq!(Project::read(&v16_text).unwrap().track, p.track);
     assert!(!p.run(Edit::SetTitle { title: Title { enter: Some(Anim { kind: AnimKind::FadeOut, len: DEFAULT_ANIM }), ..anim_t.clone() } }));
-    let v15 = text.replace("\"version\": 17", "\"version\": 15");
+    let v15 = text.replace("\"version\": 18", "\"version\": 15");
     assert_eq!(Project::read(&v15).unwrap().track.titles[0].enter, None);
     // Active word byte range matches exact occurrence even with repeated words.
     let rep = "là một là hai";
@@ -1179,6 +1181,279 @@ fn export_pro() {
     assert_eq!(u32::from_le_bytes([hdr[40], hdr[41], hdr[42], hdr[43]]), data_len);
 }
 
+fn make_cube(size: u32, title: &str, domain_min: [f64; 3], domain_max: [f64; 3]) -> String {
+    let mut s = format!("# generated test cube\nTITLE \"{}\"\nLUT_3D_SIZE {}\n", title, size);
+    if domain_min != [0.0, 0.0, 0.0] || domain_max != [1.0, 1.0, 1.0] {
+        s.push_str(&format!("DOMAIN_MIN {} {} {}\n", domain_min[0], domain_min[1], domain_min[2]));
+        s.push_str(&format!("DOMAIN_MAX {} {} {}\n", domain_max[0], domain_max[1], domain_max[2]));
+    }
+    let denom = (size - 1) as f64;
+    for b in 0..size {
+        for g in 0..size {
+            for r in 0..size {
+                let rv = domain_min[0] + (r as f64 / denom) * (domain_max[0] - domain_min[0]);
+                let gv = domain_min[1] + (g as f64 / denom) * (domain_max[1] - domain_min[1]);
+                let bv = domain_min[2] + (b as f64 / denom) * (domain_max[2] - domain_min[2]);
+                s.push_str(&format!("{:.6} {:.6} {:.6}\n", rv, gv, bv));
+            }
+        }
+    }
+    s
+}
+
+fn lut_tests() {
+    // Valid sizes: 2, 17, 33 with comments, TITLE, and DOMAIN_MIN/DOMAIN_MAX.
+    for size in [2u32, 17, 33] {
+        let domain_min = if size == 17 { [0.0, -0.5, 0.1] } else { [0.0, 0.0, 0.0] };
+        let domain_max = if size == 17 { [2.0, 0.5, 0.9] } else { [1.0, 1.0, 1.0] };
+        let text = make_cube(size, &format!("Test {}", size), domain_min, domain_max);
+        let parsed = lut::parse_cube(&text).expect("valid cube must parse");
+        assert_eq!(parsed.size, size);
+        assert_eq!(parsed.title, format!("Test {}", size));
+        assert_eq!(parsed.rgba.len(), (size as usize).pow(3) * 4);
+        assert_eq!(&parsed.rgba[0..4], &[0, 0, 0, 255]);
+        let last = parsed.rgba.len() - 4;
+        assert_eq!(&parsed.rgba[last..last + 4], &[255, 255, 255, 255]);
+        // Check a mid-gradient red channel entry stays ordered.
+        let r1 = parsed.rgba[4];
+        assert!(r1 > 0 && (size == 2 || r1 < 255));
+    }
+
+    // Rejections: size > 65, size < 2, LUT_1D_SIZE, wrong entry count, NaN, oversized input.
+    assert!(lut::parse_cube("LUT_3D_SIZE 66\n").is_err());
+    assert!(lut::parse_cube("LUT_3D_SIZE 1\n").is_err());
+    assert!(lut::parse_cube("LUT_1D_SIZE 4\n0 0 0\n").is_err());
+    assert!(lut::parse_cube("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n").is_err());
+    assert!(lut::parse_cube(
+        "LUT_3D_SIZE 2\nNaN 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n"
+    ).is_err());
+    let oversized = " ".repeat(lut::MAX_CUBE_BYTES + 1);
+    assert!(lut::parse_cube(&oversized).is_err());
+
+    // bake_curves_rgba: identity for empty Grade, length 1024.
+    let g_default = lut::Grade::default();
+    assert!(g_default.is_default() && g_default.is_valid());
+    let id_lut = lut::bake_curves_rgba(&g_default);
+    assert_eq!(id_lut.len(), 1024);
+    for i in 0..256 {
+        assert_eq!(&id_lut[i * 4..i * 4 + 4], &[i as u8, i as u8, i as u8, i as u8]);
+    }
+
+    // Monotone S-curve on Master channel stays monotone in 0..=255.
+    let mut g_s = lut::Grade::default();
+    g_s.curves[0] = vec![(0, 0), (250, 120), (750, 880), (1000, 1000)];
+    assert!(g_s.is_valid() && !g_s.is_default());
+    let s_lut = lut::bake_curves_rgba(&g_s);
+    assert_eq!(s_lut.len(), 1024);
+    assert_eq!(s_lut[3], 0);
+    assert_eq!(s_lut[255 * 4 + 3], 255);
+    for i in 1..256 {
+        assert!(s_lut[i * 4 + 3] >= s_lut[(i - 1) * 4 + 3], "S-curve must be monotone at {}", i);
+        // R/G/B untouched (identity).
+        assert_eq!(s_lut[i * 4], i as u8);
+        assert_eq!(s_lut[i * 4 + 1], i as u8);
+        assert_eq!(s_lut[i * 4 + 2], i as u8);
+    }
+}
+
+fn ramp_and_stretch_tests() {
+    use ramp::{RampPoint, RampTable, SpeedRamp};
+
+    let good = SpeedRamp {
+        points: vec![
+            RampPoint { u: 0, speed: 50 },
+            RampPoint { u: 4000, speed: 200 },
+            RampPoint { u: 7000, speed: 25 },
+            RampPoint { u: 10000, speed: 400 },
+        ],
+        smooth: true,
+    };
+    assert!(good.is_valid());
+
+    // Invalid ramps: <2 points, wrong endpoints, non-increasing u, out-of-range speed.
+    assert!(!SpeedRamp { points: vec![RampPoint { u: 0, speed: 100 }], smooth: false }.is_valid());
+    assert!(!SpeedRamp { points: vec![RampPoint { u: 100, speed: 100 }, RampPoint { u: 10000, speed: 100 }], smooth: false }.is_valid());
+    assert!(!SpeedRamp { points: vec![RampPoint { u: 0, speed: 100 }, RampPoint { u: 9999, speed: 100 }], smooth: false }.is_valid());
+    assert!(!SpeedRamp { points: vec![RampPoint { u: 0, speed: 100 }, RampPoint { u: 5000, speed: 100 }, RampPoint { u: 5000, speed: 200 }, RampPoint { u: 10000, speed: 100 }], smooth: false }.is_valid());
+    assert!(!SpeedRamp { points: vec![RampPoint { u: 0, speed: 24 }, RampPoint { u: 10000, speed: 100 }], smooth: false }.is_valid());
+    assert!(!SpeedRamp { points: vec![RampPoint { u: 0, speed: 100 }, RampPoint { u: 10000, speed: 401 }], smooth: false }.is_valid());
+
+    let span = 10 * TICKS;
+    let tbl = RampTable::build(&good, span);
+    let out_len = tbl.timeline_len();
+    assert!(out_len > 0);
+    assert_eq!(tbl.file_at(0), 0);
+    assert_eq!(tbl.file_at(out_len), span);
+    assert_eq!(tbl.time_at(0), 0);
+    assert_eq!(tbl.time_at(span), out_len);
+
+    // Strict monotonicity and round-trip accuracy.
+    let steps = 50i64;
+    let mut prev_f = -1i64;
+    let mut prev_t = -1i64;
+    for i in 0..=steps {
+        let t_out = out_len * i / steps;
+        let f = tbl.file_at(t_out);
+        assert!(f > prev_f, "file_at must strictly increase: {} <= {}", f, prev_f);
+        prev_f = f;
+        let t_back = tbl.time_at(f);
+        let tol = out_len / 200 + 2;
+        assert!((t_back - t_out).abs() <= tol, "round-trip drift {} vs {}", t_back, t_out);
+
+        let t_src = span * i / steps;
+        let t_mapped = tbl.time_at(t_src);
+        assert!(t_mapped > prev_t, "time_at must strictly increase: {} <= {}", t_mapped, prev_t);
+        prev_t = t_mapped;
+        let spd = tbl.speed_at_file(t_src);
+        assert!((25..=400).contains(&spd), "speed_at_file {} out of bounds", spd);
+    }
+    assert!((25..=400).contains(&tbl.speed_at_file(-1000)));
+    assert!((25..=400).contains(&tbl.speed_at_file(span + 1000)));
+
+    // Stretch::set_speed across the 50% threshold without seeking or clearing buffer.
+    struct SineInput { pos: i64, seeks: usize }
+    impl stretch::Input for SineInput {
+        fn seek(&mut self, sample: i64) { self.pos = sample; self.seeks += 1; }
+        fn read(&mut self, out: &mut Vec<f32>, at: usize, n: usize) {
+            for i in 0..n {
+                let s = ((self.pos + i as i64) as f32 * 0.05).sin() * 0.5;
+                out[(at + i) * 2] = s;
+                out[(at + i) * 2 + 1] = s;
+            }
+            self.pos += n as i64;
+        }
+    }
+    let mut inp = SineInput { pos: 0, seeks: 0 };
+    let mut st = stretch::Stretch::new();
+    st.start(&mut inp, 0, 100);
+    assert_eq!(inp.seeks, 1);
+    let mut buf = vec![0.0f32; 2048 * 2];
+    st.read(&mut inp, &mut buf, 0, 512);
+    st.set_speed(40); // crosses below 50% (half: 960 -> 480)
+    assert_eq!(inp.seeks, 1);
+    st.read(&mut inp, &mut buf, 512, 512);
+    st.set_speed(200); // crosses back above 50% (half: 480 -> 960)
+    assert_eq!(inp.seeks, 1);
+    st.read(&mut inp, &mut buf, 1024, 512);
+    st.set_speed(5); // clamps to 25
+    st.read(&mut inp, &mut buf, 1536, 512);
+    assert_eq!(inp.seeks, 1);
+    assert!(buf.iter().all(|v| v.is_finite()));
+    let energy: f32 = buf.iter().map(|v| v * v).sum();
+    assert!(energy > 1.0, "expected continuous non-silent audio after set_speed transitions");
+}
+
+fn motion_mask_tests() {
+    assert_eq!(motion::PROPS, 15);
+    assert_eq!(motion::PLACE, [0, 1]);
+    assert_eq!(motion::POSE, [0, 1, 2, 3, 4]);
+    assert_eq!(motion::COLORS, [5, 6, 7, 8]);
+    assert_eq!(motion::MASK, [9, 10, 11, 12, 13, 14]);
+    let defaults = View::PLAIN.values(0);
+    assert_eq!(defaults[9], 5000.0);
+    assert_eq!(defaults[10], 5000.0);
+    assert_eq!(defaults[11], 3000.0);
+    assert_eq!(defaults[12], 3000.0);
+    assert_eq!(defaults[13], 0.0);
+    assert_eq!(defaults[14], 10.0);
+
+    let mut v = View::PLAIN;
+    v.keys.push(Key { prop: 9, at: 0, value: 5000 * motion::PARTS, ease: Ease::STRAIGHT });
+    v.keys.push(Key { prop: 14, at: TICKS, value: 50 * motion::PARTS, ease: Ease::STRAIGHT });
+    assert!(v.valid());
+    let vals = v.values(TICKS / 2);
+    assert_eq!(vals[9], 5000.0);
+    assert_eq!(vals[14], 50.0);
+
+    // Out-of-bounds mask feather (>100) must be rejected by View::valid().
+    let mut bad = View::PLAIN;
+    bad.keys.push(Key { prop: 14, at: 0, value: 101 * motion::PARTS, ease: Ease::STRAIGHT });
+    assert!(!bad.valid());
+}
+
+fn project_v18_tests() {
+    use project::{AdjustmentLayer, BlendMode, ChromaKey, ClipPro, LutRef, Mask, MaskKind};
+    use ramp::{RampPoint, SpeedRamp};
+
+    let mut p = Project::new();
+    p.media.push(project::Media {
+        id: 1,
+        path: String::from("C:\\video\\clip.mp4"),
+        duration: 10 * TICKS,
+        w: 1920,
+        h: 1080,
+        audio: true,
+        still: false,
+        missing: false,
+    });
+    p.track.clips.push(clip(1, 5));
+    p.track.layers.push(layer(2, 1, 3, 0));
+
+    let mut grade = lut::Grade::default();
+    grade.curves[0] = vec![(0, 0), (500, 620), (1000, 1000)];
+    grade.hsl[0] = [10, -20, 15];
+    grade.wheels[1] = [5, 0, -5, 10];
+
+    let pro = ClipPro {
+        blend: BlendMode::SoftLight,
+        mask: Some(Mask { kind: MaskKind::Circle, x: 4500, y: 5500, w: 3000, h: 2500, angle: 15, feather: 20, invert: true }),
+        chroma: Some(ChromaKey { color: 0x00AA44, similarity: 40, smoothness: 12, spill: 60 }),
+        lut: Some(LutRef { path: String::from("C:\\luts\\film.cube"), relative: Some(String::from("luts/film.cube")), strength: 75 }),
+        grade: Some(grade.clone()),
+        speed_ramp: Some(SpeedRamp {
+            points: vec![RampPoint { u: 0, speed: 50 }, RampPoint { u: 5000, speed: 200 }, RampPoint { u: 10000, speed: 100 }],
+            smooth: true,
+        }),
+    };
+    p.set_clip_pro(1, pro.clone());
+    p.set_clip_pro(2, ClipPro { blend: BlendMode::Multiply, ..ClipPro::default() });
+    p.adjustments.push(AdjustmentLayer {
+        id: 50,
+        start: 0,
+        len: 4 * TICKS,
+        lane: 0,
+        opacity: 80,
+        blend: BlendMode::Overlay,
+        mask: Some(Mask { kind: MaskKind::Linear, x: 5000, y: 5000, w: 3000, h: 3000, angle: 45, feather: 30, invert: false }),
+        look: [10, 5, -5, 0],
+        grade: Some(grade),
+        lut: Some(LutRef { path: String::from("C:\\luts\\warm.cube"), relative: None, strength: 50 }),
+        effects: vec![motion::Effect { kind: motion::FxKind::Vignette, strength: 40 }],
+    });
+
+    let saved = p.write("");
+    assert!(saved.contains("\"version\":18") || saved.contains("\"version\": 18"));
+    let loaded = Project::read(&saved).expect("v18 project must round-trip");
+    assert_eq!(loaded.clip_pro(1), Some(&pro));
+    assert_eq!(loaded.clip_pro(2).map(|x| x.blend), Some(BlendMode::Multiply));
+    assert_eq!(loaded.adjustments, p.adjustments);
+
+    // Verify v17 text loads cleanly with defaults.
+    let mut p17 = Project::new();
+    p17.media.push(project::Media {
+        id: 1,
+        path: String::from("C:\\video\\old.mp4"),
+        duration: 5 * TICKS,
+        w: 1280,
+        h: 720,
+        audio: true,
+        still: false,
+        missing: false,
+    });
+    p17.track.clips.push(clip(1, 5));
+    let v17_text = p17
+        .write("")
+        .replace("\"version\":18", "\"version\":17")
+        .replace("\"version\": 18", "\"version\": 17");
+    let loaded17 = Project::read(&v17_text).expect("v17 project must load cleanly");
+    assert!(loaded17.clip_pro(1).is_none());
+    assert!(loaded17.adjustments.is_empty());
+
+    // CompParams ABI layout check.
+    assert_eq!(std::mem::size_of::<platform::CompParams>(), 232);
+    assert_eq!(std::mem::align_of::<platform::CompParams>(), 8);
+}
+
 fn main() {
     caption_lines();
     lanes();
@@ -1190,6 +1465,10 @@ fn main() {
     beat_detection();
     styled_titles();
     export_pro();
+    lut_tests();
+    ramp_and_stretch_tests();
+    motion_mask_tests();
+    project_v18_tests();
     joins();
     paths();
     times();

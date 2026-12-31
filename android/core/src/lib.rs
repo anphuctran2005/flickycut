@@ -28,6 +28,8 @@ pub mod beats;
 pub mod json;
 #[path = "../../../app/lang.rs"]
 pub mod lang;
+#[path = "../../../app/lut.rs"]
+pub mod lut;
 #[path = "../../../app/motion.rs"]
 pub mod motion;
 #[path = "../../../app/mp3.rs"]
@@ -36,6 +38,8 @@ pub mod mp3;
 pub mod mp4;
 #[path = "../../../app/project.rs"]
 pub mod project;
+#[path = "../../../app/ramp.rs"]
+pub mod ramp;
 #[path = "../../../app/recent.rs"]
 pub mod recent;
 #[path = "../../../app/srt.rs"]
@@ -48,7 +52,7 @@ pub mod timeline;
 pub mod words;
 
 /// Matches `FC_ABI` in `platform/fc_platform.h`.
-pub const FC_ABI: i32 = 19;
+pub const FC_ABI: i32 = 20;
 
 /// Status codes matching `platform/fc_platform.h`.
 pub const FC_OK: i32 = 0;
@@ -88,7 +92,7 @@ fn get_last_error() -> String {
 // Pure C ABI (`fc_core_*`)
 // ---------------------------------------------------------------------------
 
-/// Returns the `FC_ABI` version implemented by this core library (19).
+/// Returns the `FC_ABI` version implemented by this core library (20).
 #[unsafe(no_mangle)]
 pub extern "C" fn fc_core_abi() -> i32 {
     FC_ABI
@@ -134,6 +138,24 @@ pub extern "C" fn fc_core_parse_srt_count(ptr: *const c_char, len: usize) -> i32
     };
     let count = srt::parse(text).len();
     i32::try_from(count).unwrap_or(i32::MAX)
+}
+
+/// Validates UTF-8 Adobe/Resolve `.cube` 3D LUT bytes using FlickyCut's real `app/lut.rs` parser.
+///
+/// Returns the LUT edge size (`2..=65`) on success, or `0` on null, invalid UTF-8, or parse error.
+#[unsafe(no_mangle)]
+pub extern "C" fn fc_core_validate_cube(ptr: *const c_char, len: usize) -> i32 {
+    if ptr.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { slice::from_raw_parts(ptr as *const u8, len) };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return 0;
+    };
+    match lut::parse_cube(text) {
+        Ok(cube) => i32::try_from(cube.size).unwrap_or(0),
+        Err(_) => 0,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +345,7 @@ mod tests {
 
     #[test]
     fn abi_version_matches_fc_platform_header() {
-        assert_eq!(fc_core_abi(), 19);
+        assert_eq!(fc_core_abi(), 20);
     }
 
     #[test]
@@ -368,5 +390,78 @@ mod tests {
         assert_eq!(fc_core_parse_srt_count(malformed.as_ptr() as *const c_char, malformed.len()), 0);
 
         assert_eq!(fc_core_parse_srt_count(ptr::null(), 0), -1);
+    }
+
+    #[test]
+    fn cube_validation_uses_real_app_lut_parser() {
+        let valid_2x2x2 = concat!(
+            "TITLE \"Identity 2\"\n",
+            "LUT_3D_SIZE 2\n",
+            "0.0 0.0 0.0\n",
+            "1.0 0.0 0.0\n",
+            "0.0 1.0 0.0\n",
+            "1.0 1.0 0.0\n",
+            "0.0 0.0 1.0\n",
+            "1.0 0.0 1.0\n",
+            "0.0 1.0 1.0\n",
+            "1.0 1.0 1.0\n",
+        );
+        assert_eq!(
+            fc_core_validate_cube(valid_2x2x2.as_ptr() as *const c_char, valid_2x2x2.len()),
+            2
+        );
+
+        let parsed = lut::parse_cube(valid_2x2x2).expect("valid 2x2x2 cube");
+        assert_eq!(parsed.size, 2);
+        assert_eq!(parsed.title, "Identity 2");
+        assert_eq!(parsed.rgba.len(), 2 * 2 * 2 * 4);
+
+        let invalid_size = "LUT_3D_SIZE 66\n";
+        assert_eq!(
+            fc_core_validate_cube(invalid_size.as_ptr() as *const c_char, invalid_size.len()),
+            0
+        );
+        let bad_count = "LUT_3D_SIZE 2\n0.0 0.0 0.0\n";
+        assert_eq!(
+            fc_core_validate_cube(bad_count.as_ptr() as *const c_char, bad_count.len()),
+            0
+        );
+        assert_eq!(fc_core_validate_cube(ptr::null(), 0), 0);
+    }
+
+    #[test]
+    fn speed_ramp_table_is_monotonic_using_real_app_ramp() {
+        let curve = ramp::SpeedRamp {
+            points: vec![
+                ramp::RampPoint { u: 0, speed: 50 },
+                ramp::RampPoint { u: 5_000, speed: 200 },
+                ramp::RampPoint { u: 10_000, speed: 100 },
+            ],
+            smooth: true,
+        };
+        assert!(curve.is_valid());
+
+        let src_span = timeline::TICKS * 4;
+        let table = ramp::RampTable::build(&curve, src_span);
+        let total = table.timeline_len();
+        assert!(total > 0);
+        assert_eq!(table.file_at(0), 0);
+        assert_eq!(table.file_at(total), src_span);
+        assert_eq!(table.time_at(0), 0);
+        assert_eq!(table.time_at(src_span), total);
+
+        let mut prev_file = 0;
+        let mut prev_time = 0;
+        for step in 0..=32 {
+            let t_out = total * step / 32;
+            let f = table.file_at(t_out);
+            assert!(f >= prev_file, "file_at must be non-decreasing");
+            prev_file = f;
+
+            let t_src = src_span * step / 32;
+            let t = table.time_at(t_src);
+            assert!(t >= prev_time, "time_at must be non-decreasing");
+            prev_time = t;
+        }
     }
 }

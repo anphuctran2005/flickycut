@@ -3,12 +3,208 @@
 use crate::json;
 use crate::json::Json;
 use crate::lang::tr;
+use crate::lut::Grade;
 use crate::motion::{Anim, AnimKind, Ease, Effect, FxKind, Key, View};
+use crate::ramp::{RampPoint, SpeedRamp};
 use crate::timeline::{gap, lasting, to_grid, Clip, Edit, History, Join, Kind, Layer, Look, Pose, Sound, Title, Track, DEFAULT_STROKE, LANES, LAYERS, MAX_SPEED, MAX_VOLUME, MIN_LEN, MIN_SPEED, PLAIN, SOUNDS, STILL, STILL_LEN, STROKE_AUTO, TICKS, WHOLE};
 use crate::words::{Line, Word};
 
+/// Latest `.flicky` project schema version.
+pub const VERSION: i64 = 18;
 /// A year. Longer times are refused in a file, which keeps every sum of them far from overflow.
 const LONGEST: i64 = 22_251_801_600_000_000;
+
+/// Layer and adjustment compositing blend modes. Numeric codes match `FcCompParams::blend`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Add,
+    SoftLight,
+}
+impl BlendMode {
+    pub const ALL: [BlendMode; 6] = [Self::Normal, Self::Multiply, Self::Screen, Self::Overlay, Self::Add, Self::SoftLight];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Multiply => "multiply",
+            Self::Screen => "screen",
+            Self::Overlay => "overlay",
+            Self::Add => "add",
+            Self::SoftLight => "soft_light",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<BlendMode> {
+        Self::ALL.into_iter().find(|b| b.id() == s)
+    }
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Normal => 0,
+            Self::Multiply => 1,
+            Self::Screen => 2,
+            Self::Overlay => 3,
+            Self::Add => 4,
+            Self::SoftLight => 5,
+        }
+    }
+}
+
+/// Shape of an SDF mask. Numeric codes match `FcCompParams::mask_kind` (0 = none).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MaskKind { Linear, Rect, Circle }
+impl MaskKind {
+    pub const ALL: [MaskKind; 3] = [Self::Linear, Self::Rect, Self::Circle];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Rect => "rect",
+            Self::Circle => "circle",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<MaskKind> {
+        Self::ALL.into_iter().find(|k| k.id() == s)
+    }
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Linear => 1,
+            Self::Rect => 2,
+            Self::Circle => 3,
+        }
+    }
+}
+
+/// Keyframeable SDF mask applied in clip/layer compositing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mask {
+    pub kind: MaskKind,
+    /// Center in `0..=WHOLE` (`-WHOLE..=WHOLE*2` allowed for animated slides).
+    pub x: i32,
+    pub y: i32,
+    /// Half-width / half-height in `0..=WHOLE`.
+    pub w: i32,
+    pub h: i32,
+    /// Rotation in degrees (`-180..=180`).
+    pub angle: i32,
+    /// Edge feather softness (`0..=100`).
+    pub feather: i32,
+    pub invert: bool,
+}
+impl Default for Mask {
+    fn default() -> Self {
+        Self { kind: MaskKind::Rect, x: WHOLE / 2, y: WHOLE / 2, w: 3000, h: 3000, angle: 0, feather: 10, invert: false }
+    }
+}
+impl Mask {
+    pub fn valid(&self) -> bool {
+        (-WHOLE..=WHOLE * 2).contains(&self.x)
+            && (-WHOLE..=WHOLE * 2).contains(&self.y)
+            && (0..=WHOLE).contains(&self.w)
+            && (0..=WHOLE).contains(&self.h)
+            && (-180..=180).contains(&self.angle)
+            && (0..=100).contains(&self.feather)
+    }
+}
+
+/// YCbCr chroma key (green/blue screen) parameters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ChromaKey {
+    /// Target key color `0xRRGGBB` (default green `0x00FF00`).
+    pub color: u32,
+    /// Color similarity threshold (`1..=100`).
+    pub similarity: u8,
+    /// Edge smoothness (`0..=100`).
+    pub smoothness: u8,
+    /// Spill suppression (`0..=100`).
+    pub spill: u8,
+}
+impl Default for ChromaKey {
+    fn default() -> Self {
+        Self { color: 0x00FF00, similarity: 35, smoothness: 15, spill: 50 }
+    }
+}
+impl ChromaKey {
+    pub fn valid(&self) -> bool {
+        self.color <= 0xFF_FFFF && (1..=100).contains(&self.similarity) && self.smoothness <= 100 && self.spill <= 100
+    }
+}
+
+/// Reference to an external `.cube` 3D LUT file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LutRef {
+    pub path: String,
+    pub relative: Option<String>,
+    /// Blend strength (`0..=100`).
+    pub strength: u8,
+}
+impl LutRef {
+    pub fn valid(&self) -> bool {
+        !self.path.is_empty() && self.strength <= 100
+    }
+}
+
+/// Optional Phase 9.3/9.4 compositing, color grading, and speed ramp settings attached to a clip or layer id.
+/// Kept in `Project::pro` so `timeline::Clip` stays unchanged and v17-equivalent fast paths stay zero-cost.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ClipPro {
+    pub blend: BlendMode,
+    pub mask: Option<Mask>,
+    pub chroma: Option<ChromaKey>,
+    pub lut: Option<LutRef>,
+    pub grade: Option<Grade>,
+    pub speed_ramp: Option<SpeedRamp>,
+}
+impl ClipPro {
+    pub fn is_default(&self) -> bool {
+        self.blend == BlendMode::Normal
+            && self.mask.is_none()
+            && self.chroma.is_none()
+            && self.lut.is_none()
+            && self.grade.as_ref().is_none_or(|g| g.is_default())
+            && self.speed_ramp.is_none()
+    }
+    pub fn valid(&self) -> bool {
+        self.mask.as_ref().is_none_or(|m| m.valid())
+            && self.chroma.as_ref().is_none_or(|c| c.valid())
+            && self.lut.as_ref().is_none_or(|l| l.valid())
+            && self.grade.as_ref().is_none_or(|g| g.is_valid())
+            && self.speed_ramp.as_ref().is_none_or(|r| r.is_valid())
+    }
+}
+
+/// Timeline adjustment layer applying color/LUT/effects over layers beneath it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct AdjustmentLayer {
+    pub id: u32,
+    pub start: i64,
+    pub len: i64,
+    pub lane: u32,
+    pub opacity: u8,
+    pub blend: BlendMode,
+    pub mask: Option<Mask>,
+    pub look: Look,
+    pub grade: Option<Grade>,
+    pub lut: Option<LutRef>,
+    pub effects: Vec<Effect>,
+}
+impl AdjustmentLayer {
+    pub fn valid(&self) -> bool {
+        self.start >= 0
+            && self.start <= LONGEST
+            && self.len >= MIN_LEN
+            && self.len <= LONGEST
+            && self.lane < LAYERS
+            && self.opacity <= 100
+            && self.mask.as_ref().is_none_or(|m| m.valid())
+            && self.look.iter().all(|v| (-100..=100).contains(v))
+            && self.grade.as_ref().is_none_or(|g| g.is_valid())
+            && self.lut.as_ref().is_none_or(|l| l.valid())
+            && self.effects.len() <= crate::motion::MAX_EFFECTS
+            && self.effects.iter().all(|e| e.valid())
+    }
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Media {
@@ -78,14 +274,40 @@ pub struct Project {
     pub frame: Option<Aspect>,
     /// As a file was read: the ids of media, and where they are from its folder.
     pub beside: Vec<(u32, String)>,
+    /// Global adjustment layers (empty for v17-equivalent projects).
+    pub adjustments: Vec<AdjustmentLayer>,
+    /// Sparse Phase 9.3/9.4 settings keyed by clip or layer id.
+    pub pro: Vec<(u32, ClipPro)>,
 }
 
 impl Project {
     pub fn new() -> Project {
-        Project { media: Vec::new(), track: Track::new(), history: History::new(), next_id: 1, revision: 0, played: 0, frame: None, beside: Vec::new() }
+        Project { media: Vec::new(), track: Track::new(), history: History::new(), next_id: 1, revision: 0, played: 0, frame: None, beside: Vec::new(), adjustments: Vec::new(), pro: Vec::new() }
     }
     pub fn id(&mut self) -> u32 { self.next_id += 1; self.next_id - 1 }
     pub fn find(&self, id: u32) -> Option<&Media> { self.media.iter().find(|m| m.id == id) }
+    pub fn clip_pro(&self, id: u32) -> Option<&ClipPro> {
+        self.pro.iter().find(|(cid, _)| *cid == id).map(|(_, p)| p)
+    }
+    pub fn set_clip_pro(&mut self, id: u32, pro: ClipPro) {
+        if pro.is_default() {
+            let before = self.pro.len();
+            self.pro.retain(|(cid, _)| *cid != id);
+            if self.pro.len() != before { self.revision += 1; self.played += 1; }
+            return;
+        }
+        if let Some((_, slot)) = self.pro.iter_mut().find(|(cid, _)| *cid == id) {
+            if *slot != pro {
+                *slot = pro;
+                self.revision += 1;
+                self.played += 1;
+            }
+        } else {
+            self.pro.push((id, pro));
+            self.revision += 1;
+            self.played += 1;
+        }
+    }
 
     /// Adds a file, or finds it if it is there already.
     pub fn add_media(&mut self, path: &str, duration: i64, w: u32, h: u32, audio: bool) -> u32 { self.add(path, duration, w, h, audio, false) }
@@ -253,7 +475,7 @@ impl Project {
 
     /// `folder` is where the file will be, with a `\\` at its end, or empty.
     pub fn write(&self, folder: &str) -> String {
-        let mut s = format!("{{\n  \"version\": 17,\n  \"frame\": \"{}\",\n  \"media\": [", match self.frame { None => "auto", Some(a) => a.id() });
+        let mut s = format!("{{\n  \"version\": {},\n  \"frame\": \"{}\",\n  \"media\": [", VERSION, match self.frame { None => "auto", Some(a) => a.id() });
         for (i, m) in self.media.iter().enumerate() {
             s.push_str(if i == 0 { "\n    " } else { ",\n    " });
             s.push_str(&format!("{{\"id\": {}, \"path\": ", m.id));
@@ -264,13 +486,13 @@ impl Project {
         s.push_str("\n  ],\n  \"clips\": [");
         for (i, c) in self.track.clips.iter().enumerate() {
             s.push_str(if i == 0 { "\n    {" } else { ",\n    {" });
-            write_clip(c, &mut s);
+            write_clip(c, self.clip_pro(c.id), folder, &mut s);
         }
         s.push_str("\n  ],\n  \"layers\": [");
         for (i, l) in self.track.layers.iter().enumerate() {
             s.push_str(if i == 0 { "\n    {" } else { ",\n    {" });
             s.push_str(&format!("\"start\": {}, \"lane\": {}, ", l.start, l.lane));
-            write_clip(&l.clip, &mut s);
+            write_clip(&l.clip, self.clip_pro(l.clip.id), folder, &mut s);
         }
         s.push_str("\n  ],\n  \"music\": [");
         for (i, c) in self.track.music.iter().enumerate() {
@@ -314,7 +536,16 @@ impl Project {
             }
             s.push('}');
         }
-        s.push_str("\n  ]\n}\n");
+        s.push_str("\n  ]");
+        if !self.adjustments.is_empty() {
+            s.push_str(",\n  \"adjustments\": [");
+            for (i, a) in self.adjustments.iter().enumerate() {
+                s.push_str(if i == 0 { "\n    {" } else { ",\n    {" });
+                write_adjustment(a, folder, &mut s);
+            }
+            s.push_str("\n  ]");
+        }
+        s.push_str("\n}\n");
         s
     }
 
@@ -322,7 +553,7 @@ impl Project {
     pub fn read(text: &str) -> Result<Project, &'static str> {
         let root = match json::parse(text) { Some(j) => j, None => return Err(tr("File project bị hỏng", "The project file is damaged")) };
         match root.get("version").int() {
-            Some(1..=17) => {}
+            Some(1..=VERSION) => {}
             Some(_) => return Err(tr("File project thuộc phiên bản mới hơn của FlickyCut", "The project file is from a newer version of FlickyCut")),
             None => return Err(tr("Đây không phải file project của FlickyCut", "This is not a FlickyCut project file")),
         }
@@ -348,6 +579,8 @@ impl Project {
         for c in clips.iter() {
             let clip = read_clip(c, version)?;
             if !p.shown(&clip) || !clip.view.valid() { return None; }
+            let pro = read_clip_pro(c)?;
+            if !pro.is_default() { p.pro.push((clip.id, pro)); }
             if clip.id > top { top = clip.id; }
             p.track.clips.push(clip);
         }
@@ -360,9 +593,11 @@ impl Project {
             for c in layers.iter() {
                 let layer = Layer { start: c.get("start").int()?, lane: small(c.get("lane"))?, clip: read_clip(c, version)? };
                 let id = layer.clip.id;
+                let pro = read_clip_pro(c)?;
                 let edit = Edit::AddLayer { layer };
                 if !p.fits(&edit) || p.track.clips.iter().any(|c| c.id == id) { return None; }
                 p.track.apply(edit)?;
+                if !pro.is_default() { p.pro.push((id, pro)); }
                 if id > top { top = id; }
             }
         }
@@ -424,12 +659,22 @@ impl Project {
                 p.track.apply(Edit::AddTitle { title })?;
             }
         }
+        let jadj = root.get("adjustments");
+        if let Some(list) = jadj.list() {
+            if list.len() > 10_000 { return None; }
+            for a in list.iter() {
+                let adj = read_adjustment(a)?;
+                if !adj.valid() { return None; }
+                if adj.id > top { top = adj.id; }
+                p.adjustments.push(adj);
+            }
+        } else if !matches!(jadj, Json::Null) { return None; }
         p.next_id = top + 1;
         Some(p)
     }
 }
 /// All but the brace before it.
-fn write_clip(c: &Clip, s: &mut String) {
+fn write_clip(c: &Clip, pro: Option<&ClipPro>, folder: &str, s: &mut String) {
     s.push_str(&format!("\"id\": {}, \"media\": {}, \"from\": {}, \"length\": {}, \"muted\": {}, \"volume\": {}, \"speed\": {}", c.id, c.media, c.from, c.len, c.muted, c.volume, c.speed));
     if let Some(j) = c.join { s.push_str(&format!(", \"join\": \"{}\", \"join_length\": {}", j.kind.id(), j.len)); }
     let View { look, pose: p, keys, enter, leave, loop_, blur, effects } = &c.view;
@@ -458,10 +703,227 @@ fn write_clip(c: &Clip, s: &mut String) {
         s.push_str(&format!("{}{{\"kind\": \"{}\", \"strength\": {}}}", if i == 0 { ", \"effects\": [" } else { ", " }, e.kind.id(), e.strength));
     }
     if !effects.is_empty() { s.push(']'); }
+    if let Some(pro) = pro {
+        write_pro_fields(pro, folder, s);
+    }
     s.push('}');
 }
+fn write_pro_fields(pro: &ClipPro, folder: &str, s: &mut String) {
+    if pro.blend != BlendMode::Normal {
+        s.push_str(&format!(", \"blend\": \"{}\"", pro.blend.id()));
+    }
+    if let Some(m) = &pro.mask {
+        write_mask(m, s);
+    }
+    if let Some(ch) = &pro.chroma {
+        s.push_str(&format!(", \"chroma\": {{\"color\": {}, \"sim\": {}, \"smooth\": {}, \"spill\": {}}}", ch.color, ch.similarity, ch.smoothness, ch.spill));
+    }
+    if let Some(l) = &pro.lut {
+        write_lut_ref(l, folder, s);
+    }
+    if let Some(g) = &pro.grade {
+        if !g.is_default() { write_grade(g, s); }
+    }
+    if let Some(r) = &pro.speed_ramp {
+        s.push_str(", \"speed_ramp\": [");
+        for (i, pt) in r.points.iter().enumerate() {
+            if i > 0 { s.push_str(", "); }
+            s.push_str(&format!("{{\"u\": {}, \"s\": {}}}", pt.u, pt.speed));
+        }
+        s.push(']');
+        if !r.smooth {
+            s.push_str(", \"speed_ramp_smooth\": false");
+        }
+    }
+}
+fn write_mask(m: &Mask, s: &mut String) {
+    s.push_str(&format!(", \"mask\": {{\"kind\": \"{}\", \"x\": {}, \"y\": {}, \"w\": {}, \"h\": {}, \"angle\": {}, \"feather\": {}, \"invert\": {}}}",
+        m.kind.id(), m.x, m.y, m.w, m.h, m.angle, m.feather, m.invert));
+}
+fn write_lut_ref(l: &LutRef, folder: &str, s: &mut String) {
+    s.push_str(", \"lut\": {\"path\": ");
+    json::quote(&l.path, s);
+    if let Some(rel) = l.relative.as_deref() {
+        s.push_str(", \"relative\": ");
+        json::quote(rel, s);
+    } else if let Some(rel) = relative(folder, &l.path) {
+        s.push_str(", \"relative\": ");
+        json::quote(&rel, s);
+    }
+    s.push_str(&format!(", \"strength\": {}}}", l.strength));
+}
+fn write_grade(g: &Grade, s: &mut String) {
+    s.push_str(", \"grade\": {\"curves\": [");
+    for (ci, c) in g.curves.iter().enumerate() {
+        if ci > 0 { s.push_str(", "); }
+        s.push('[');
+        for (pi, &(x, y)) in c.iter().enumerate() {
+            if pi > 0 { s.push_str(", "); }
+            s.push_str(&format!("[{}, {}]", x, y));
+        }
+        s.push(']');
+    }
+    s.push_str("], \"hsl\": [");
+    for (bi, b) in g.hsl.iter().enumerate() {
+        if bi > 0 { s.push_str(", "); }
+        s.push_str(&format!("[{}, {}, {}]", b[0], b[1], b[2]));
+    }
+    s.push_str("], \"wheels\": [");
+    for (wi, w) in g.wheels.iter().enumerate() {
+        if wi > 0 { s.push_str(", "); }
+        s.push_str(&format!("[{}, {}, {}, {}]", w[0], w[1], w[2], w[3]));
+    }
+    s.push_str("]}");
+}
+fn write_adjustment(a: &AdjustmentLayer, folder: &str, s: &mut String) {
+    s.push_str(&format!("\"id\": {}, \"start\": {}, \"length\": {}, \"lane\": {}, \"opacity\": {}", a.id, a.start, a.len, a.lane, a.opacity));
+    if a.blend != BlendMode::Normal { s.push_str(&format!(", \"blend\": \"{}\"", a.blend.id())); }
+    if let Some(m) = &a.mask { write_mask(m, s); }
+    if a.look != PLAIN { s.push_str(&format!(", \"look\": [{}, {}, {}, {}]", a.look[0], a.look[1], a.look[2], a.look[3])); }
+    if let Some(g) = &a.grade { if !g.is_default() { write_grade(g, s); } }
+    if let Some(l) = &a.lut { write_lut_ref(l, folder, s); }
+    for (i, e) in a.effects.iter().enumerate() {
+        s.push_str(&format!("{}{{\"kind\": \"{}\", \"strength\": {}}}", if i == 0 { ", \"effects\": [" } else { ", " }, e.kind.id(), e.strength));
+    }
+    if !a.effects.is_empty() { s.push(']'); }
+    s.push('}');
+}
+fn read_clip_pro(c: &Json) -> Option<ClipPro> {
+    let blend = match c.get("blend") {
+        Json::Null => BlendMode::Normal,
+        j => BlendMode::from_id(j.text()?)?,
+    };
+    let mask = read_mask(c.get("mask"))?;
+    let chroma = read_chroma(c.get("chroma"))?;
+    let lut = read_lut_ref(c.get("lut"))?;
+    let grade = read_grade(c.get("grade"))?;
+    let speed_ramp = read_speed_ramp(c.get("speed_ramp"), c.get("speed_ramp_smooth"))?;
+    let pro = ClipPro { blend, mask, chroma, lut, grade, speed_ramp };
+    if pro.valid() { Some(pro) } else { None }
+}
+fn read_mask(j: &Json) -> Option<Option<Mask>> {
+    if matches!(j, Json::Null) { return Some(None); }
+    let number = |v: &Json| i32::try_from(v.int()?).ok();
+    let m = Mask {
+        kind: MaskKind::from_id(j.get("kind").text()?)?,
+        x: number(j.get("x"))?,
+        y: number(j.get("y"))?,
+        w: number(j.get("w"))?,
+        h: number(j.get("h"))?,
+        angle: number(j.get("angle"))?,
+        feather: number(j.get("feather"))?,
+        invert: j.get("invert").flag().unwrap_or(false),
+    };
+    if m.valid() { Some(Some(m)) } else { None }
+}
+fn read_chroma(j: &Json) -> Option<Option<ChromaKey>> {
+    if matches!(j, Json::Null) { return Some(None); }
+    let color = small(j.get("color"))?;
+    let sim = j.get("sim").int()?;
+    let smooth = j.get("smooth").int()?;
+    let spill = j.get("spill").int()?;
+    if !(1..=100).contains(&sim) || !(0..=100).contains(&smooth) || !(0..=100).contains(&spill) { return None; }
+    let ch = ChromaKey { color, similarity: sim as u8, smoothness: smooth as u8, spill: spill as u8 };
+    if ch.valid() { Some(Some(ch)) } else { None }
+}
+fn read_lut_ref(j: &Json) -> Option<Option<LutRef>> {
+    if matches!(j, Json::Null) { return Some(None); }
+    let path = String::from(j.get("path").text()?);
+    let relative = j.get("relative").text().map(String::from);
+    let strength = j.get("strength").int().unwrap_or(100);
+    if !(0..=100).contains(&strength) { return None; }
+    let l = LutRef { path, relative, strength: strength as u8 };
+    if l.valid() { Some(Some(l)) } else { None }
+}
+fn read_grade(j: &Json) -> Option<Option<Grade>> {
+    if matches!(j, Json::Null) { return Some(None); }
+    let mut g = Grade::default();
+    let jc = j.get("curves");
+    if let Some(list) = jc.list() {
+        if list.len() != 4 { return None; }
+        for (ci, ch) in list.iter().enumerate() {
+            let pts = ch.list()?;
+            if pts.len() > crate::lut::MAX_CURVE_POINTS { return None; }
+            for pt in pts.iter() {
+                let pair = pt.list()?;
+                if pair.len() != 2 { return None; }
+                let x = pair[0].int()?;
+                let y = pair[1].int()?;
+                if !(0..=1000).contains(&x) || !(0..=1000).contains(&y) { return None; }
+                g.curves[ci].push((x as u16, y as u16));
+            }
+        }
+    } else if !matches!(jc, Json::Null) { return None; }
+    let jh = j.get("hsl");
+    if let Some(list) = jh.list() {
+        if list.len() != 8 { return None; }
+        for (bi, band) in list.iter().enumerate() {
+            let vals = band.list()?;
+            if vals.len() != 3 { return None; }
+            for (k, v) in vals.iter().enumerate() {
+                let n = v.int()?;
+                if !(-100..=100).contains(&n) { return None; }
+                g.hsl[bi][k] = n as i8;
+            }
+        }
+    } else if !matches!(jh, Json::Null) { return None; }
+    let jw = j.get("wheels");
+    if let Some(list) = jw.list() {
+        if list.len() != 3 { return None; }
+        for (wi, wheel) in list.iter().enumerate() {
+            let vals = wheel.list()?;
+            if vals.len() != 4 { return None; }
+            for (k, v) in vals.iter().enumerate() {
+                let n = v.int()?;
+                if !(-100..=100).contains(&n) { return None; }
+                g.wheels[wi][k] = n as i8;
+            }
+        }
+    } else if !matches!(jw, Json::Null) { return None; }
+    if !g.is_valid() { return None; }
+    if g.is_default() { Some(None) } else { Some(Some(g)) }
+}
+fn read_speed_ramp(j: &Json, smooth_j: &Json) -> Option<Option<SpeedRamp>> {
+    if matches!(j, Json::Null) { return Some(None); }
+    let list = j.list()?;
+    let mut points = Vec::with_capacity(list.len());
+    for pt in list.iter() {
+        let u = pt.get("u").int()?;
+        let s = pt.get("s").int()?;
+        if !(0..=10_000).contains(&u) || !(25..=400).contains(&s) { return None; }
+        points.push(RampPoint { u: u as u16, speed: s as u16 });
+    }
+    let smooth = smooth_j.flag().unwrap_or(true);
+    let ramp = SpeedRamp { points, smooth };
+    if ramp.is_valid() { Some(Some(ramp)) } else { None }
+}
+fn read_adjustment(a: &Json) -> Option<AdjustmentLayer> {
+    let blend = match a.get("blend") {
+        Json::Null => BlendMode::Normal,
+        j => BlendMode::from_id(j.text()?)?,
+    };
+    let opacity = a.get("opacity").int().unwrap_or(100);
+    if !(0..=100).contains(&opacity) { return None; }
+    Some(AdjustmentLayer {
+        id: small(a.get("id"))?,
+        start: a.get("start").int()?,
+        len: a.get("length").int()?,
+        lane: small(a.get("lane"))?,
+        opacity: opacity as u8,
+        blend,
+        mask: read_mask(a.get("mask"))?,
+        look: look(a.get("look"))?,
+        grade: read_grade(a.get("grade"))?,
+        lut: read_lut_ref(a.get("lut"))?,
+        effects: effects(a.get("effects"))?,
+    })
+}
 /// What a key is of, in the order of `motion::Values`.
-const NAMES: [&str; crate::motion::PROPS] = ["x", "y", "scale", "angle", "opacity", "brightness", "contrast", "saturation", "warmth"];
+const NAMES: [&str; crate::motion::PROPS] = [
+    "x", "y", "scale", "angle", "opacity",
+    "brightness", "contrast", "saturation", "warmth",
+    "mask_x", "mask_y", "mask_w", "mask_h", "mask_angle", "mask_feather",
+];
 /// None from before version 10. That they make sense together is seen to where all of the view is.
 fn keys(j: &Json) -> Option<Vec<Key>> {
     if let Json::Null = j { return Some(Vec::new()); }

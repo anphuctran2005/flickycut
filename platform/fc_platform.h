@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 19
+#define FC_ABI 20
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
@@ -156,4 +156,24 @@ struct FcExportSpec {
 FC_API int32_t fc_export_caps(uint32_t* caps);
 FC_API int32_t fc_export_begin_ex(const char* path, size_t len, const FcExportSpec* spec, uint32_t* hardware);
 FC_API int32_t fc_reveal_file(const char* path, size_t len);
+
+// --- Pro Compositing & Color (ABI 20) ---
+struct FcCompParams {
+    uint32_t blend;         // 0=normal, 1=multiply, 2=screen, 3=overlay, 4=add, 5=soft_light
+    float opacity;          // 0..1
+    uint32_t mask_kind;     // 0=none, 1=linear, 2=rect, 3=circle
+    uint32_t mask_invert;   // 0/1
+    float mask_x, mask_y, mask_w, mask_h, mask_angle, mask_feather;
+    uint32_t chroma_on;     // 0/1
+    uint32_t chroma_color;  // 0xRRGGBB
+    float chroma_sim, chroma_smooth, chroma_spill;
+    uint64_t lut_tex;       // handle from fc_lut3d_create, 0 = none
+    float lut_strength;     // 0..1
+    uint64_t curve_tex;     // 256x1 RGBA8 texture (R,G,B,Master), 0 = none
+    float wheels[12];       // lift(rgba), gamma(rgba), gain(rgba) in -1..1
+    float hsl[24];          // 8 bands: hue, sat, lum in -1..1
+};
+FC_API int32_t fc_lut3d_create(const uint8_t* rgba, uint32_t size, uint64_t* tex);
+FC_API int32_t fc_lut3d_free(uint64_t tex);
+FC_API int32_t fc_comp_apply(uint64_t base_tex, uint64_t fg_tex, uint32_t w, uint32_t h, const FcCompParams* p, uint64_t* out_tex);
 

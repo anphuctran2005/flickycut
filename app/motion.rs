@@ -3,13 +3,14 @@
 
 use crate::timeline::{Look, Pose, GRID, MAX_SCALE, MIN_SCALE, PLAIN, TICKS, WHOLE};
 
-/// What can move, by its place in `Values`: where the middle is, the size, the angle, the opacity, and the four of a look.
-pub const PROPS: usize = 9;
-/// Each in the unit that a pose or a look has it in. Between two keys it isn't a whole number.
+/// What can move, by its place in `Values`: where the middle is, the size, the angle, the opacity, the four of a look, and the six of a mask.
+pub const PROPS: usize = 15;
+/// Each in the unit that a pose, look, or mask has it in. Between two keys it isn't a whole number.
 pub type Values = [f32; PROPS];
 pub const PLACE: [usize; 2] = [0, 1];
 pub const POSE: [usize; 5] = [0, 1, 2, 3, 4];
 pub const COLORS: [usize; 4] = [5, 6, 7, 8];
+pub const MASK: [usize; 6] = [9, 10, 11, 12, 13, 14];
 /// A key has its value in this many parts of a unit.
 pub const PARTS: i32 = 100;
 pub const MOST_KEYS: usize = 5_000;
@@ -412,8 +413,40 @@ impl View {
         v
     }
 }
-fn limits(prop: usize) -> (i32, i32) { match prop { 0 | 1 => (-WHOLE, WHOLE * 2), 2 => (MIN_SCALE, MAX_SCALE), 3 => (-TURNS, TURNS), 4 => (0, 100), _ => (-100, 100) } }
-fn base(l: &Look, p: &Pose, prop: usize) -> i32 { match prop { 0 => p.x, 1 => p.y, 2 => p.scale, 3 => p.angle, 4 => p.opacity, i => l[i - 5] } }
+fn limits(prop: usize) -> (i32, i32) {
+    match prop {
+        0 | 1 | 9 | 10 => (-WHOLE, WHOLE * 2),
+        2 => (MIN_SCALE, MAX_SCALE),
+        3 => (-TURNS, TURNS),
+        4 | 14 => (0, 100),
+        11 | 12 => (0, WHOLE),
+        13 => (-180, 180),
+        _ => (-100, 100),
+    }
+}
+fn base(l: &Look, p: &Pose, prop: usize) -> i32 {
+    match prop {
+        0 => p.x,
+        1 => p.y,
+        2 => p.scale,
+        3 => p.angle,
+        4 => p.opacity,
+        5..=8 => l[prop - 5],
+        9 | 10 => WHOLE / 2,
+        11 | 12 => 3000,
+        13 => 0,
+        14 => 10,
+        _ => 0,
+    }
+}
 fn set_base(l: &mut Look, p: &mut Pose, prop: usize, value: i32) {
-    match prop { 0 => p.x = value, 1 => p.y = value, 2 => p.scale = value, 3 => p.angle = (value + 180).rem_euclid(360) - 180, 4 => p.opacity = value, i => l[i - 5] = value }
+    match prop {
+        0 => p.x = value,
+        1 => p.y = value,
+        2 => p.scale = value,
+        3 => p.angle = (value + 180).rem_euclid(360) - 180,
+        4 => p.opacity = value,
+        5..=8 => l[prop - 5] = value,
+        _ => {}
+    }
 }

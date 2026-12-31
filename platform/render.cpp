@@ -21,9 +21,9 @@ static Com<IDXGISwapChain1> g_swap;
 static HANDLE g_ready;  // signalled when the display can take another frame
 static Com<ID3D11RenderTargetView> g_rtv;
 static Com<ID3D11VertexShader> g_vs, g_fx_vs;
-static Com<ID3D11PixelShader> g_ps, g_fx_ps;
+static Com<ID3D11PixelShader> g_ps, g_fx_ps, g_comp_ps;
 static Com<ID3D11InputLayout> g_layout;
-static Com<ID3D11Buffer> g_inst, g_cb, g_fx_cb;
+static Com<ID3D11Buffer> g_inst, g_cb, g_fx_cb, g_comp_cb;
 static Com<ID3D11BlendState> g_blend;
 static Com<ID3D11SamplerState> g_samp;
 static Com<ID3D11RasterizerState> g_rast;
@@ -38,14 +38,16 @@ struct Slot { uint32_t gen = 1; bool used = false; int32_t fx = -1; Com<ID3D11Te
 static const uint32_t SLOTS = 2048;
 static Slot g_slots[SLOTS];
 static SRWLOCK g_slot_lock = SRWLOCK_INIT;
+struct LutSlot { uint32_t gen = 1; bool used = false; uint32_t size = 0; Com<ID3D11Texture3D> t; Com<ID3D11ShaderResourceView> srv; };
+static const uint32_t LUT_SLOTS = 32;
+static const uint32_t LUT_TAG = 0x4C550000u;
+static LutSlot g_lut_slots[LUT_SLOTS];
 struct FxRt { uint32_t w = 0, h = 0; bool busy = false; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> srv; Com<ID3D11RenderTargetView> rtv; };
 static const uint32_t FX_POOL = 12;
 static FxRt g_fx_pool[FX_POOL];
 static Com<ID3D11Texture2D> g_stage;
 static uint32_t g_stage_w, g_stage_h;
 static DXGI_FORMAT g_stage_fmt = DXGI_FORMAT_UNKNOWN;
-static bool g_video_support;
-static bool g_warp;
 
 GpuLock::GpuLock() { g_mt->Enter(); }
 GpuLock::~GpuLock() { g_mt->Leave(); }
@@ -69,6 +71,12 @@ uint64_t tex_add(Com<ID3D11Texture2D> t, Com<ID3D11ShaderResourceView> a, Com<ID
 static Slot* find(uint64_t h) {
     uint32_t i = (uint32_t)h - 1;
     return i < SLOTS && g_slots[i].used && g_slots[i].gen == (uint32_t)(h >> 32) ? &g_slots[i] : nullptr;
+}
+static LutSlot* find_lut(uint64_t h) {
+    uint32_t lo = (uint32_t)h;
+    if ((lo & 0xFFFF0000u) != LUT_TAG) return nullptr;
+    uint32_t i = (lo & 0xFFFFu) - 1;
+    return i < LUT_SLOTS && g_lut_slots[i].used && g_lut_slots[i].gen == (uint32_t)(h >> 32) ? &g_lut_slots[i] : nullptr;
 }
 bool tex_remove(uint64_t h) {
     // Let go of after the lock: that takes D3D's own, and drawing takes this one while it holds D3D's.
@@ -402,14 +410,10 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
     HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory2), (void**)f.put());
     if (FAILED(hr)) return fail("DXGI", hr);
     if (FAILED(hr = f->EnumAdapters1(adapter, g_adapter.put()))) return fail("no such adapter", hr);
-    g_video_support = false;
-    g_warp = false;
     // Try 1: selected adapter with BGRA + video support.
     hr = D3D11CreateDevice(g_adapter.p, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, g_dev.put(), nullptr, g_ctx.put());
-    if (SUCCEEDED(hr)) {
-        g_video_support = true;
-    } else {
+    if (FAILED(hr)) {
         // Try 2: selected adapter with BGRA only (older GPUs/drivers lacking video support flag).
         g_dev.reset(); g_ctx.reset();
         hr = D3D11CreateDevice(g_adapter.p, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
@@ -421,7 +425,6 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
             D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, g_dev.put(), nullptr, g_ctx.put());
         if (SUCCEEDED(hr)) {
-            g_warp = true;
             Com<IDXGIDevice> dxgi_dev;
             Com<IDXGIAdapter> ad;
             if (SUCCEEDED(g_dev.as(dxgi_dev)) && SUCCEEDED(dxgi_dev->GetAdapter(ad.put()))) {
@@ -476,11 +479,11 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
 
 void render_destroy() {
     for (Slot& s : g_slots) if (s.used) { s.used = false; s.fx = -1; s.gen++; s.t.reset(); s.a.reset(); s.b.reset(); }
+    for (LutSlot& s : g_lut_slots) if (s.used) { s.used = false; s.size = 0; s.gen++; s.srv.reset(); s.t.reset(); }
     for (FxRt& r : g_fx_pool) { r.w = r.h = 0; r.busy = false; r.rtv.reset(); r.srv.reset(); r.t.reset(); }
     g_stage.reset(); g_stage_w = g_stage_h = 0; g_stage_fmt = DXGI_FORMAT_UNKNOWN;
-    g_video_support = false; g_warp = false;
-    g_custom_fonts.reset(); g_dw.reset(); g_d2d.reset(); g_rast.reset(); g_samp.reset(); g_blend.reset(); g_fx_cb.reset(); g_cb.reset(); g_inst.reset();
-    g_layout.reset(); g_fx_ps.reset(); g_fx_vs.reset(); g_ps.reset(); g_vs.reset(); g_rtv.reset(); g_swap.reset();
+    g_custom_fonts.reset(); g_dw.reset(); g_d2d.reset(); g_rast.reset(); g_samp.reset(); g_blend.reset(); g_comp_cb.reset(); g_fx_cb.reset(); g_cb.reset(); g_inst.reset();
+    g_layout.reset(); g_comp_ps.reset(); g_fx_ps.reset(); g_fx_vs.reset(); g_ps.reset(); g_vs.reset(); g_rtv.reset(); g_swap.reset();
     if (g_ready) CloseHandle(g_ready);
     g_ready = nullptr;
     g_adapter.reset(); g_mt.reset();
@@ -630,6 +633,381 @@ FC_API int32_t fc_fx_apply(const FcQuad* q, size_t n, uint32_t w, uint32_t h, co
     if (FAILED(hr)) { fx_release(cur); return fail("fx", hr); }
     *tex = tex_add_fx(g_fx_pool[cur].t, g_fx_pool[cur].srv, {}, cur);
     if (!*tex) { fx_release(cur); return FC_BUSY; }
+    return FC_OK;
+}
+
+static const char COMP_SHADER[] = R"(
+cbuffer C : register(b0) {
+    uint4 p0;         // x=blend, y=mask_kind, z=mask_invert, w=chroma_on
+    float4 p1;        // x=opacity, y=chroma_sim, z=chroma_smooth, w=chroma_spill
+    float4 mbox;      // x=mask_x, y=mask_y, z=mask_w, w=mask_h
+    float4 mpar;      // x=mask_angle, y=mask_feather, z=aspect, w=lut_strength
+    float4 ckey;      // xyz=chroma_rgb, w=lut_size
+    float4 flags;     // x=has_curve, y=has_wheels, z=has_hsl, w=has_base
+    float4 wheels[3]; // 0=lift, 1=gamma, 2=gain (r,g,b,luma)
+    float4 hsl[8];    // xyz=(hue,sat,lum), w=0
+};
+struct V { float4 p : SV_Position; float2 uv : U; };
+Texture2D t_base : register(t0);
+Texture2D t_fg : register(t1);
+Texture3D t_lut : register(t2);
+Texture2D t_curve : register(t3);
+SamplerState s : register(s0);
+
+float3 rgb_to_ycbcr(float3 rgb) {
+    float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float cb = (rgb.b - y) / 1.8556;
+    float cr = (rgb.r - y) / 1.5748;
+    return float3(y, cb, cr);
+}
+float3 ycbcr_to_rgb(float3 ycc) {
+    float r = ycc.x + 1.5748 * ycc.z;
+    float g = ycc.x - 0.187324 * ycc.y - 0.468124 * ycc.z;
+    float b = ycc.x + 1.8556 * ycc.y;
+    return float3(r, g, b);
+}
+float3 rgb_to_hsl(float3 c) {
+    float mx = max(c.r, max(c.g, c.b));
+    float mn = min(c.r, min(c.g, c.b));
+    float d = mx - mn;
+    float l = 0.5 * (mx + mn);
+    if (d < 1e-5) return float3(0.0, 0.0, l);
+    float sat = l > 0.5 ? d / max(2.0 - mx - mn, 1e-5) : d / max(mx + mn, 1e-5);
+    float h;
+    if (mx == c.r) h = (c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0);
+    else if (mx == c.g) h = (c.b - c.r) / d + 2.0;
+    else h = (c.r - c.g) / d + 4.0;
+    return float3(h / 6.0, saturate(sat), saturate(l));
+}
+float3 hsl_to_rgb(float3 q) {
+    float h = frac(q.x) * 6.0;
+    float sat = saturate(q.y);
+    float l = saturate(q.z);
+    float c = (1.0 - abs(2.0 * l - 1.0)) * sat;
+    float x = c * (1.0 - abs(fmod(h, 2.0) - 1.0));
+    float3 rgb;
+    if (h < 1.0) rgb = float3(c, x, 0.0);
+    else if (h < 2.0) rgb = float3(x, c, 0.0);
+    else if (h < 3.0) rgb = float3(0.0, c, x);
+    else if (h < 4.0) rgb = float3(0.0, x, c);
+    else if (h < 5.0) rgb = float3(x, 0.0, c);
+    else rgb = float3(c, 0.0, x);
+    return rgb + (l - 0.5 * c);
+}
+float3 soft_light_ch(float3 b, float3 src) {
+    float3 d = (b <= 0.25) ? (((16.0 * b - 12.0) * b + 4.0) * b) : sqrt(max(b, 0.0));
+    return (src <= 0.5)
+        ? (b - (1.0 - 2.0 * src) * b * (1.0 - b))
+        : (b + (2.0 * src - 1.0) * (d - b));
+}
+float3 blend_rgb(uint mode, float3 b, float3 src) {
+    if (mode == 1) return b * src;
+    if (mode == 2) return 1.0 - (1.0 - b) * (1.0 - src);
+    if (mode == 3) return (b < 0.5) ? (2.0 * b * src) : (1.0 - 2.0 * (1.0 - b) * (1.0 - src));
+    if (mode == 4) return saturate(b + src);
+    if (mode == 5) return soft_light_ch(b, src);
+    return src;
+}
+float4 comp_ps(V i) : SV_Target {
+    float2 uv = i.uv;
+    float4 fg = t_fg.SampleLevel(s, uv, 0);
+    float fg_a = saturate(fg.a);
+    float3 c = fg_a > 1e-4 ? saturate(fg.rgb / fg_a) : float3(0.0, 0.0, 0.0);
+
+    // 1. BT.709 YCbCr Chroma Key + spill suppression.
+    float chroma_a = 1.0;
+    if (p0.w != 0 && fg_a > 1e-4) {
+        float3 ky = rgb_to_ycbcr(ckey.xyz);
+        float3 py = rgb_to_ycbcr(c);
+        float dist = length(py.yz - ky.yz);
+        float sim = max(p1.y, 0.0);
+        float sm = max(p1.z, 1e-4);
+        chroma_a = smoothstep(sim, sim + sm, dist);
+        float spill = p1.w * (1.0 - smoothstep(sim, sim + sm * 2.0, dist));
+        if (spill > 0.0) {
+            py.yz = lerp(py.yz, float2(0.0, 0.0), saturate(spill));
+            c = saturate(ycbcr_to_rgb(py));
+        }
+    }
+
+    // 2. 3D LUT trilinear lookup with half-texel offset.
+    if (ckey.w >= 2.0 && mpar.w > 0.0) {
+        float3 uvw = c * ((ckey.w - 1.0) / ckey.w) + (0.5 / ckey.w);
+        float3 lc = t_lut.SampleLevel(s, uvw, 0).rgb;
+        c = lerp(c, lc, saturate(mpar.w));
+    }
+
+    // 3. Curves 1D lookup (256x1 RGBA8: R, G, B, Master).
+    if (flags.x > 0.5) {
+        float cs = 255.0 / 256.0;
+        float cb = 0.5 / 256.0;
+        c.r = t_curve.SampleLevel(s, float2(c.r * cs + cb, 0.5), 0).r;
+        c.g = t_curve.SampleLevel(s, float2(c.g * cs + cb, 0.5), 0).g;
+        c.b = t_curve.SampleLevel(s, float2(c.b * cs + cb, 0.5), 0).b;
+        c.r = t_curve.SampleLevel(s, float2(c.r * cs + cb, 0.5), 0).a;
+        c.g = t_curve.SampleLevel(s, float2(c.g * cs + cb, 0.5), 0).a;
+        c.b = t_curve.SampleLevel(s, float2(c.b * cs + cb, 0.5), 0).a;
+    }
+
+    // 4. Color Wheels: Lift, Gamma, Gain.
+    if (flags.y > 0.5) {
+        float3 lift  = wheels[0].rgb + wheels[0].a;
+        float3 gamma = wheels[1].rgb + wheels[1].a;
+        float3 gain  = wheels[2].rgb + wheels[2].a;
+        c = saturate(c + lift * (1.0 - c));
+        c = pow(max(c, 0.0), exp2(-gamma));
+        c = saturate(c * (1.0 + gain));
+    }
+
+    // 5. 8-band HSL adjustment.
+    if (flags.z > 0.5) {
+        static const float BAND_H[8] = {
+            0.0, 30.0 / 360.0, 60.0 / 360.0, 120.0 / 360.0,
+            180.0 / 360.0, 210.0 / 360.0, 270.0 / 360.0, 330.0 / 360.0
+        };
+        float3 q = rgb_to_hsl(c);
+        if (q.y > 0.001) {
+            float dh = 0.0, ds = 0.0, dl = 0.0;
+            float sat_gate = smoothstep(0.0, 0.08, q.y);
+            [unroll]
+            for (int k = 0; k < 8; k++) {
+                float d = abs(q.x - BAND_H[k]);
+                d = min(d, 1.0 - d);
+                float w = (1.0 - smoothstep(0.0, 0.11, d)) * sat_gate;
+                dh += hsl[k].x * w * (1.0 / 12.0);
+                ds += hsl[k].y * w;
+                dl += hsl[k].z * w * 0.5;
+            }
+            q.x = frac(q.x + dh + 1.0);
+            q.y = saturate(q.y * (1.0 + ds));
+            q.z = saturate(q.z + dl * (1.0 - abs(q.z * 2.0 - 1.0)));
+            c = saturate(hsl_to_rgb(q));
+        }
+    }
+
+    // 6. SDF Masks (Linear, Rect, Circle + feather + invert).
+    float mask_a = 1.0;
+    if (p0.y != 0) {
+        float sn, cn;
+        sincos(-mpar.x, sn, cn);
+        float2 d = uv - mbox.xy;
+        float2 p = float2(d.x * cn - d.y * sn, d.x * sn + d.y * cn);
+        float f = max(mpar.y * 0.5, 1e-4);
+        if (p0.y == 1) {
+            mask_a = smoothstep(-f, f, p.x);
+        } else if (p0.y == 2) {
+            float2 b = max(mbox.zw, 1e-4);
+            float2 q = abs(p) - b;
+            float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+            mask_a = smoothstep(f, -f, sd);
+        } else if (p0.y == 3) {
+            float2 b = max(mbox.zw, 1e-4);
+            float sd = (length(p / b) - 1.0) * min(b.x, b.y);
+            mask_a = smoothstep(f, -f, sd);
+        }
+        if (p0.z != 0) mask_a = 1.0 - mask_a;
+    }
+
+    // 7. Composite fg over base with blend mode (premultiplied alpha).
+    float sa = saturate(fg_a * p1.x * mask_a * chroma_a);
+    if (flags.w < 0.5) return float4(saturate(c * sa), sa);
+    float4 base = t_base.SampleLevel(s, uv, 0);
+    float ba = saturate(base.a);
+    float3 bc = ba > 1e-4 ? saturate(base.rgb / ba) : float3(0.0, 0.0, 0.0);
+    float3 blended = saturate(blend_rgb(p0.x, bc, c));
+    float3 out_rgb = (1.0 - sa) * (bc * ba) + (1.0 - ba) * (c * sa) + (ba * sa) * blended;
+    float out_a = sa + ba * (1.0 - sa);
+    return float4(saturate(out_rgb), saturate(out_a));
+})";
+
+struct CompCb {
+    uint32_t blend, mask_kind, mask_invert, chroma_on;
+    float opacity, chroma_sim, chroma_smooth, chroma_spill;
+    float mask_x, mask_y, mask_w, mask_h;
+    float mask_angle, mask_feather, aspect, lut_strength;
+    float chroma_r, chroma_g, chroma_b, lut_size;
+    float has_curve, has_wheels, has_hsl, has_base;
+    float wheels[12];
+    float hsl[32];
+};
+static_assert(sizeof(CompCb) == 272 && (sizeof(CompCb) % 16) == 0, "CompCb must match HLSL cbuffer layout");
+
+static int32_t ensure_comp_shader() {
+    if (g_comp_ps && g_comp_cb) return FC_OK;
+    HRESULT hr = S_OK;
+    if (!g_comp_ps) {
+        HMODULE lib = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!lib) return fail("d3dcompiler_47", HRESULT_FROM_WIN32(GetLastError()));
+        auto compile = (pD3DCompile)(void*)GetProcAddress(lib, "D3DCompile");
+        hr = compile ? S_OK : E_FAIL;
+        if (SUCCEEDED(hr)) {
+            Com<ID3DBlob> cp, err;
+            hr = compile(COMP_SHADER, sizeof COMP_SHADER - 1, nullptr, nullptr, nullptr, "comp_ps", "ps_5_0", 0, 0, cp.put(), err.put());
+            if (SUCCEEDED(hr)) hr = g_dev->CreatePixelShader(cp->GetBufferPointer(), cp->GetBufferSize(), nullptr, g_comp_ps.put());
+        }
+        FreeLibrary(lib);
+        if (FAILED(hr)) return fail("comp shader", hr);
+    }
+    if (!g_comp_cb) {
+        D3D11_BUFFER_DESC b{sizeof(CompCb), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+        if (FAILED(hr = g_dev->CreateBuffer(&b, nullptr, g_comp_cb.put()))) return fail("comp buffer", hr);
+    }
+    return FC_OK;
+}
+
+FC_API int32_t fc_lut3d_create(const uint8_t* rgba, uint32_t size, uint64_t* tex) {
+    if (!tex) return FC_FAIL;
+    *tex = 0;
+    if (!g_dev) return FC_LOST;
+    if (!rgba || size < 2 || size > 65) return FC_FAIL;
+    D3D11_TEXTURE3D_DESC d{};
+    d.Width = size;
+    d.Height = size;
+    d.Depth = size;
+    d.MipLevels = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.Usage = D3D11_USAGE_IMMUTABLE;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd{rgba, size * 4, size * size * 4};
+    Com<ID3D11Texture3D> t;
+    Com<ID3D11ShaderResourceView> srv;
+    HRESULT hr = g_dev->CreateTexture3D(&d, &sd, t.put());
+    if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.p, nullptr, srv.put());
+    if (FAILED(hr)) return fail("lut3d", hr);
+    Lock l(g_slot_lock);
+    for (uint32_t i = 0; i < LUT_SLOTS; i++) {
+        LutSlot& s = g_lut_slots[i];
+        if (s.used) continue;
+        s.used = true; s.size = size;
+        s.t = std::move(t); s.srv = std::move(srv);
+        *tex = ((uint64_t)s.gen << 32) | LUT_TAG | (i + 1);
+        return FC_OK;
+    }
+    return FC_BUSY;
+}
+
+FC_API int32_t fc_lut3d_free(uint64_t tex) {
+    if (!g_dev) return FC_LOST;
+    Com<ID3D11Texture3D> t;
+    Com<ID3D11ShaderResourceView> srv;
+    {
+        Lock l(g_slot_lock);
+        LutSlot* s = find_lut(tex);
+        if (!s) return FC_BAD_HANDLE;
+        s->used = false; s->size = 0; s->gen++;
+        t = std::move(s->t); srv = std::move(s->srv);
+    }
+    GpuLock g;
+    srv.reset();
+    t.reset();
+    return FC_OK;
+}
+
+FC_API int32_t fc_comp_apply(uint64_t base_tex, uint64_t fg_tex, uint32_t w, uint32_t h, const FcCompParams* p, uint64_t* out_tex) {
+    if (!out_tex) return FC_FAIL;
+    *out_tex = 0;
+    if (!g_dev) return FC_LOST;
+    if (!p || !w || !h || w > 4096 || h > 4096) return FC_FAIL;
+
+    Com<ID3D11ShaderResourceView> base_srv, fg_srv, lut_srv, curve_srv;
+    uint32_t lut_size = 0;
+    {
+        Lock l(g_slot_lock);
+        Slot* fg = find(fg_tex);
+        if (!fg) return FC_BAD_HANDLE;
+        fg_srv = fg->a;
+        if (base_tex) {
+            Slot* bs = find(base_tex);
+            if (!bs) return FC_BAD_HANDLE;
+            base_srv = bs->a;
+        }
+        if (p->lut_tex) {
+            LutSlot* ls = find_lut(p->lut_tex);
+            if (!ls) return FC_BAD_HANDLE;
+            lut_srv = ls->srv;
+            lut_size = ls->size;
+        }
+        if (p->curve_tex) {
+            Slot* cs = find(p->curve_tex);
+            if (!cs) return FC_BAD_HANDLE;
+            curve_srv = cs->a;
+        }
+    }
+
+    int32_t dst = fx_acquire(w, h);
+    if (dst < 0) return FC_BUSY;
+
+    CompCb cb{};
+    cb.blend = p->blend;
+    cb.mask_kind = p->mask_kind;
+    cb.mask_invert = p->mask_invert ? 1u : 0u;
+    cb.chroma_on = p->chroma_on ? 1u : 0u;
+    cb.opacity = p->opacity < 0.f ? 0.f : (p->opacity > 1.f ? 1.f : p->opacity);
+    cb.chroma_sim = p->chroma_sim;
+    cb.chroma_smooth = p->chroma_smooth;
+    cb.chroma_spill = p->chroma_spill;
+    cb.mask_x = p->mask_x;
+    cb.mask_y = p->mask_y;
+    cb.mask_w = p->mask_w;
+    cb.mask_h = p->mask_h;
+    cb.mask_angle = p->mask_angle;
+    cb.mask_feather = p->mask_feather;
+    cb.aspect = (float)w / (float)h;
+    cb.lut_strength = p->lut_strength;
+    cb.chroma_r = ((p->chroma_color >> 16) & 255) / 255.f;
+    cb.chroma_g = ((p->chroma_color >> 8) & 255) / 255.f;
+    cb.chroma_b = (p->chroma_color & 255) / 255.f;
+    cb.lut_size = lut_srv ? (float)lut_size : 0.f;
+    cb.has_curve = curve_srv ? 1.f : 0.f;
+    cb.has_base = base_srv ? 1.f : 0.f;
+    bool any_wheels = false;
+    for (int i = 0; i < 12; i++) { cb.wheels[i] = p->wheels[i]; if (p->wheels[i] != 0.f) any_wheels = true; }
+    cb.has_wheels = any_wheels ? 1.f : 0.f;
+    bool any_hsl = false;
+    for (int b = 0; b < 8; b++) {
+        cb.hsl[b * 4 + 0] = p->hsl[b * 3 + 0];
+        cb.hsl[b * 4 + 1] = p->hsl[b * 3 + 1];
+        cb.hsl[b * 4 + 2] = p->hsl[b * 3 + 2];
+        cb.hsl[b * 4 + 3] = 0.f;
+        if (p->hsl[b * 3 + 0] != 0.f || p->hsl[b * 3 + 1] != 0.f || p->hsl[b * 3 + 2] != 0.f) any_hsl = true;
+    }
+    cb.has_hsl = any_hsl ? 1.f : 0.f;
+
+    HRESULT hr = S_OK;
+    int32_t sh_err = FC_OK;
+    {
+        GpuLock g;
+        sh_err = ensure_comp_shader();
+        if (sh_err == FC_OK) {
+            D3D11_MAPPED_SUBRESOURCE m;
+            hr = g_ctx->Map(g_comp_cb.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+            if (SUCCEEDED(hr)) {
+                memcpy(m.pData, &cb, sizeof cb);
+                g_ctx->Unmap(g_comp_cb.p, 0);
+                D3D11_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1};
+                g_ctx->OMSetRenderTargets(1, &g_fx_pool[dst].rtv.p, nullptr);
+                g_ctx->RSSetViewports(1, &vp);
+                g_ctx->RSSetState(g_rast.p);
+                g_ctx->OMSetBlendState(nullptr, nullptr, ~0u);
+                g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                g_ctx->IASetInputLayout(nullptr);
+                g_ctx->VSSetShader(g_fx_vs.p, nullptr, 0);
+                g_ctx->PSSetShader(g_comp_ps.p, nullptr, 0);
+                g_ctx->PSSetConstantBuffers(0, 1, &g_comp_cb.p);
+                g_ctx->PSSetSamplers(0, 1, &g_samp.p);
+                ID3D11ShaderResourceView* srvs[4] = {base_srv.p, fg_srv.p, lut_srv.p, curve_srv.p};
+                g_ctx->PSSetShaderResources(0, 4, srvs);
+                g_ctx->Draw(3, 0);
+                ID3D11ShaderResourceView* none[4] = {};
+                g_ctx->PSSetShaderResources(0, 4, none);
+                g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+            }
+        }
+    }
+    if (sh_err != FC_OK) { fx_release(dst); return sh_err; }
+    if (FAILED(hr)) { fx_release(dst); return fail("comp", hr); }
+    *out_tex = tex_add_fx(g_fx_pool[dst].t, g_fx_pool[dst].srv, {}, dst);
+    if (!*out_tex) { fx_release(dst); return FC_BUSY; }
     return FC_OK;
 }
 

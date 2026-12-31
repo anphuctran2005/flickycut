@@ -67,6 +67,34 @@ pub struct ExportSpec {
     pub keys: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CompParams {
+    pub blend: u32,
+    pub opacity: f32,
+    pub mask_kind: u32,
+    pub mask_invert: u32,
+    pub mask_x: f32,
+    pub mask_y: f32,
+    pub mask_w: f32,
+    pub mask_h: f32,
+    pub mask_angle: f32,
+    pub mask_feather: f32,
+    pub chroma_on: u32,
+    pub chroma_color: u32,
+    pub chroma_sim: f32,
+    pub chroma_smooth: f32,
+    pub chroma_spill: f32,
+    pub lut_tex: u64,
+    pub lut_strength: f32,
+    pub curve_tex: u64,
+    pub wheels: [f32; 12],
+    pub hsl: [f32; 24],
+}
+
+const _: () = assert!(std::mem::size_of::<CompParams>() == 232);
+const _: () = assert!(std::mem::align_of::<CompParams>() == 8);
+
 #[link(name = "fc_platform")]
 unsafe extern "C" {
     fn fc_abi_version() -> u32;
@@ -135,6 +163,9 @@ unsafe extern "C" {
     fn fc_rec_start(path: *const u8, len: usize) -> i32;
     fn fc_rec_level(peak: *mut f32) -> i32;
     fn fc_rec_stop() -> i32;
+    fn fc_lut3d_create(rgba: *const u8, size: u32, tex: *mut u64) -> i32;
+    fn fc_lut3d_free(tex: u64) -> i32;
+    fn fc_comp_apply(base_tex: u64, fg_tex: u64, w: u32, h: u32, p: *const CompParams, out_tex: *mut u64) -> i32;
 }
 
 const PATH_CAP: usize = 98304;
@@ -145,7 +176,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 19 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 20 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }
@@ -265,6 +296,27 @@ pub fn fx_apply(quads: &[Quad], w: u32, h: u32, fx: &[Fx]) -> Option<u64> {
     let mut t = 0u64;
     let r = unsafe { fc_fx_apply(quads.as_ptr(), quads.len(), w, h, fx.as_ptr(), fx.len(), &mut t) };
     if r == 0 { Some(t) } else { None }
+}
+/// Uploads an N×N×N RGBA8 3D LUT texture (`size` in `2..=65`) and returns its handle.
+pub fn lut3d_create(rgba: &[u8], size: u32) -> Result<u64, String> {
+    let n = size as usize;
+    let expected = n.checked_mul(n).and_then(|v| v.checked_mul(n)).and_then(|v| v.checked_mul(4));
+    if expected != Some(rgba.len()) {
+        return Err(format!("invalid 3D LUT buffer length {} for size {}", rgba.len(), size));
+    }
+    let mut t = 0u64;
+    let r = unsafe { fc_lut3d_create(rgba.as_ptr(), size, &mut t) };
+    if r == 0 { Ok(t) } else { Err(last_error()) }
+}
+/// Releases a 3D LUT handle returned by `lut3d_create`.
+pub fn lut3d_free(tex: u64) {
+    unsafe { fc_lut3d_free(tex); }
+}
+/// Applies compositing, mask, chroma key, 3D LUT, curves, color wheels, and HSL grading.
+pub fn comp_apply(base_tex: u64, fg_tex: u64, w: u32, h: u32, p: &CompParams) -> Result<u64, String> {
+    let mut t = 0u64;
+    let r = unsafe { fc_comp_apply(base_tex, fg_tex, w, h, p as *const CompParams, &mut t) };
+    if r == 0 { Ok(t) } else { Err(last_error()) }
 }
 /// Queries optional encoder capabilities (`CAP_HEVC_HW`, `CAP_HEVC_SW`, `CAP_MP3_ENC`).
 pub fn export_caps() -> u32 {
