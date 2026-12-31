@@ -13,6 +13,54 @@ static DWORD g_video, g_audio;
 static const GUID NO_RATE = {0x2c0afa19, 0x7a97, 0x4d5a, {0x9e, 0xe8, 0x16, 0xd4, 0xfc, 0x51, 0x8d, 0x8c}};  // MF_XVP_DISABLE_FRC
 static uint32_t g_w, g_h;
 
+struct RtvCache {
+    ID3D11Texture2D* tex = nullptr;
+    UINT sub = 0;
+    Com<ID3D11RenderTargetView> rtv;
+};
+static const size_t RTV_CACHE_CAP = 16;
+static RtvCache g_rtvs[RTV_CACHE_CAP];
+static size_t g_rtv_next = 0;
+
+static void clear_rtvs() {
+    for (RtvCache& c : g_rtvs) {
+        c.rtv.reset();
+        c.tex = nullptr;
+        c.sub = 0;
+    }
+    g_rtv_next = 0;
+}
+
+static HRESULT get_rtv(ID3D11Texture2D* t, UINT sub, Com<ID3D11RenderTargetView>& out) {
+    for (RtvCache& c : g_rtvs) {
+        if (c.rtv && c.tex == t && c.sub == sub) {
+            out = c.rtv;
+            return S_OK;
+        }
+    }
+    D3D11_TEXTURE2D_DESC d;
+    t->GetDesc(&d);
+    D3D11_RENDER_TARGET_VIEW_DESC v{};
+    v.Format = d.Format;
+    v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+    v.Texture2DArray.FirstArraySlice = sub;
+    v.Texture2DArray.ArraySize = 1;
+    HRESULT hr = gpu()->CreateRenderTargetView(t, &v, out.put());
+    if (FAILED(hr)) return hr;
+    RtvCache* slot = nullptr;
+    for (RtvCache& c : g_rtvs) {
+        if (!c.rtv) { slot = &c; break; }
+    }
+    if (!slot) {
+        slot = &g_rtvs[g_rtv_next];
+        g_rtv_next = (g_rtv_next + 1) % RTV_CACHE_CAP;
+    }
+    slot->tex = t;
+    slot->sub = sub;
+    slot->rtv = out;
+    return S_OK;
+}
+
 // Windows gives a program whose window isn't in front the slow cores of a processor that has two kinds, and an export is
 // what one leaves alone to do something else.
 static void full_speed(bool on) {
@@ -137,14 +185,7 @@ FC_API int32_t fc_export_video(const FcQuad* q, size_t n, int64_t time, int64_t 
     if (FAILED(hr = s->GetBufferByIndex(0, b.put())) || FAILED(hr = b.as(dx)) ||
         FAILED(hr = dx->GetResource(__uuidof(ID3D11Texture2D), (void**)t.put()))) return fail("encoder frame", hr);
     dx->GetSubresourceIndex(&sub);
-    D3D11_TEXTURE2D_DESC d;
-    t->GetDesc(&d);
-    D3D11_RENDER_TARGET_VIEW_DESC v{};
-    v.Format = d.Format;
-    v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-    v.Texture2DArray.FirstArraySlice = sub;
-    v.Texture2DArray.ArraySize = 1;
-    if (FAILED(hr = gpu()->CreateRenderTargetView(t.p, &v, r.put()))) return fail("encoder target", hr);
+    if (FAILED(hr = get_rtv(t.p, sub, r))) return fail("encoder target", hr);
     { GpuLock g; hr = draw_quads(r.p, g_w, g_h, q, n, 0xff000000); }
     if (FAILED(hr)) return fail("draw", hr);
     DWORD size = 0;
@@ -184,6 +225,7 @@ FC_API int32_t fc_export_finish() {
 }
 FC_API void fc_export_abort() {
     if (g_writer) full_speed(false);
+    clear_rtvs();
     g_writer.reset();
     if (g_pool) g_pool->UninitializeSampleAllocator();
     g_pool.reset();

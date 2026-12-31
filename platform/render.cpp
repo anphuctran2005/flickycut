@@ -41,6 +41,11 @@ static SRWLOCK g_slot_lock = SRWLOCK_INIT;
 struct FxRt { uint32_t w = 0, h = 0; bool busy = false; Com<ID3D11Texture2D> t; Com<ID3D11ShaderResourceView> srv; Com<ID3D11RenderTargetView> rtv; };
 static const uint32_t FX_POOL = 12;
 static FxRt g_fx_pool[FX_POOL];
+static Com<ID3D11Texture2D> g_stage;
+static uint32_t g_stage_w, g_stage_h;
+static DXGI_FORMAT g_stage_fmt = DXGI_FORMAT_UNKNOWN;
+static bool g_video_support;
+static bool g_warp;
 
 GpuLock::GpuLock() { g_mt->Enter(); }
 GpuLock::~GpuLock() { g_mt->Leave(); }
@@ -397,8 +402,34 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
     HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory2), (void**)f.put());
     if (FAILED(hr)) return fail("DXGI", hr);
     if (FAILED(hr = f->EnumAdapters1(adapter, g_adapter.put()))) return fail("no such adapter", hr);
+    g_video_support = false;
+    g_warp = false;
+    // Try 1: selected adapter with BGRA + video support.
     hr = D3D11CreateDevice(g_adapter.p, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, g_dev.put(), nullptr, g_ctx.put());
+    if (SUCCEEDED(hr)) {
+        g_video_support = true;
+    } else {
+        // Try 2: selected adapter with BGRA only (older GPUs/drivers lacking video support flag).
+        g_dev.reset(); g_ctx.reset();
+        hr = D3D11CreateDevice(g_adapter.p, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, g_dev.put(), nullptr, g_ctx.put());
+    }
+    if (FAILED(hr)) {
+        // Try 3: software WARP fallback for VMs, headless sessions, or broken drivers.
+        g_dev.reset(); g_ctx.reset();
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, g_dev.put(), nullptr, g_ctx.put());
+        if (SUCCEEDED(hr)) {
+            g_warp = true;
+            Com<IDXGIDevice> dxgi_dev;
+            Com<IDXGIAdapter> ad;
+            if (SUCCEEDED(g_dev.as(dxgi_dev)) && SUCCEEDED(dxgi_dev->GetAdapter(ad.put()))) {
+                Com<IDXGIAdapter1> ad1;
+                if (SUCCEEDED(ad.as(ad1))) g_adapter = std::move(ad1);
+            }
+        }
+    }
     if (FAILED(hr)) return fail("D3D11CreateDevice", hr);
     if (FAILED(hr = g_ctx.as(g_mt))) return fail("ID3D11Multithread", hr);
     g_mt->SetMultithreadProtected(TRUE);
@@ -446,6 +477,8 @@ int32_t render_create(HWND hwnd, uint32_t adapter) {
 void render_destroy() {
     for (Slot& s : g_slots) if (s.used) { s.used = false; s.fx = -1; s.gen++; s.t.reset(); s.a.reset(); s.b.reset(); }
     for (FxRt& r : g_fx_pool) { r.w = r.h = 0; r.busy = false; r.rtv.reset(); r.srv.reset(); r.t.reset(); }
+    g_stage.reset(); g_stage_w = g_stage_h = 0; g_stage_fmt = DXGI_FORMAT_UNKNOWN;
+    g_video_support = false; g_warp = false;
     g_custom_fonts.reset(); g_dw.reset(); g_d2d.reset(); g_rast.reset(); g_samp.reset(); g_blend.reset(); g_fx_cb.reset(); g_cb.reset(); g_inst.reset();
     g_layout.reset(); g_fx_ps.reset(); g_fx_vs.reset(); g_ps.reset(); g_vs.reset(); g_rtv.reset(); g_swap.reset();
     if (g_ready) CloseHandle(g_ready);
@@ -578,9 +611,15 @@ FC_API int32_t fc_fx_apply(const FcQuad* q, size_t n, uint32_t w, uint32_t h, co
                 fx_release(ha); fx_release(hb);
                 std::swap(cur, tmp);
             } else if (e.kind == 5) {
+                uint32_t hw = w > 1 ? w / 2 : 1, hh = h > 1 ? h / 2 : 1;
+                int32_t ha = fx_acquire(hw, hh), hb = fx_acquire(hw, hh);
+                if (ha < 0 || hb < 0) { fx_release(ha); fx_release(hb); hr = E_OUTOFMEMORY; break; }
                 float step = (4.5f * e.strength) * scale;
-                hr = fx_pass(g_fx_pool[tmp].rtv.p, w, h, g_fx_pool[cur].srv.p, nullptr, 5, 1, e.strength, e.time, step / w, 0);
-                if (SUCCEEDED(hr)) hr = fx_pass(g_fx_pool[cur].rtv.p, w, h, g_fx_pool[tmp].srv.p, nullptr, 5, 1, e.strength, e.time, 0, step / h);
+                hr = fx_pass(g_fx_pool[ha].rtv.p, hw, hh, g_fx_pool[cur].srv.p, nullptr, 0, 0, e.strength, e.time, 0, 0);
+                if (SUCCEEDED(hr)) hr = fx_pass(g_fx_pool[hb].rtv.p, hw, hh, g_fx_pool[ha].srv.p, nullptr, 5, 1, e.strength, e.time, step / w, 0);
+                if (SUCCEEDED(hr)) hr = fx_pass(g_fx_pool[ha].rtv.p, hw, hh, g_fx_pool[hb].srv.p, nullptr, 5, 1, e.strength, e.time, 0, step / h);
+                if (SUCCEEDED(hr)) hr = fx_pass(g_fx_pool[cur].rtv.p, w, h, g_fx_pool[ha].srv.p, nullptr, 0, 0, e.strength, e.time, 0, 0);
+                fx_release(ha); fx_release(hb);
             } else {
                 hr = fx_pass(g_fx_pool[tmp].rtv.p, w, h, g_fx_pool[cur].srv.p, nullptr, e.kind, 0, e.strength, e.time, 0, 0);
                 std::swap(cur, tmp);
@@ -654,21 +693,31 @@ FC_API int32_t fc_texture_create(const uint8_t* data, size_t len, uint32_t w, ui
     return *tex ? FC_OK : FC_BUSY;
 }
 FC_API int32_t fc_texture_read(uint64_t tex, uint8_t* out, size_t len) {
-    Com<ID3D11Texture2D> t, copy;
+    if (!g_dev) return FC_LOST;
+    Com<ID3D11Texture2D> t;
     { Lock l(g_slot_lock); if (Slot* s = find(tex)) t = s->t; }
     if (!t) return FC_BAD_HANDLE;
     D3D11_TEXTURE2D_DESC d;
     t->GetDesc(&d);
     if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || len != (size_t)d.Width * d.Height * 4) return FC_FAIL;
-    d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, copy.put());
-    if (FAILED(hr)) return fail("texture", hr);
     GpuLock g;
-    g_ctx->CopyResource(copy.p, t.p);
+    if (!g_stage || g_stage_w != d.Width || g_stage_h != d.Height || g_stage_fmt != d.Format) {
+        g_stage.reset();
+        g_stage_w = g_stage_h = 0;
+        g_stage_fmt = DXGI_FORMAT_UNKNOWN;
+        D3D11_TEXTURE2D_DESC sd{d.Width, d.Height, 1, 1, d.Format, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+        HRESULT hr = g_dev->CreateTexture2D(&sd, nullptr, g_stage.put());
+        if (FAILED(hr)) return fail("texture", hr);
+        g_stage_w = d.Width;
+        g_stage_h = d.Height;
+        g_stage_fmt = d.Format;
+    }
+    g_ctx->CopyResource(g_stage.p, t.p);
     D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(hr = g_ctx->Map(copy.p, 0, D3D11_MAP_READ, 0, &m))) return fail("texture read", hr);
+    HRESULT hr = g_ctx->Map(g_stage.p, 0, D3D11_MAP_READ, 0, &m);
+    if (FAILED(hr)) return fail("texture read", hr);
     for (uint32_t y = 0; y < d.Height; y++) memcpy(out + (size_t)y * d.Width * 4, (uint8_t*)m.pData + (size_t)y * m.RowPitch, d.Width * 4);
-    g_ctx->Unmap(copy.p, 0);
+    g_ctx->Unmap(g_stage.p, 0);
     return FC_OK;
 }
 

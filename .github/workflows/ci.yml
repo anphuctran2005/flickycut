@@ -57,3 +57,76 @@ jobs:
       #     stacked, scrubbing, losing, light).
       #   - tests\*.py (titles, speeds, joins, layers, keys, motion, fx) — inspect MP4s
       #     exported by test_engine.exe.
+
+  android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform and build-tools
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.8"
+
+      - name: Build Android debug APK
+        run: gradle -p android assembleDebug --no-daemon
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flickycut-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+  android-core:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            android/core/target
+          key: android-core-cargo-${{ runner.os }}-${{ hashFiles('android/core/Cargo.toml', 'android/core/Cargo.lock') }}
+          restore-keys: |
+            android-core-cargo-${{ runner.os }}-
+
+      - name: Run Android core crate tests
+        run: cargo test --manifest-path android/core/Cargo.toml
+
+      # Future: cross-compile libflickycut_core.so with cargo-ndk once NDK builds
+      # are promoted to CI:
+      #   1. Install NDK via sdkmanager ("ndk;<version>") or nttld/setup-ndk.
+      #   2. Add Rust targets:
+      #        rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      #   3. Install cargo-ndk:
+      #        cargo install cargo-ndk --locked
+      #   4. Build .so libraries directly into jniLibs:
+      #        cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+      #          -o android/app/src/main/jniLibs \
+      #          build --manifest-path android/core/Cargo.toml --release
+

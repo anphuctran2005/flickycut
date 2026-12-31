@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fc_back">#101214</color>
+    <color name="fc_panel">#1A1C1F</color>
+    <color name="fc_card">#212428</color>
+    <color name="fc_raised">#2D3034</color>
+    <color name="fc_hover">#3F4349</color>
+    <color name="fc_border">#363A3F</color>
+    <color name="fc_accent">#E0B43A</color>
+    <color name="fc_accent_hi">#EDC65A</color>
+    <color name="fc_text">#F0F2F4</color>
+    <color name="fc_dim">#969CA4</color>
+    <color name="fc_warn">#F06B5A</color>
+</resources>

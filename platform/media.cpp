@@ -96,13 +96,14 @@ static bool cpu_is_quick(IMFMediaType* t) {
     return codec == MFVideoFormat_H264 && (uint64_t)w * h <= 1920 * 1088;
 }
 
-static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, uint64_t* out) {
+static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, uint64_t* out, bool sw_retry = false) {
     const bool cpu = want == 3;
     if (cpu) want = 1;
+    const bool hw = want == 1 && !cpu && !sw_retry && g_mgr.p != nullptr;
     Com<IMFAttributes> at;
     HRESULT hr = MFCreateAttributes(at.put(), 4);
     if (FAILED(hr)) return fail("attributes", hr);
-    if (want == 1 && !cpu) {
+    if (hw) {
         at->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, g_mgr.p);
         at->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
         at->SetUINT32(LOW_LATENCY, TRUE);  // or the decoder takes in many frames more before it gives one out
@@ -110,14 +111,26 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
     Media* m = new Media;
     m->want = want;
     auto bad = [&](const char* s, int32_t code) { delete m; return fail(s, hr, code); };
+    Com<IMFMediaType> native, t;
+    auto retry_sw = [&]() -> int32_t {
+        t.reset();
+        native.reset();
+        at.reset();
+        delete m;
+        return open(file, bytes, 1, out, true);
+    };
     hr = bytes ? MFCreateSourceReaderFromByteStream(bytes, at.p, m->reader.put()) : MFCreateSourceReaderFromURL(file, at.p, m->reader.put());
-    if (FAILED(hr)) return bad("cannot open the file", FC_UNSUPPORTED);
+    if (FAILED(hr)) return hw && !bytes ? retry_sw() : bad("cannot open the file", FC_UNSUPPORTED);
     DWORD stream = want == 1 ? MF_SOURCE_READER_FIRST_VIDEO_STREAM : MF_SOURCE_READER_FIRST_AUDIO_STREAM;
     m->reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
     if (FAILED(hr = m->reader->SetStreamSelection(stream, TRUE))) return bad("no such stream", FC_NO_STREAM);
-    Com<IMFMediaType> native, t;
     if (FAILED(hr = m->reader->GetNativeMediaType(stream, 0, native.put()))) return bad("no such stream", FC_NO_STREAM);
-    if (cpu && !cpu_is_quick(native.p)) { delete m; return open(file, bytes, 1, out); }
+    if (cpu && !cpu_is_quick(native.p)) {
+        native.reset();
+        at.reset();
+        delete m;
+        return open(file, bytes, 1, out);
+    }
     if (FAILED(hr = MFCreateMediaType(t.put()))) return bad("media type", FC_FAIL);
     if (want == 1) {
         UINT32 turn = 0;
@@ -134,8 +147,9 @@ static int32_t open(const wchar_t* file, IMFByteStream* bytes, uint32_t want, ui
         t->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 8);
         t->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 384000);
     }
-    if (FAILED(hr = m->reader->SetCurrentMediaType(stream, nullptr, t.p))) return bad("no decoder for this codec", FC_UNSUPPORTED);
-    if (cpu) few_threads(m->reader.p);
+    if (FAILED(hr = m->reader->SetCurrentMediaType(stream, nullptr, t.p)))
+        return hw && !bytes ? retry_sw() : bad("no decoder for this codec", FC_UNSUPPORTED);
+    if (cpu || sw_retry) few_threads(m->reader.p);
     PROPVARIANT v;
     PropVariantInit(&v);
     if (SUCCEEDED(m->reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &v))) m->info.duration = (int64_t)v.uhVal.QuadPart;

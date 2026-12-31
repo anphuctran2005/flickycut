@@ -97,10 +97,17 @@ impl Plan {
         Some(Quad { look: look(&v), kind: if !s.view.keys.is_empty() || s.view.has_anim() { q.kind | SOFT } else { q.kind }, ..q })
     }
     /// Like `place`, but applies the clip's stacked GPU effects into a temporary texture when any are set.
+    /// Renders at full output resolution (`fx_cap = 0`) for backwards compatibility and export.
     pub fn placed_fx(&self, run: usize, t: i64, pic: &Pic, x: f32, y: f32, w: f32, h: f32, temps: &mut Vec<u64>) -> Option<Quad> {
+        self.placed_fx_capped(run, t, pic, x, y, w, h, 0, temps)
+    }
+    /// Like `placed_fx`, but caps the intermediate FX render target's longest side to `fx_cap` pixels
+    /// (preserving aspect ratio) when `fx_cap > 0`. Pass `0` to render at full output resolution (export).
+    /// The returned `Quad` always spans the requested `(x, y, w, h)`.
+    pub fn placed_fx_capped(&self, run: usize, t: i64, pic: &Pic, x: f32, y: f32, w: f32, h: f32, fx_cap: u32, temps: &mut Vec<u64>) -> Option<Quad> {
         let s = match self.on(run, t) { Some(s) => s, None => return pic.fit(x, y, w, h) };
         if s.view.effects.is_empty() { return self.place(run, t, pic, x, y, w, h); }
-        let (rt_w, rt_h) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+        let (rt_w, rt_h) = fx_preview_dims(w, h, fx_cap);
         let q = self.place(run, t, pic, 0.0, 0.0, rt_w as f32, rt_h as f32)?;
         let time = (t as f64 / 10_000_000.0) as f32;
         let fx: Vec<Fx> = s.view.effects.iter().map(|e| Fx { kind: e.kind.code(), strength: e.strength as f32 / 100.0, time }).collect();
@@ -375,3 +382,53 @@ impl Pic {
         })
     }
 }
+
+/// Default interactive preview cap for intermediate FX render targets (longest side, px).
+pub const FX_CAP_PREVIEW: u32 = 1280;
+/// High-detail preview cap for discrete GPUs or paused frames (longest side, px).
+pub const FX_CAP_PREVIEW_HI: u32 = 1920;
+
+/// Computes intermediate FX render target dimensions for a requested `(w, h)`.
+/// When `fx_cap == 0` (export), returns the full rounded output size (minimum `1×1`).
+/// When `fx_cap > 0`, scales down proportionally if `max(w, h) > fx_cap` so the longest side
+/// equals `fx_cap` while preserving aspect ratio (minimum `1×1`).
+pub fn fx_preview_dims(w: f32, h: f32, fx_cap: u32) -> (u32, u32) {
+    let rw = w.round().max(1.0) as u32;
+    let rh = h.round().max(1.0) as u32;
+    let max_side = rw.max(rh);
+    if fx_cap == 0 || max_side <= fx_cap {
+        return (rw, rh);
+    }
+    let scale = fx_cap as f64 / max_side as f64;
+    let cw = ((rw as f64 * scale).round() as u32).max(1);
+    let ch = ((rh as f64 * scale).round() as u32).max(1);
+    (cw, ch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fx_preview_dims_export_uncapped() {
+        assert_eq!(fx_preview_dims(3840.0, 2160.0, 0), (3840, 2160));
+        assert_eq!(fx_preview_dims(2160.0, 3840.0, 0), (2160, 3840));
+    }
+
+    #[test]
+    fn fx_preview_dims_caps_preserving_aspect() {
+        assert_eq!(fx_preview_dims(3840.0, 2160.0, FX_CAP_PREVIEW), (1280, 720));
+        assert_eq!(fx_preview_dims(3840.0, 2160.0, FX_CAP_PREVIEW_HI), (1920, 1080));
+        assert_eq!(fx_preview_dims(2160.0, 3840.0, FX_CAP_PREVIEW), (720, 1280));
+        assert_eq!(fx_preview_dims(2560.0, 2560.0, FX_CAP_PREVIEW), (1280, 1280));
+    }
+
+    #[test]
+    fn fx_preview_dims_no_upscale_and_min_one() {
+        assert_eq!(fx_preview_dims(1280.0, 720.0, FX_CAP_PREVIEW), (1280, 720));
+        assert_eq!(fx_preview_dims(800.0, 450.0, FX_CAP_PREVIEW), (800, 450));
+        assert_eq!(fx_preview_dims(0.0, 0.0, FX_CAP_PREVIEW), (1, 1));
+        assert_eq!(fx_preview_dims(10000.0, 1.0, FX_CAP_PREVIEW), (1280, 1));
+    }
+}
+
