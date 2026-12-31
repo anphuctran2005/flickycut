@@ -29,7 +29,8 @@ use crate::timeline::*;
 use crate::title::Titles;
 use crate::words::{even_words, lines};
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -244,11 +245,15 @@ pub struct Editor {
     folder: Option<String>,
     toast: Option<(String, Instant)>,
     recovery: Option<String>,
+    recovery_lock: Arc<Mutex<()>>,
+    recovery_gen: Arc<AtomicU64>,
     /// The file that holds the language: `en` or `vi`.
     language: Option<String>,
     changed: Option<Instant>,
     recovered: u64,
     heading: String,
+    last_click: Option<(Instant, f32, f32)>,
+    shortcuts: bool,
     pub quit: bool,
 }
 
@@ -270,7 +275,7 @@ impl Editor {
             sticker_tab: StickerTab::Builtin, sticker_scroll: 0.0, sticker_tex: [0; 16], sticker_fetch: None, recording: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export: None, captions: None, reversing: None, replacing: false, folder: dir,
-            toast: None, recovery, language, changed: None, recovered: 0, heading: String::new(), quit: false,
+            toast: None, recovery, recovery_lock: Arc::new(Mutex::new(())), recovery_gen: Arc::new(AtomicU64::new(0)), language, changed: None, recovered: 0, heading: String::new(), last_click: None, shortcuts: false, quit: false,
         }
     }
     /// What the user may have there to recover is left alone, and nothing is done on the side.
@@ -375,7 +380,14 @@ impl Editor {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
         if !there {
-            if self.unsaved() { if let Some(p) = &self.recovery { let _ = write_whole(p, &self.project.write("")); } }
+            if self.unsaved() {
+                if let Some(p) = &self.recovery {
+                    let text = self.project.write("");
+                    let _guard = self.recovery_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    self.recovery_gen.fetch_add(1, Ordering::SeqCst);
+                    let _ = write_whole(p, &text);
+                }
+            }
             platform::tell(tr("Mất kết nối với card đồ họa và không khôi phục được. FlickyCut sẽ đóng.", "The graphics card was lost and could not be used again. FlickyCut will close."));
             if self.may_leave() { self.clear_recovery(); }
             return false;
@@ -415,7 +427,11 @@ impl Editor {
     }
     fn clear_recovery(&mut self) {
         self.changed = None;
-        if let Some(p) = &self.recovery { let _ = std::fs::remove_file(p); }
+        if let Some(p) = &self.recovery {
+            let _guard = self.recovery_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.recovery_gen.fetch_add(1, Ordering::SeqCst);
+            let _ = std::fs::remove_file(p);
+        }
     }
     fn name(&self) -> String {
         let p = match &self.path { Some(p) => p.as_str(), None => return String::from(tr("Project mới", "New project")) };
@@ -1090,15 +1106,42 @@ impl Editor {
     }
     fn history(&mut self, back: bool) {
         self.end_drag(false);
+        let label = self.project.history.next(back).map(|e| edit_name(e, back));
         let done = if back { self.project.undo() } else { self.project.redo() };
         if !done { return; }
         // The clip that is being worked on stays selected, if it is still there; it may have another place.
         let (id, side) = (self.chosen(), self.side);
         self.pick(None, None, None);
-        self.toast = None;
+        if let Some(name) = label {
+            self.say(&format!("{}: {}", if back { tr("Đã hoàn tác", "Undone") } else { tr("Đã làm lại", "Redone") }, name));
+        } else {
+            self.toast = None;
+        }
         if let Some(id) = id {
             if let Some(at) = self.clip_at(id) { self.selected = Some(at); self.side = side; } else if self.project.track.layer(id).is_some() { self.layer = Some(id); self.side = side; }
         }
+    }
+    fn select_all(&mut self) {
+        if self.project.track.clips.is_empty() { return; }
+        self.pick(None, None, None);
+        self.multi = self.project.track.clips.iter().map(|c| Pick::Clip(c.id)).collect();
+        self.selected = Some(0);
+        let n = self.multi.len();
+        self.say(&format!("{} {} clip", tr("Đã chọn", "Selected"), n));
+    }
+    fn jump_cut(&mut self, forward: bool) {
+        let mut cuts = Vec::with_capacity(self.project.track.clips.len() + 1);
+        let mut edge = 0i64;
+        cuts.push(0);
+        for c in self.project.track.clips.iter() { edge += c.len; cuts.push(edge); }
+        let now = self.playhead();
+        let eps = GRID / 2;
+        let target = if forward {
+            cuts.into_iter().find(|&t| t > now + eps)
+        } else {
+            cuts.into_iter().rev().find(|&t| t < now - eps)
+        };
+        if let Some(t) = target { self.player.seek(to_100ns(t)); }
     }
     fn set_speed(&mut self, at: usize, speed: u32) {
         let (now, start) = (self.playhead(), self.project.track.start(at));
@@ -1130,6 +1173,21 @@ impl Editor {
     }
     pub fn event(&mut self, e: &Event) {
         self.canvas.ctrl = e.mods & 1 == 1;
+        self.canvas.alt = e.mods & 4 == 4;
+        self.canvas.double_click = false;
+        if e.kind == platform::DOWN {
+            let now = Instant::now();
+            if let Some((t, lx, ly)) = self.last_click {
+                if now.duration_since(t).as_millis() < 350 && (e.x as f32 - lx).abs() < 6.0 * self.canvas.k && (e.y as f32 - ly).abs() < 6.0 * self.canvas.k {
+                    self.canvas.double_click = true;
+                    self.last_click = None;
+                } else {
+                    self.last_click = Some((now, e.x as f32, e.y as f32));
+                }
+            } else {
+                self.last_click = Some((now, e.x as f32, e.y as f32));
+            }
+        }
         if e.kind == platform::CLOSE {
             if self.export.is_some() && !platform::ask(tr("Đang xuất video. Dừng xuất và thoát?", "A video is being exported. Stop it and quit?")) { return; }
             self.export = None;
@@ -1192,6 +1250,10 @@ impl Editor {
         let ctrl = mods & 1 == 1;
         let shift = mods & 2 == 2;
         if self.typing.is_some() && self.typing_key(code, ctrl && mods & 4 == 0, shift) { return; }
+        if self.shortcuts {
+            if code == 0x1B || code == 0x70 || (code == 0xBF && shift) { self.shortcuts = false; }
+            return;
+        }
         if self.dialog != Dialog::None {
             if code == 0x1B && self.dialog == Dialog::Options { self.dialog = Dialog::None; }
             if code == 0x1B { if let Some(c) = &self.captions { c.cancel(); } }
@@ -1207,6 +1269,14 @@ impl Editor {
             (false, 0x23) => self.player.seek(self.player.duration()),
             (false, 0x2E) | (false, 0x08) => self.delete(),
             (false, 0x4D) => self.mute(),
+            (false, 0x46) => self.fit(),
+            (false, 0xBB) | (false, 0x6B) => self.zoom_at(self.canvas.w / 2.0, 1.4),
+            (false, 0xBD) | (false, 0x6D) => self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4),
+            (false, 0xDB) => self.jump_cut(false),
+            (false, 0xDD) => self.jump_cut(true),
+            (false, 0x70) => self.shortcuts = true,
+            (false, 0xBF) if shift => self.shortcuts = true,
+            (true, 0x41) => self.select_all(),
             (true, 0x42) => self.split(),
             (true, 0x43) => self.copy(),
             (true, 0x56) => self.paste(),
@@ -1307,7 +1377,15 @@ impl Editor {
                 if self.unsaved() {
                     if let Some(p) = &self.recovery {
                         let (path, text) = (p.clone(), self.project.write(""));
-                        std::thread::spawn(move || { let _ = write_whole(&path, &text); });
+                        let lock = self.recovery_lock.clone();
+                        let seq = self.recovery_gen.clone();
+                        let mine = seq.fetch_add(1, Ordering::SeqCst) + 1;
+                        std::thread::spawn(move || {
+                            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            if seq.load(Ordering::SeqCst) == mine {
+                                let _ = write_whole(&path, &text);
+                            }
+                        });
                     }
                 }
             }
@@ -1407,7 +1485,7 @@ impl Editor {
         if w < 1.0 || h < 1.0 { return; }
         if self.screen == Screen::Intro { self.intro_screen(); self.canvas.end(); return; }
         if self.screen == Screen::Home { self.home_screen(); self.canvas.end(); return; }
-        self.canvas.live = self.dialog == Dialog::None;
+        self.canvas.live = self.dialog == Dialog::None && !self.shortcuts;
         self.canvas.quiet = self.typing.is_some();
         let bar = 44.0 * k;
         let foot = self.foot() * k;
@@ -1420,6 +1498,7 @@ impl Editor {
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
         if self.dialog != Dialog::None { self.toast = None; self.dialogs(); }
+        else if self.shortcuts { self.toast = None; self.shortcuts_overlay(); }
         if let Some((s, _)) = &self.toast {
             let s = s.clone();
             let a = self.canvas.anim_from(id_hash(&s, 0.0, 0.0) ^ 0x9911, 0.0, 1.0, 16.0);
@@ -1483,13 +1562,15 @@ impl Editor {
         self.canvas.label(tr("Bắt đầu công việc mới", "Start something new"), 16.0, ox, y, max_w, with_alpha(TEXT, enter));
         y += 22.0 * k;
 
-        let cols = if max_w >= 760.0 * k { 4 } else { 2 };
+        let cols = 3;
         let gap = 12.0 * k;
         let cw = (max_w - gap * (cols - 1) as f32) / cols as f32;
-        let ch = if cols == 4 { 104.0 * k } else { 82.0 * k };
-        let actions: [(&str, &str, &str, &str, &str, &str, bool); 4] = [
+        let ch = if max_w >= 760.0 * k { 92.0 * k } else { 82.0 * k };
+        let actions: [(&str, &str, &str, &str, &str, &str, bool); 6] = [
             ("new169", "16:9", "Video ngang", "Wide video", "YouTube · 1080p", "YouTube · 1080p", true),
             ("new916", "9:16", "Video dọc", "Tall video", "TikTok · Reels · Shorts", "TikTok · Reels · Shorts", true),
+            ("new11", "1:1", "Video vuông", "Square video", "Instagram · Feed", "Instagram · Feed", true),
+            ("new45", "4:5", "Chân dung", "Portrait video", "Instagram · Facebook", "Instagram · Facebook", true),
             ("import", "+", "Nhập file ngay", "Import media", "Video · Ảnh · Nhạc", "Video · Photo · Audio", false),
             ("open", "↗", "Mở dự án", "Open project", "File .flicky", ".flicky project", false),
         ];
@@ -1497,7 +1578,7 @@ impl Editor {
             let cx = ox + (i % cols) as f32 * (cw + gap);
             let cy = y + (i / cols) as f32 * (ch + gap);
             let card = Rect::new(cx, cy, cw, ch);
-            let (clicked, hv) = self.canvas.card(tag, card, 10.0 * k, i < 2);
+            let (clicked, hv) = self.canvas.card(tag, card, 10.0 * k, accent_badge);
             let lift = -hv * 2.0 * k;
             let b_rect = Rect::new(cx + 14.0 * k, cy + 14.0 * k + lift, 44.0 * k, 24.0 * k);
             let b_fill = if accent_badge { lerp_color(ACCENT, ACCENT_HI, hv) } else { lerp_color(RAISED, HOVER, hv) };
@@ -1509,7 +1590,9 @@ impl Editor {
                 match i {
                     0 => { self.new_project(Aspect::Wide); return; }
                     1 => { self.new_project(Aspect::Tall); return; }
-                    2 => {
+                    2 => { self.new_project(Aspect::Square); return; }
+                    3 => { self.new_project(Aspect::Portrait); return; }
+                    4 => {
                         let files = platform::open_videos();
                         if !files.is_empty() { self.new_project(Aspect::Wide); self.add_files(files, None, 0); return; }
                     }
@@ -1517,7 +1600,7 @@ impl Editor {
                 }
             }
         }
-        let rows = (4 + cols - 1) / cols;
+        let rows = (actions.len() + cols - 1) / cols;
         y += rows as f32 * (ch + gap) + 18.0 * k;
 
         self.canvas.label(tr("Dự án gần đây", "Recent projects"), 16.0, ox, y, max_w, with_alpha(TEXT, enter));
@@ -1614,8 +1697,16 @@ impl Editor {
             if let Some(p) = &self.language { let _ = write_whole(p, tr("vi", "en")); }
         }
         let (undo, redo) = (self.project.history.can_undo(), self.project.history.can_redo());
-        if self.canvas.button(b(right - 272.0, 80.0), tr("Hoàn tác", "Undo"), tr("Hoàn tác (Ctrl+Z)", "Undo (Ctrl+Z)"), undo, false) { self.history(true); }
-        if self.canvas.button(b(right - 186.0, 74.0), tr("Làm lại", "Redo"), tr("Làm lại (Ctrl+Y)", "Redo (Ctrl+Y)"), redo, false) { self.history(false); }
+        let undo_tip = match self.project.history.next(true) {
+            Some(e) => format!("{}: {} (Ctrl+Z)", tr("Hoàn tác", "Undo"), edit_name(e, true)),
+            None => String::from(tr("Hoàn tác (Ctrl+Z)", "Undo (Ctrl+Z)")),
+        };
+        let redo_tip = match self.project.history.next(false) {
+            Some(e) => format!("{}: {} (Ctrl+Y)", tr("Làm lại", "Redo"), edit_name(e, false)),
+            None => String::from(tr("Làm lại (Ctrl+Y)", "Redo (Ctrl+Y)")),
+        };
+        if self.canvas.button(b(right - 272.0, 80.0), tr("Hoàn tác", "Undo"), &undo_tip, undo, false) { self.history(true); }
+        if self.canvas.button(b(right - 186.0, 74.0), tr("Làm lại", "Redo"), &redo_tip, redo, false) { self.history(false); }
         if self.canvas.button(b(right - 96.0, 84.0), tr("Xuất", "Export"), tr("Xuất video MP4 (Ctrl+E)", "Export to MP4 (Ctrl+E)"), some, true) { self.options(); }
     }
 
@@ -1911,8 +2002,20 @@ impl Editor {
                 self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
                 self.canvas.label(&format!("{}", t.size), 12.0, line.x + line.w + 14.0 * k, y, 40.0 * k, TEXT);
                 let grip = Rect::new(line.x - 8.0 * k, y - 14.0 * k, line.w + 16.0 * k, 28.0 * k);
+                self.canvas.tip(grip, tr("Kéo, lăn chuột hoặc nhấp đúp để đặt lại", "Drag, scroll, or double-click to reset"));
                 if self.canvas.over(grip) { self.canvas.cursor = 2; }
-                if self.canvas.click(grip) { self.drag = Drag::Size { now: t.size }; }
+                if self.canvas.over(grip) && self.canvas.wheel != 0.0 {
+                    let step = if self.canvas.wheel > 0.0 { 5i32 } else { -5i32 };
+                    let size = (t.size as i32 + step).clamp(MIN_SIZE as i32, MAX_SIZE as i32) as u32;
+                    if size != t.size { self.project.run(Edit::SetTitle { title: Title { size, ..t.clone() } }); }
+                } else if self.canvas.click(grip) {
+                    if self.canvas.double_click {
+                        let def = if t.caption { 60 } else { 90 };
+                        if t.size != def { self.project.run(Edit::SetTitle { title: Title { size: def, ..t.clone() } }); }
+                    } else {
+                        self.drag = Drag::Size { now: t.size };
+                    }
+                }
 
                 let y = r.y + 194.0 * k;
                 for (i, c) in COLORS.iter().enumerate() {
@@ -1956,8 +2059,28 @@ impl Editor {
                     self.canvas.rect(Rect::new(line.x + line.w * part - 5.0 * k, y - 5.0 * k, 10.0 * k, 10.0 * k), TEXT, 5.0 * k);
                     self.canvas.label(&format!("{}%", val), 11.0, line.x + line.w + 10.0 * k, y, 42.0 * k, TEXT);
                     let grip = Rect::new(line.x - 8.0 * k, y - 12.0 * k, line.w + 16.0 * k, 24.0 * k);
+                    self.canvas.tip(grip, tr("Kéo, lăn chuột hoặc nhấp đúp để đặt lại", "Drag, scroll, or double-click to reset"));
                     if self.canvas.over(grip) { self.canvas.cursor = 2; }
-                    if self.canvas.click(grip) { self.drag = Drag::TitleSlider { which, now: val }; }
+                    let apply = |this: &mut Self, v: u8| {
+                        let next = match which {
+                            0 => Title { stroke_width: v, ..t.clone() },
+                            1 => Title { shadow: v, ..t.clone() },
+                            _ => Title { bg_alpha: v, ..t.clone() },
+                        };
+                        this.project.run(Edit::SetTitle { title: next });
+                    };
+                    if self.canvas.over(grip) && self.canvas.wheel != 0.0 {
+                        let step = if self.canvas.wheel > 0.0 { 5i32 } else { -5i32 };
+                        let next_v = (val as i32 + step).clamp(0, 100) as u8;
+                        if next_v != val { apply(self, next_v); }
+                    } else if self.canvas.click(grip) {
+                        if self.canvas.double_click {
+                            let def = if which == 0 { DEFAULT_STROKE } else { 0 };
+                            if val != def { apply(self, def); }
+                        } else {
+                            self.drag = Drag::TitleSlider { which, now: val };
+                        }
+                    }
                 }
                 let stroke_cols: [u32; 6] = [STROKE_AUTO, 0x00_0000, 0xFF_FFFF, 0xFF_D60A, 0xFF_3B30, 0x32_ADE6];
                 for (i, &c) in stroke_cols.iter().enumerate() {
@@ -2770,9 +2893,24 @@ impl Editor {
         self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
         self.canvas.label(&format!("{}%", now), 12.0, line.x + line.w + (if tight { 8.0 } else { 14.0 }) * k, y, 44.0 * k, TEXT);
         let grip = Rect::new(line.x - 8.0 * k, top + 6.0 * k, line.w + 16.0 * k, 28.0 * k);
-        self.canvas.tip(grip, tr("Kéo để đổi âm lượng", "Drag to change the volume"));
+        self.canvas.tip(grip, tr("Kéo, lăn chuột hoặc nhấp đúp để đặt lại 100%", "Drag, scroll, or double-click to reset to 100%"));
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
-        if self.canvas.click(grip) { self.drag = Drag::Volume { now: set, line: place }; }
+        let apply_vol = |this: &mut Self, v: u32| {
+            if let Some(at) = this.selected { this.project.run(Edit::SetVolume { at, volume: v }); }
+            if let Some(l) = this.chosen_layer() { this.project.run(Edit::SetLayer { layer: Layer { clip: Clip { volume: v, ..l.clip }, start: l.start, lane: l.lane } }); }
+            if let Some(s) = this.chosen_sound() { this.project.run(Edit::SetSound { sound: Sound { volume: v, ..s } }); }
+        };
+        if self.canvas.over(grip) && self.canvas.wheel != 0.0 {
+            let step = if self.canvas.wheel > 0.0 { 5i32 } else { -5i32 };
+            let next_v = (set as i32 + step).clamp(0, MAX_VOLUME as i32) as u32;
+            if next_v != set { apply_vol(self, next_v); }
+        } else if self.canvas.click(grip) {
+            if self.canvas.double_click {
+                if set != 100 { apply_vol(self, 100); }
+            } else {
+                self.drag = Drag::Volume { now: set, line: place };
+            }
+        }
         if let Some(s) = self.chosen_sound() {
             let rises = s.rise > 0;
             let fades = s.fade > 0;
@@ -2809,9 +2947,26 @@ impl Editor {
         self.canvas.rect(Rect::new(line.x + line.w * part - 6.0 * k, y - 6.0 * k, 12.0 * k, 12.0 * k), TEXT, 6.0 * k);
         self.canvas.label(&times(now), 12.0, line.x + line.w + 12.0 * k, y, 40.0 * k, TEXT);
         let grip = Rect::new(line.x - 8.0 * k, top + 6.0 * k, line.w + 16.0 * k, 28.0 * k);
-        self.canvas.tip(grip, tr("Kéo để đổi tốc độ. Giọng nói giữ nguyên cao độ", "Drag to change the speed. Voices keep their pitch"));
+        self.canvas.tip(grip, tr("Kéo, lăn chuột hoặc nhấp đúp để đặt lại 1x", "Drag, scroll, or double-click to reset to 1x"));
         if self.canvas.over(grip) { self.canvas.cursor = 2; }
-        if self.canvas.click(grip) { self.drag = Drag::Speed { now: set, line: place }; }
+        let apply_speed = |this: &mut Self, sp: u32| {
+            if let Some(at) = this.selected { this.set_speed(at, sp); }
+            if let Some(l) = this.chosen_layer() {
+                if l.clip.speed != sp && !this.project.set_layer_speed(l.clip.id, sp) { this.say(tr("Không đủ chỗ trên đường này cho tốc độ đó", "There is no room on this lane for that speed")); }
+            }
+        };
+        if self.canvas.over(grip) && self.canvas.wheel != 0.0 {
+            let idx = SPEEDS.iter().take_while(|s| **s < set).count() as i32;
+            let next_i = (idx + if self.canvas.wheel > 0.0 { 1 } else { -1 }).clamp(0, SPEEDS.len() as i32 - 1) as usize;
+            let sp = SPEEDS[next_i];
+            if sp != set { apply_speed(self, sp); }
+        } else if self.canvas.click(grip) {
+            if self.canvas.double_click {
+                if set != 100 { apply_speed(self, 100); }
+            } else {
+                self.drag = Drag::Speed { now: set, line: place };
+            }
+        }
         // Freeze Frame & Reverse buttons for selected main video clips.
         if self.selected.is_some() {
             let x0 = place.0 + place.1 + 52.0;
@@ -3082,64 +3237,92 @@ impl Editor {
         }
         out
     }
-    /// The clips' edges, the playhead, active beats and the beginning attract what comes near.
-    fn snap(&self, t: i64) -> i64 {
+    /// The clips' edges, the playhead, active beats and the beginning attract what comes near. Hold Alt to bypass.
+    fn snap(&self, t: i64) -> (i64, Option<i64>) {
+        if self.canvas.alt { return (t, None); }
         let near = ((8.0 / self.zoom) as f64 * TICKS as f64) as i64;
         let mut best = near;
-        let mut to = t;
+        let mut to = None;
         let mut edge = 0;
-        let mut look = |x: i64| { if (x - t).abs() < best { best = (x - t).abs(); to = x; } };
+        let mut look = |x: i64| { if (x - t).abs() < best { best = (x - t).abs(); to = Some(x); } };
         look(self.playhead());
         look(0);
         for c in self.project.track.clips.iter() { edge += c.len; look(edge); }
         for b in self.beat_marks() { look(b); }
-        to
+        match to { Some(x) => (x, Some(x)), None => (t, None) }
+    }
+    /// Draws a subtle vertical accent guide line across the timeline when snapping triggers during drag.
+    fn draw_snap_line(&mut self, t: i64) {
+        let k = self.canvas.k;
+        let x = self.x_of(t).floor();
+        if x < 0.0 || x > self.canvas.w { return; }
+        let foot = self.foot() * k;
+        let top = self.canvas.h - foot + 40.0 * k;
+        let h = foot - 46.0 * k;
+        self.canvas.rect(Rect::new(x, top, 1.5 * k.max(1.0), h), with_alpha(ACCENT, 0.85), 0.0);
     }
     /// The start and length of what is dragged on a lane, `by` later than it was. `first..last` is as far as its edges may
     /// go. When all of it moves, there may be something in the way still.
-    fn stretched(&self, was: (i64, i64), part: Part, by: i64, first: i64, last: i64) -> (i64, i64) {
+    fn stretched(&self, was: (i64, i64), part: Part, by: i64, first: i64, last: i64) -> (i64, i64, Option<i64>) {
         let clamp = |t: i64, a: i64, b: i64| if t < a { a } else if t > b { b } else { t };
         let (start, len) = was;
         let end = start + len;
         match part {
             Part::Middle => {
                 let t = to_grid(start + by);
-                let (a, b) = (self.snap(t), self.snap(t + len) - len);
-                let t = if a != t { a } else { b };
-                (if t < 0 { 0 } else { t }, len)
+                let (a, sa) = self.snap(t);
+                let (b, sb) = self.snap(t + len);
+                let (t, line) = if sa.is_some() { (a, sa) } else { (b - len, sb) };
+                (if t < 0 { 0 } else { t }, len, line)
             }
-            Part::Left => { let t = clamp(self.snap(to_grid(start + by)), first, end - MIN_LEN); (t, end - t) }
-            Part::Right => (start, clamp(self.snap(to_grid(end + by)), start + MIN_LEN, last) - start),
+            Part::Left => {
+                let (snapped, line) = self.snap(to_grid(start + by));
+                let t = clamp(snapped, first, end - MIN_LEN);
+                (t, end - t, if t == snapped { line } else { None })
+            }
+            Part::Right => {
+                let (snapped, line) = self.snap(to_grid(end + by));
+                let e = clamp(snapped, start + MIN_LEN, last);
+                (start, e - start, if e == snapped { line } else { None })
+            }
         }
     }
-    fn dragged_sound(&self, old: Sound, part: Part, by: i64) -> Sound {
+    fn dragged_sound(&self, old: Sound, part: Part, by: i64) -> (Sound, Option<i64>) {
         let all = self.project.track.sound_lane(old.lane);
-        let at = match all.iter().position(|s| s.id == old.id) { Some(i) => i, None => return old };
+        let at = match all.iter().position(|s| s.id == old.id) { Some(i) => i, None => return (old, None) };
         let (low, high) = around(&all, at);
         let first = if low > old.start - old.from { low } else { old.start - old.from };
         let whole = match self.project.find(old.media) { Some(m) => old.start + m.duration - old.from, None => old.end() };
-        let (start, len) = self.stretched((old.start, old.len), part, by, first, if whole < high { whole } else { high });
-        match part {
+        let (start, len, line) = self.stretched((old.start, old.len), part, by, first, if whole < high { whole } else { high });
+        let s = match part {
             Part::Middle => Sound { start: room(&all, start, len, old.id), ..old },
             _ => Sound { start, len, from: old.from + start - old.start, ..old },
-        }
+        };
+        (s, line)
     }
-    fn dragged_layer(&self, old: Layer, part: Part, by: i64, lane: u32) -> Layer {
+    fn dragged_layer(&self, old: Layer, part: Part, by: i64, lane: u32) -> (Layer, Option<i64>) {
         let all = self.project.track.layer_lane(lane);
         let c = old.clip.clone();
-        if part == Part::Middle { return Layer { start: room(&all, if by == 0 { old.start } else { self.stretched((old.start, c.len), part, by, 0, 0).0 }, c.len, c.id), lane, ..old }; }
-        let at = match all.iter().position(|l| l.clip.id == c.id) { Some(i) => i, None => return old };
+        if part == Part::Middle {
+            let (s, line) = if by == 0 { (old.start, None) } else { let r = self.stretched((old.start, c.len), part, by, 0, 0); (r.0, r.2) };
+            return (Layer { start: room(&all, s, c.len, c.id), lane, ..old }, line);
+        }
+        let at = match all.iter().position(|l| l.clip.id == c.id) { Some(i) => i, None => return (old, None) };
         let (low, high) = around(&all, at);
         let whole = match self.project.find(c.media) { Some(m) => lasting(m.duration - c.from, c.speed), None => c.len };
-        let (start, len) = self.stretched((old.start, c.len), part, by, low.max(old.start - lasting(c.from, c.speed)), high.min(old.start + whole));
-        Layer { start, clip: Clip { from: (c.from + span(start - old.start, c.speed)).max(0), len, ..c }, ..old }
+        let (start, len, line) = self.stretched((old.start, c.len), part, by, low.max(old.start - lasting(c.from, c.speed)), high.min(old.start + whole));
+        (Layer { start, clip: Clip { from: (c.from + span(start - old.start, c.speed)).max(0), len, ..c }, ..old }, line)
     }
-    fn dragged_title(&self, id: u32, was: (i64, i64), part: Part, by: i64, lane: u32) -> (i64, i64) {
+    fn dragged_title(&self, id: u32, was: (i64, i64), part: Part, by: i64, lane: u32) -> ((i64, i64), Option<i64>) {
         let all = self.project.track.lane(lane);
-        if part == Part::Middle { return (room(&all, if by == 0 { was.0 } else { self.stretched(was, part, by, 0, 0).0 }, was.1, id), was.1); }
-        let at = match all.iter().position(|t| t.id == id) { Some(i) => i, None => return was };
+        if part == Part::Middle {
+            let (s, line) = if by == 0 { (was.0, None) } else { let r = self.stretched(was, part, by, 0, 0); (r.0, r.2) };
+            return ((room(&all, s, was.1, id), was.1), line);
+        }
+        let at = match all.iter().position(|t| t.id == id) { Some(i) => i, None => return (was, None) };
         let (low, high) = around(&all, at);
-        self.stretched(was, part, by, low, high)
+        let (s, len, line) = self.stretched(was, part, by, low, high);
+        ((s, len), line)
     }
 
     fn clips(&mut self, r: Rect, body: Rect, taken: bool) {
@@ -3249,26 +3432,30 @@ impl Editor {
             Drag::None => return,
             Drag::Seek => {
                 let mut t = self.time_at(mx);
-                let mut best = 7.0 * k;
-                let mut edge = 0;
-                for i in 0..self.project.track.clips.len() + 1 {
-                    let d = (self.x_of(edge) - mx).abs();
-                    if d < best { best = d; t = edge; }
-                    if i < self.project.track.clips.len() { edge += self.project.track.clips[i].len; }
-                }
-                if let Some(c) = self.chosen_clip() { // its keys hold on to the playhead, too
-                    let start = self.when(c.id).0;
-                    for m in c.view.moments() {
-                        if m < c.from || m > c.from + c.span() { continue; }
-                        let to = start + lasting(m - c.from, c.speed);
-                        let d = (self.x_of(to) - mx).abs();
-                        if d < best { best = d; t = to; }
+                let mut snapped = None;
+                if !self.canvas.alt {
+                    let mut best = 7.0 * k;
+                    let mut edge = 0;
+                    for i in 0..self.project.track.clips.len() + 1 {
+                        let d = (self.x_of(edge) - mx).abs();
+                        if d < best { best = d; t = edge; snapped = Some(edge); }
+                        if i < self.project.track.clips.len() { edge += self.project.track.clips[i].len; }
+                    }
+                    if let Some(c) = self.chosen_clip() { // its keys hold on to the playhead, too
+                        let start = self.when(c.id).0;
+                        for m in c.view.moments() {
+                            if m < c.from || m > c.from + c.span() { continue; }
+                            let to = start + lasting(m - c.from, c.speed);
+                            let d = (self.x_of(to) - mx).abs();
+                            if d < best { best = d; t = to; snapped = Some(to); }
+                        }
+                    }
+                    for b in self.beat_marks() {
+                        let d = (self.x_of(b) - mx).abs();
+                        if d < best { best = d; t = b; snapped = Some(b); }
                     }
                 }
-                for b in self.beat_marks() {
-                    let d = (self.x_of(b) - mx).abs();
-                    if d < best { best = d; t = b; }
-                }
+                if let Some(st) = snapped { self.draw_snap_line(st); }
                 let t = to_100ns(if t < 0 { 0 } else { t });
                 if self.canvas.held && (t - self.player.now()).abs() > 1 || self.canvas.pressed { self.player.seek(t); }
             }
@@ -3281,24 +3468,30 @@ impl Editor {
                 let before = lasting(old.from, old.speed);
                 let inside = mark - start; // the playhead, from the clip's old beginning
                 let beats = self.beat_marks();
+                let mut snapped = None;
                 let c = &mut self.project.track.clips[at];
                 if left {
                     let mut by = by;
-                    if inside > 0 && inside < old.len && (by - inside).abs() < near { by = inside; }
-                    for &b in &beats { let d = b - start; if d > -before && d < old.len - MIN_LEN && (by - d).abs() < near { by = d; } }
-                    if by < -before { by = -before; }
-                    if by > old.len - MIN_LEN { by = old.len - MIN_LEN; }
+                    if !self.canvas.alt {
+                        if inside > 0 && inside < old.len && (by - inside).abs() < near { by = inside; snapped = Some(start + inside); }
+                        for &b in &beats { let d = b - start; if d > -before && d < old.len - MIN_LEN && (by - d).abs() < near { by = d; snapped = Some(b); } }
+                    }
+                    if by < -before { by = -before; snapped = None; }
+                    if by > old.len - MIN_LEN { by = old.len - MIN_LEN; snapped = None; }
                     c.from = old.from + span(by, old.speed);
                     c.len = old.len - by;
                 } else {
                     let mut len = old.len + by;
-                    if inside > 0 && (len - inside).abs() < near { len = inside; }
-                    for &b in &beats { let d = b - start; if d >= MIN_LEN && d <= most && (len - d).abs() < near { len = d; } }
-                    if len < MIN_LEN { len = MIN_LEN; }
-                    if len > most { len = most; }
+                    if !self.canvas.alt {
+                        if inside > 0 && (len - inside).abs() < near { len = inside; snapped = Some(start + inside); }
+                        for &b in &beats { let d = b - start; if d >= MIN_LEN && d <= most && (len - d).abs() < near { len = d; snapped = Some(b); } }
+                    }
+                    if len < MIN_LEN { len = MIN_LEN; snapped = None; }
+                    if len > most { len = most; snapped = None; }
                     c.len = len;
                 }
                 let now = c.len;
+                if let Some(st) = snapped { self.draw_snap_line(st); }
                 if (mx - x).abs() > 1.0 && !self.canvas.released {
                     let t = if left { start } else { start + now - GRID };
                     self.play(t);
@@ -3324,8 +3517,9 @@ impl Editor {
             Drag::Sound { old, part, x, .. } => {
                 self.canvas.cursor = if part == Part::Middle { 2 } else { 1 };
                 let by = (((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64;
-                let now = if (mx - x).abs() > far { self.dragged_sound(old, part, by) } else { old };
+                let (now, snapped) = if (mx - x).abs() > far { self.dragged_sound(old, part, by) } else { (old, None) };
                 self.drag = Drag::Sound { old, now, part, x };
+                if let Some(st) = snapped { self.draw_snap_line(st); }
                 if now != old {
                     let s = if part == Part::Middle { format!("{} {}", tr("Bắt đầu", "Start"), time(now.start)) } else { format!("{} {}", tr("Dài", "Length"), time(now.len)) };
                     let w = self.canvas.width(&s, 12.0) + 16.0 * k;
@@ -3339,8 +3533,9 @@ impl Editor {
                 let sideways = sideways && (part != Part::Middle || (my - y).abs() < 10.0 * k);
                 let lane = if sideways { old.lane } else { self.over_lane().unwrap_or(0) };
                 let by = if (mx - x).abs() > far { (((mx - x) / k / self.zoom) as f64 * TICKS as f64) as i64 } else { 0 };
-                let now = if by != 0 || lane != old.lane { self.dragged_layer(old.clone(), part, by, lane) } else { old.clone() };
+                let (now, snapped) = if by != 0 || lane != old.lane { self.dragged_layer(old.clone(), part, by, lane) } else { (old.clone(), None) };
                 self.drag = Drag::Layer { old: old.clone(), now: now.clone(), part, x, y, mark, sideways };
+                if let Some(st) = snapped { self.draw_snap_line(st); }
                 if part != Part::Middle && now != before && !self.canvas.released {
                     // The frame where it would begin or end.
                     if let Some(at) = self.project.track.layer(now.clip.id) { self.project.track.layers[at] = now.clone(); }
@@ -3362,8 +3557,9 @@ impl Editor {
                 let up = if sideways { 0 } else { ((y - my) / (self.steps().0 * k)).round() as i32 };
                 let lane = (old as i32 + up).max(0).min(self.lanes() as i32 - 1) as u32;
                 let by = if (mx - x).abs() > far { by } else { 0 };
-                let now = if by != 0 || lane != old { self.dragged_title(id, was, part, by, lane) } else { was };
+                let (now, snapped) = if by != 0 || lane != old { self.dragged_title(id, was, part, by, lane) } else { (was, None) };
                 self.drag = Drag::Title { id, was, now, part, x, y, lane, sideways };
+                if let Some(st) = snapped { self.draw_snap_line(st); }
                 if now != was {
                     let s = if part == Part::Middle { format!("{} {}", tr("Bắt đầu", "Start"), time(now.0)) } else { format!("{} {}", tr("Dài", "Length"), time(now.1)) };
                     let w = self.canvas.width(&s, 12.0) + 16.0 * k;
@@ -3740,6 +3936,64 @@ impl Editor {
             }
         }
     }
+    /// Clean, minimal dark-themed keyboard shortcut cheatsheet overlay (F1 / ?).
+    fn shortcuts_overlay(&mut self) {
+        let (w, h, k) = (self.canvas.w, self.canvas.h, self.canvas.k);
+        self.canvas.live = true;
+        self.canvas.cursor = 0;
+        let a = self.canvas.anim_from(0x540C_0001, 0.0, 1.0, 16.0);
+        self.canvas.rect(Rect::new(0.0, 0.0, w, h), with_alpha(0xA800_0000, a), 0.0);
+        let pw = (640.0 * k).min(w - 32.0 * k);
+        let ph = (392.0 * k).min(h - 32.0 * k);
+        let slide = (1.0 - a) * 12.0 * k;
+        let r = Rect::new((w - pw) / 2.0, (h - ph) / 2.0 + slide, pw, ph);
+        self.canvas.box_border(r, PANEL, BORDER, 12.0 * k);
+        self.canvas.label(tr("Phím tắt", "Keyboard shortcuts"), 17.0, r.x + 24.0 * k, r.y + 30.0 * k, pw - 96.0 * k, TEXT);
+        let close_r = Rect::new(r.x + pw - 44.0 * k, r.y + 16.0 * k, 28.0 * k, 28.0 * k);
+        if self.canvas.button(close_r, "×", tr("Đóng (Esc)", "Close (Esc)"), true, false) {
+            self.shortcuts = false;
+            return;
+        }
+        let left_rows: [(&str, &str, &str); 9] = [
+            ("Space", "Phát / Tạm dừng", "Play / Pause"),
+            ("← / →", "Lùi / Tiến 1 khung", "Step back / forward"),
+            ("Home / End", "Đầu / Cuối timeline", "Jump to start / end"),
+            ("[ / ]", "Điểm cắt trước / sau", "Prev / next cut point"),
+            ("Ctrl+B", "Tách tại đầu phát", "Split at playhead"),
+            ("Del / Bksp", "Xóa mục đã chọn", "Delete selection"),
+            ("M", "Tắt / Bật tiếng", "Toggle mute"),
+            ("Ctrl+A", "Chọn tất cả clip", "Select all clips"),
+            ("Ctrl+C/V/D", "Chép / Dán / Nhân đôi", "Copy / Paste / Duplicate"),
+        ];
+        let right_rows: [(&str, &str, &str); 9] = [
+            ("Ctrl+Z / Y", "Hoàn tác / Làm lại", "Undo / Redo"),
+            ("+ / −", "Phóng to / Thu nhỏ", "Zoom timeline in / out"),
+            ("F", "Vừa khung timeline", "Fit whole timeline"),
+            ("Alt + Drag", "Tạm tắt hít cạnh", "Bypass snapping"),
+            ("2× Click", "Đặt lại thanh trượt", "Reset slider default"),
+            ("Ctrl+O / S", "Mở / Lưu dự án", "Open / Save project"),
+            ("Ctrl+I", "Nhập file media", "Import media"),
+            ("Ctrl+E", "Xuất video MP4", "Export MP4"),
+            ("F1 / ?", "Hiện / Ẩn bảng phím", "Toggle this cheatsheet"),
+        ];
+        let col_w = (pw - 64.0 * k) / 2.0;
+        let row_h = 30.0 * k;
+        let y0 = r.y + 62.0 * k;
+        for (col, rows) in [left_rows.as_slice(), right_rows.as_slice()].iter().enumerate() {
+            let cx = r.x + 24.0 * k + col as f32 * (col_w + 16.0 * k);
+            for (i, &(keys, vi, en)) in rows.iter().enumerate() {
+                let ry = y0 + i as f32 * row_h;
+                let badge = Rect::new(cx, ry - 11.0 * k, 84.0 * k, 22.0 * k);
+                self.canvas.box_border(badge, CARD, BORDER, 5.0 * k);
+                self.canvas.centered(keys, 11.0, badge, ACCENT);
+                self.canvas.label(tr(vi, en), 12.0, cx + 94.0 * k, ry, col_w - 96.0 * k, TEXT);
+            }
+        }
+        self.canvas.centered(tr("Nhấn Esc hoặc F1 để đóng", "Press Esc or F1 to close"), 11.5, Rect::new(r.x, r.y + ph - 34.0 * k, pw, 22.0 * k), DIM);
+        if self.canvas.pressed && !r.has(self.canvas.mx, self.canvas.my) {
+            self.shortcuts = false;
+        }
+    }
 }
 impl Drop for Editor {
     fn drop(&mut self) {
@@ -3754,6 +4008,37 @@ impl Drop for Editor {
 fn part_at(b: Rect, mx: f32, k: f32) -> Part {
     let edge = if b.w > 30.0 * k { 8.0 * k } else { b.w / 4.0 };
     if mx < b.x + edge { Part::Left } else if mx >= b.x + b.w - edge { Part::Right } else { Part::Middle }
+}
+/// Bilingual human-readable name for a history edit. When `inverse` is true (undo stack), flips insert/delete/split/join.
+fn edit_name(e: &Edit, inverse: bool) -> &'static str {
+    match e {
+        Edit::Insert { .. } => if inverse { tr("Xóa clip", "Delete clip") } else { tr("Thêm clip", "Add clip") },
+        Edit::Delete { .. } => if inverse { tr("Thêm clip", "Add clip") } else { tr("Xóa clip", "Delete clip") },
+        Edit::Move { .. } => tr("Di chuyển clip", "Move clip"),
+        Edit::Trim { .. } => tr("Cắt mép clip", "Trim clip"),
+        Edit::Split { .. } => if inverse { tr("Nối clip", "Join clips") } else { tr("Tách clip", "Split clip") },
+        Edit::Join { .. } => if inverse { tr("Tách clip", "Split clip") } else { tr("Nối clip", "Join clips") },
+        Edit::SetMuted { .. } => tr("Đổi tắt tiếng", "Toggle mute"),
+        Edit::SetVolume { .. } => tr("Đổi âm lượng", "Change volume"),
+        Edit::SetSpeed { .. } => tr("Đổi tốc độ", "Change speed"),
+        Edit::SetViews { .. } => tr("Chỉnh hình ảnh", "Adjust picture"),
+        Edit::SetJoin { .. } | Edit::SetJoins { .. } => tr("Đổi chuyển cảnh", "Change transition"),
+        Edit::AddSound { .. } => if inverse { tr("Xóa âm thanh", "Delete audio") } else { tr("Thêm âm thanh", "Add audio") },
+        Edit::DeleteSound { .. } => if inverse { tr("Thêm âm thanh", "Add audio") } else { tr("Xóa âm thanh", "Delete audio") },
+        Edit::SetSound { .. } => tr("Chỉnh âm thanh", "Edit audio"),
+        Edit::SplitSound { .. } => if inverse { tr("Nối âm thanh", "Join audio") } else { tr("Tách âm thanh", "Split audio") },
+        Edit::JoinSound { .. } => if inverse { tr("Tách âm thanh", "Split audio") } else { tr("Nối âm thanh", "Join audio") },
+        Edit::AddTitle { .. } => if inverse { tr("Xóa chữ", "Delete title") } else { tr("Thêm chữ", "Add title") },
+        Edit::DeleteTitle { .. } => if inverse { tr("Thêm chữ", "Add title") } else { tr("Xóa chữ", "Delete title") },
+        Edit::SetTitle { .. } => tr("Chỉnh chữ", "Edit title"),
+        Edit::SwapTitles { .. } => tr("Cập nhật phụ đề", "Update captions"),
+        Edit::AddLayer { .. } => if inverse { tr("Xóa lớp", "Delete layer") } else { tr("Thêm lớp", "Add layer") },
+        Edit::DeleteLayer { .. } => if inverse { tr("Thêm lớp", "Add layer") } else { tr("Xóa lớp", "Delete layer") },
+        Edit::SetLayer { .. } => tr("Chỉnh lớp", "Edit layer"),
+        Edit::SplitLayer { .. } => if inverse { tr("Nối lớp", "Join layers") } else { tr("Tách lớp", "Split layer") },
+        Edit::JoinLayer { .. } => if inverse { tr("Tách lớp", "Split layer") } else { tr("Nối lớp", "Join layers") },
+        Edit::Batch(_) => tr("Thao tác nhiều mục", "Batch edit"),
+    }
 }
 /// A speed as it is written: 1,5x, and 1.5x in English.
 fn times(speed: u32) -> String {
@@ -3780,13 +4065,23 @@ fn moved_with(folder: &str, path: &str) -> Option<String> {
     None
 }
 
+static NEXT_PART: AtomicU64 = AtomicU64::new(1);
+
 /// The old file stays whole until the new one is on the disk.
 fn write_whole(path: &str, text: &str) -> std::io::Result<()> {
-    let part = format!("{}.part", path);
-    {
+    let part = format!("{}.{}.{}.part", path, std::process::id(), NEXT_PART.fetch_add(1, Ordering::Relaxed));
+    let written = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&part)?;
         f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
     }
-    std::fs::rename(&part, path)
+    if let Err(e) = std::fs::rename(&part, path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    Ok(())
 }

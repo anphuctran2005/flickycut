@@ -8,6 +8,7 @@ use crate::player::SECOND;
 use crate::sequence::Pic;
 use crate::timeline::{from_100ns, to_100ns, Pose, WHOLE};
 use crate::motion::View;
+use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -142,9 +143,14 @@ fn run_reverse(src: &str, from_ticks: i64, span_ticks: i64, part_path: &str, sta
         return Outcome::Failed(platform::last_error());
     }
 
-    // 2. Decode video in bounded chunks from the end backward (~1 s per chunk) to cap VRAM usage.
+    // 2. Decode video backward in VRAM-budgeted chunks, rendering each decoded NV12 frame into a standalone BGRA
+    //    texture and releasing the Media pool slot immediately (platform/media.cpp limits POOL = 8 held frames).
+    //    A VecDeque tail window keeps at most `max_frames` textures and guarantees full coverage of VFR bursts.
     //    Sample by reversed source timestamp `t_src = end_100ns - t_out` so VFR videos keep exact duration & A/V sync.
-    let chunk_dur = SECOND;
+    const VRAM_BUDGET: u64 = 256 * 1024 * 1024;
+    let frame_bytes = (w as u64) * (h as u64) * 4;
+    let max_frames = (VRAM_BUDGET / frame_bytes.max(1)).clamp(4, 90) as usize;
+    let chunk_dur = (SECOND * max_frames as i64 / fps as i64).clamp(SECOND / 4, SECOND);
     let mut chunk_end = end_100ns;
     let mut out_idx = 0i64;
     let mut audio_pos = 0usize;
@@ -152,26 +158,61 @@ fn run_reverse(src: &str, from_ticks: i64, span_ticks: i64, part_path: &str, sta
     let mut audio_buf = vec![0.0f32; block * 2];
     let mut quads: Vec<Quad> = Vec::new();
     let mut failed = false;
+    let mut cancelled = false;
 
     while chunk_end > start_100ns && out_idx < total_frames {
         if state.lock().unwrap().cancel { platform::export_abort(); return Outcome::Cancelled; }
         let chunk_start = (chunk_end - chunk_dur).max(start_100ns);
-        let mut frames: Vec<Frame> = Vec::new();
+        let mut frames: VecDeque<Frame> = VecDeque::with_capacity(max_frames);
+        let mut dropped = false;
         if video.seek(chunk_start) {
             while let Ok(f) = video.read_video(chunk_start) {
+                if state.lock().unwrap().cancel {
+                    platform::release(f.tex);
+                    cancelled = true;
+                    break;
+                }
                 if f.pts >= chunk_end { platform::release(f.tex); break; }
-                frames.push(f);
-                if frames.len() >= 90 { break; }
+                quads.clear();
+                let pic = Pic { frame: f, since: 0, at: 0, until: 1, turns: info.turns, still: false };
+                if let Some(q) = pic.fit(0.0, 0.0, w as f32, h as f32) { quads.push(q); }
+                let tex = platform::render(&quads, w, h, 0xFF00_0000);
+                platform::release(f.tex);
+                let Some(tex) = tex else { failed = true; break; };
+                if frames.len() >= max_frames {
+                    if let Some(old) = frames.pop_front() { platform::free_texture(old.tex); }
+                    dropped = true;
+                }
+                frames.push_back(Frame { tex, pts: f.pts, dur: f.dur, w, h, tex_w: w, tex_h: h });
             }
         }
+        if cancelled {
+            for f in frames { platform::free_texture(f.tex); }
+            platform::export_abort();
+            return Outcome::Cancelled;
+        }
+        if failed {
+            for f in frames { platform::free_texture(f.tex); }
+            platform::export_abort();
+            return Outcome::Failed(platform::last_error());
+        }
+        if frames.is_empty() && chunk_start > start_100ns {
+            chunk_end = chunk_start;
+            continue;
+        }
+        let window_start = if dropped {
+            frames.front().map_or(chunk_start, |f| f.pts.max(start_100ns))
+        } else {
+            chunk_start
+        };
         while out_idx < total_frames {
             let t = out_idx * SECOND / fps as i64;
             let t_src = end_100ns - t;
-            if t_src < chunk_start && chunk_start > start_100ns { break; }
+            if t_src < window_start && window_start > start_100ns { break; }
             let len = (out_idx + 1) * SECOND / fps as i64 - t;
             quads.clear();
-            if let Some(f) = frames.iter().rev().find(|f| f.pts <= t_src).or_else(|| frames.first()) {
-                let pic = Pic { frame: *f, since: 0, at: 0, until: 1, turns: info.turns, still: false };
+            if let Some(f) = frames.iter().rev().find(|f| f.pts <= t_src).or_else(|| frames.front()) {
+                let pic = Pic { frame: *f, since: 0, at: 0, until: 1, turns: 0, still: true };
                 if let Some(q) = pic.fit(0.0, 0.0, w as f32, h as f32) { quads.push(q); }
             }
             if !platform::export_video(&quads, t, len) { failed = true; break; }
@@ -184,9 +225,9 @@ fn run_reverse(src: &str, from_ticks: i64, span_ticks: i64, part_path: &str, sta
             if !platform::export_audio(&audio_buf, block, t) { failed = true; break; }
             out_idx += 1;
         }
-        for f in frames { platform::release(f.tex); }
+        for f in frames { platform::free_texture(f.tex); }
         if failed { platform::export_abort(); return Outcome::Failed(platform::last_error()); }
-        chunk_end = chunk_start;
+        chunk_end = window_start;
         state.lock().unwrap().part = (out_idx as f32 / total_frames as f32).clamp(0.0, 0.99);
         platform::wake();
     }

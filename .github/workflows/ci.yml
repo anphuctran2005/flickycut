@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache llvm-mingw toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\FlickyCut-dev
+          key: llvm-mingw-${{ hashFiles('tools/setup.ps1') }}
+
+      - name: Cache Cargo registry and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            ~\.cargo\git\db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Setup C++ toolchain
+        run: powershell -ExecutionPolicy Bypass -File tools\setup.ps1
+
+      - name: Build fc_platform.dll, flickycut.exe, and tests
+        run: powershell -ExecutionPolicy Bypass -File tools\build.ps1
+
+      - name: Run headless tests (FFI probe and Rust logic)
+        working-directory: out
+        run: |
+          .\probe.exe
+          if ($LASTEXITCODE -ne 0) { throw "probe.exe failed ($LASTEXITCODE)" }
+          .\test_logic.exe
+          if ($LASTEXITCODE -ne 0) { throw "test_logic.exe failed ($LASTEXITCODE)" }
+
+      # Skipped in headless CI (require hardware/desktop GPU, WASAPI audio device,
+      # Media Foundation codecs, and/or generated test media from tests\make-media.ps1):
+      #   - out\test_platform.exe (core, locks, video, audio, write) — main() calls fc_init()
+      #     which creates a Win32 window + D3D11 device; core() also calls fc_audio_open().
+      #   - out\test_engine.exe (pictures, music, titles, sync, voice, exporting, joins,
+      #     poses, layers, keyed, motion, fx, helped, and benchmarks playing, joined,
+      #     stacked, scrubbing, losing, light).
+      #   - tests\*.py (titles, speeds, joins, layers, keys, motion, fx) — inspect MP4s
+      #     exported by test_engine.exe.

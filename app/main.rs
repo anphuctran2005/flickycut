@@ -56,7 +56,39 @@ fn options() -> Options {
 }
 fn number(text: Option<String>) -> u64 { match text { Some(t) => t.parse::<u64>().unwrap_or(0), None => 0 } }
 
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let dir = format!("{}\\FlickyCut\\logs", local);
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let path = format!("{}\\crash.log", dir);
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    use std::io::Write;
+                    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let thread = std::thread::current();
+                    let name = thread.name().unwrap_or("unnamed");
+                    let loc = match info.location() {
+                        Some(l) => format!("{}:{}:{}", l.file(), l.line(), l.column()),
+                        None => String::from("unknown"),
+                    };
+                    let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                        *s
+                    } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                        s.as_str()
+                    } else {
+                        "non-string payload"
+                    };
+                    let _ = writeln!(f, "[{}] thread={} panic at {}: {}", ts, name, loc, msg);
+                }
+            }
+        }
+        prev(info);
+    }));
+}
+
 fn main() {
+    install_panic_hook();
     let started = Instant::now();
     if std::env::args().nth(1).as_deref() == Some("--listen") { std::process::exit(listen::run()); }
     let o = options();

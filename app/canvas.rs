@@ -69,7 +69,7 @@ pub struct Canvas {
     pub mx: f32, pub my: f32,
     /// The button went down, or up, in the event being handled.
     pub pressed: bool, pub released: bool, pub held: bool,
-    pub wheel: f32, pub ctrl: bool,
+    pub wheel: f32, pub ctrl: bool, pub alt: bool, pub double_click: bool,
     /// Off while a dialog covers what is being laid out.
     pub live: bool,
     /// No tooltips.
@@ -82,7 +82,7 @@ impl Canvas {
     pub fn new() -> Canvas {
         Canvas { quads: Vec::new(), texts: Vec::new(), anims: Vec::new(), frame_id: 0, last_frame: Instant::now(), dt: 1.0 / 60.0, moving: false,
             tick: 0, w: 0.0, h: 0.0, k: 1.0, mx: -1.0, my: -1.0,
-            pressed: false, released: false, held: false, wheel: 0.0, ctrl: false, live: true, quiet: false, cursor: 0, tip: None }
+            pressed: false, released: false, held: false, wheel: 0.0, ctrl: false, alt: false, double_click: false, live: true, quiet: false, cursor: 0, tip: None }
     }
     /// Lets go of every texture. They are made again when they are needed.
     pub fn forget(&mut self) {
