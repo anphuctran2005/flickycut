@@ -77,9 +77,12 @@ impl Drop for FontFetch {
 }
 
 fn valid_font(path: &str) -> bool {
-    let Ok(bytes) = std::fs::read(path) else { return false };
-    if bytes.len() < 128 { return false; }
-    matches!(&bytes[..4], [0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let Ok(meta) = f.metadata() else { return false };
+    if meta.len() < 128 { return false; }
+    let mut head = [0u8; 8];
+    if std::io::Read::read_exact(&mut f, &mut head).is_err() { return false; }
+    matches!(&head[..4], [0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")
 }
 
 fn download(base: &str, extra: &Extra) -> Result<(), String> {

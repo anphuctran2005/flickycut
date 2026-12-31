@@ -76,8 +76,12 @@ impl Drop for StickerFetch {
 }
 
 fn valid_png(p: &str) -> bool {
-    let Ok(bytes) = std::fs::read(p) else { return false };
-    bytes.len() > 64 && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let Ok(meta) = f.metadata() else { return false };
+    if meta.len() <= 64 { return false; }
+    let mut head = [0u8; 8];
+    if std::io::Read::read_exact(&mut f, &mut head).is_err() { return false; }
+    &head == b"\x89PNG\r\n\x1a\n"
 }
 
 fn download(base: &str, dst: &str, rel: &str) -> Result<(), String> {

@@ -16,7 +16,8 @@ use crate::motion::{Anim, AnimGroup, AnimKind, Ease, FxGroup, FxKind, Values, Vi
 use crate::platform;
 use crate::platform::{Event, Lines, Quad};
 use crate::player::{Player, SECOND};
-use crate::project::{joined, Aspect, Project, Resolution};
+use crate::project::{joined, Aspect, BlendMode, ChromaKey, ClipPro, Mask, MaskKind, Project, Resolution};
+use crate::ramp::{RampPoint, SpeedRamp};
 use crate::recent;
 use crate::recent::Recent;
 use crate::reverse;
@@ -74,6 +75,8 @@ enum Drag {
     Blur { now: u8 },
     /// Strength of a visual effect.
     FxStrength { kind: FxKind, now: u8 },
+    /// Pro inspector slider: 0 = feather, 1 = chroma similarity, 2 = smoothness, 3 = spill, 4 = LUT strength.
+    ProSlider { which: u8, now: i32 },
 }
 /// What is done to a clip's picture. A slider's number is its place in the panel; `Crop` has the edges that move: 1 the left
 /// one, 2 the top, 4 the right, 8 the bottom, and all of them to move what is left over the picture.
@@ -81,7 +84,7 @@ enum Drag {
 enum How { Move, Scale, Turn, Slider(usize), Crop(u32) }
 /// What is in place of the files while a clip is selected.
 #[derive(Clone, Copy, PartialEq)]
-enum Side { Files, Colors, Picture, Crop, Curve, Motion, Effects, Stickers }
+enum Side { Files, Colors, Picture, Crop, Curve, Motion, Effects, Pro, Stickers }
 #[derive(Clone, Copy, PartialEq)]
 enum StickerTab { Builtin, More }
 #[derive(Clone, Copy, PartialEq)]
@@ -1534,7 +1537,7 @@ impl Editor {
         self.preview(Rect::new(side, bar, w - side, h - bar - foot));
         self.field = Rect::new(0.0, 0.0, 0.0, 0.0);
         let panel = Rect::new(0.0, bar, side, h - bar - foot);
-        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else if self.side == Side::Stickers { self.sticker_panel(panel); } else { match (self.chosen_clip(), self.side) { (Some(c), Side::Colors) => self.color_panel(panel, c), (Some(c), Side::Picture) => self.pose_panel(panel, c), (Some(c), Side::Crop) => self.crop_panel(panel, c), (Some(c), Side::Curve) => self.curve_panel(panel, c), (Some(c), Side::Motion) => self.motion_panel(panel, c), (Some(c), Side::Effects) => self.fx_panel(panel, c), _ => self.media(panel) } }
+        if self.title.is_some() { self.title_panel(panel); } else if self.chosen_join().is_some() { self.join_panel(panel); } else if self.side == Side::Stickers { self.sticker_panel(panel); } else { match (self.chosen_clip(), self.side) { (Some(c), Side::Colors) => self.color_panel(panel, c), (Some(c), Side::Picture) => self.pose_panel(panel, c), (Some(c), Side::Crop) => self.crop_panel(panel, c), (Some(c), Side::Curve) => self.curve_panel(panel, c), (Some(c), Side::Motion) => self.motion_panel(panel, c), (Some(c), Side::Effects) => self.fx_panel(panel, c), (Some(c), Side::Pro) => self.pro_panel(panel, c), _ => self.media(panel) } }
         self.timeline(Rect::new(0.0, h - foot, w, foot));
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
@@ -1804,8 +1807,12 @@ impl Editor {
             if self.canvas.button(Rect::new(r.x + 190.0 * k, y, 44.0 * k, 30.0 * k), tr("H.ứng", "FX"), tr("Hiệu ứng ánh sáng, quang học và phong cách", "Light, lens and style effects"), true, on) {
                 self.side = if self.side == Side::Effects { Side::Files } else { Side::Effects };
             }
+            let on = self.side == Side::Pro || self.project.clip_pro(c.id).is_some_and(|p| !p.is_default());
+            if self.canvas.button(Rect::new(r.x + 237.0 * k, y, 34.0 * k, 30.0 * k), tr("Pro", "Pro"), tr("Hòa trộn, mặt nạ, tách phông, LUT và speed ramp", "Blend mode, mask, chroma key, LUT, and speed ramp"), true, on) {
+                self.side = if self.side == Side::Pro { Side::Files } else { Side::Pro };
+            }
             let props: &[usize] = if self.side == Side::Colors { &COLOR } else { &POSE };
-            let b = Rect::new(r.x + 237.0 * k, y, 24.0 * k, 30.0 * k);
+            let b = Rect::new(r.x + 274.0 * k, y, 24.0 * k, 30.0 * k);
             let on = self.on_key(&c).is_some_and(|t| props.iter().all(|p| c.view.has(*p, t)));
             let tip = if on { tr("Bỏ keyframe tại đầu phát", "Remove the keyframe at the playhead") } else if self.side == Side::Colors { tr("Đặt keyframe màu tại đầu phát", "Set a keyframe for the colors at the playhead") }
                 else { tr("Đặt keyframe tại đầu phát: hình sẽ chuyển động giữa các keyframe", "Set a keyframe at the playhead: the picture moves from one to the next") };
@@ -1815,7 +1822,7 @@ impl Editor {
         }
         let playing = self.player.playing();
         let some = self.player.duration() > 0;
-        let mid = if self.chosen().is_some() { (r.x + r.w / 2.0).max(r.x + 296.0 * k) } else { r.x + r.w / 2.0 };
+        let mid = if self.chosen().is_some() { (r.x + r.w / 2.0).max(r.x + 334.0 * k) } else { r.x + r.w / 2.0 };
         if self.canvas.button(Rect::new(mid - 30.0 * k, y, 60.0 * k, 30.0 * k), if playing { tr("Dừng", "Pause") } else { tr("Phát", "Play") }, tr("Phát hoặc dừng (Space)", "Play or pause (Space)"), some, false) { self.player.toggle(); }
         let now = time(self.playhead());
         self.canvas.label(&now, 14.0, mid + 36.0 * k, y + 15.0 * k, 58.0 * k, TEXT);
@@ -2631,6 +2638,196 @@ impl Editor {
         if self.canvas.button(b(1, 2, 254.0, 30.0), tr("Cho mọi clip", "For all clips"), tr("Dùng bộ hiệu ứng này cho mọi clip", "Use these effects for every clip"), n > 1 && self.layer.is_none(), false) {
             let fx = c.view.effects.clone();
             self.for_all(&c, |v| View { effects: fx.clone(), ..v.clone() });
+        }
+    }
+    /// Helper slider row for the Pro inspector panel: supports drag, mouse wheel (±5), and double-click reset.
+    /// Returns `Some(new_value)` when changed immediately by wheel or double-click.
+    fn pro_slider(&mut self, r: Rect, y: f32, label: &str, which: u8, val: i32, min: i32, max: i32, def: i32, suffix: &str, enabled: bool) -> Option<i32> {
+        let k = self.canvas.k;
+        let shown = match self.drag {
+            Drag::ProSlider { which: w, now } if w == which && enabled => now.clamp(min, max),
+            _ => val.clamp(min, max),
+        };
+        let label_col = if enabled { TEXT } else { DIM };
+        self.canvas.label(label, 11.0, r.x + 12.0 * k, y, 76.0 * k, label_col);
+        let line = Rect::new(r.x + 92.0 * k, y - 2.0 * k, 122.0 * k, 4.0 * k);
+        let span = (max - min).max(1) as f32;
+        let part = ((shown - min) as f32 / span).clamp(0.0, 1.0);
+        self.canvas.rect(line, RAISED, 2.0 * k);
+        if enabled {
+            self.canvas.rect(Rect::new(line.x, line.y, line.w * part, line.h), ACCENT, 2.0 * k);
+            self.canvas.rect(Rect::new(line.x + line.w * part - 5.0 * k, y - 5.0 * k, 10.0 * k, 10.0 * k), TEXT, 5.0 * k);
+        } else {
+            self.canvas.rect(Rect::new(line.x + line.w * part - 4.0 * k, y - 4.0 * k, 8.0 * k, 8.0 * k), DIM, 4.0 * k);
+        }
+        self.canvas.label(&format!("{}{}", shown, suffix), 11.0, line.x + line.w + 8.0 * k, y, 40.0 * k, DIM);
+        if !enabled { return None; }
+        let grip = Rect::new(line.x - 6.0 * k, y - 10.0 * k, line.w + 12.0 * k, 20.0 * k);
+        self.canvas.tip(grip, tr("Kéo, lăn chuột hoặc nhấp đúp để đặt lại", "Drag, scroll, or double-click to reset"));
+        if self.canvas.over(grip) { self.canvas.cursor = 2; }
+        if self.canvas.over(grip) && self.canvas.wheel != 0.0 {
+            let step = if self.canvas.wheel > 0.0 { 5 } else { -5 };
+            let next = (val + step).clamp(min, max);
+            if next != val { return Some(next); }
+        } else if self.canvas.click(grip) {
+            if self.canvas.double_click {
+                if val != def { return Some(def); }
+            } else {
+                self.drag = Drag::ProSlider { which, now: val };
+            }
+        }
+        None
+    }
+    /// In place of the files: Phase 9 Pro controls (blend mode, SDF mask, chroma key, LUT strength, speed ramp presets).
+    fn pro_panel(&mut self, r: Rect, c: Clip) {
+        let k = self.canvas.k;
+        let mut pro = self.project.clip_pro(c.id).cloned().unwrap_or_default();
+        let mut changed = false;
+        self.canvas.rect(r, PANEL, 0.0);
+        self.canvas.label(tr("Pro", "Pro"), 14.0, r.x + 12.0 * k, r.y + 23.0 * k, 160.0 * k, TEXT);
+        if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 26.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.side = Side::Files; return; }
+
+        let cell = |i: usize, of: usize, y: f32, h: f32| {
+            let w = (r.w - 24.0 * k - 4.0 * k * (of - 1) as f32) / of as f32;
+            Rect::new(r.x + 12.0 * k + i as f32 * (w + 4.0 * k), r.y + y * k, w, h * k)
+        };
+
+        // 1. Blend Mode (2 rows x 3)
+        self.canvas.label(tr("Hòa trộn", "Blend Mode"), 11.0, r.x + 12.0 * k, r.y + 46.0 * k, r.w - 24.0 * k, DIM);
+        let blends = [
+            (BlendMode::Normal, "Thường", "Normal"),
+            (BlendMode::Multiply, "Nhân", "Multiply"),
+            (BlendMode::Screen, "Sáng lọc", "Screen"),
+            (BlendMode::Overlay, "Phủ", "Overlay"),
+            (BlendMode::Add, "Cộng", "Add"),
+            (BlendMode::SoftLight, "Ánh dịu", "SoftLight"),
+        ];
+        for (i, (mode, vn, en)) in blends.iter().enumerate() {
+            let b = cell(i % 3, 3, 58.0 + (i / 3) as f32 * 27.0, 23.0);
+            if self.canvas.button(b, tr(vn, en), "", true, pro.blend == *mode) && pro.blend != *mode {
+                pro.blend = *mode;
+                changed = true;
+            }
+        }
+
+        // 2. SDF Mask (None, Linear, Rect, Circle) + Invert + Feather
+        self.canvas.label(tr("Mặt nạ", "Mask"), 11.0, r.x + 12.0 * k, r.y + 122.0 * k, 120.0 * k, DIM);
+        let mask_on = pro.mask.is_some();
+        let inv_on = pro.mask.is_some_and(|m| m.invert);
+        if self.canvas.button(Rect::new(r.x + r.w - 76.0 * k, r.y + 112.0 * k, 64.0 * k, 20.0 * k), tr("Đảo", "Invert"), tr("Đảo vùng mặt nạ", "Invert mask region"), mask_on, inv_on) {
+            if let Some(m) = pro.mask.as_mut() { m.invert = !m.invert; changed = true; }
+        }
+        let masks: [(Option<MaskKind>, &str, &str); 4] = [
+            (None, "Tắt", "None"),
+            (Some(MaskKind::Linear), "Tuyến", "Linear"),
+            (Some(MaskKind::Rect), "Vuông", "Rect"),
+            (Some(MaskKind::Circle), "Tròn", "Circle"),
+        ];
+        let cur_kind = pro.mask.map(|m| m.kind);
+        for (i, (kind, vn, en)) in masks.iter().enumerate() {
+            if self.canvas.button(cell(i, 4, 136.0, 23.0), tr(vn, en), "", true, cur_kind == *kind) && cur_kind != *kind {
+                pro.mask = kind.map(|mk| {
+                    let base = pro.mask.unwrap_or_default();
+                    Mask { kind: mk, ..base }
+                });
+                changed = true;
+            }
+        }
+        let feather = pro.mask.map_or(10, |m| m.feather);
+        if let Some(next) = self.pro_slider(r, r.y + 174.0 * k, tr("Làm mờ", "Feather"), 0, feather, 0, 100, 10, "", mask_on) {
+            if let Some(m) = pro.mask.as_mut() { m.feather = next; changed = true; }
+        }
+
+        // 3. Chroma Key toggle + color presets + similarity / smoothness / spill
+        self.canvas.label(tr("Tách phông", "Chroma Key"), 11.0, r.x + 12.0 * k, r.y + 206.0 * k, 88.0 * k, DIM);
+        let chroma_on = pro.chroma.is_some();
+        if self.canvas.button(Rect::new(r.x + 102.0 * k, r.y + 196.0 * k, 46.0 * k, 21.0 * k), if chroma_on { tr("Bật", "On") } else { tr("Tắt", "Off") }, tr("Bật/tắt tách phông xanh", "Toggle chroma key"), true, chroma_on) {
+            pro.chroma = if chroma_on { None } else { Some(ChromaKey::default()) };
+            changed = true;
+        }
+        let presets: [(u32, &str, &str); 3] = [
+            (0x00FF00, "Xanh lá", "Green"),
+            (0x0000FF, "Xanh dương", "Blue"),
+            (0x000000, "Đen", "Black"),
+        ];
+        for (i, (rgb, vn, en)) in presets.iter().enumerate() {
+            let sw = Rect::new(r.x + (r.w - 86.0 * k) + i as f32 * 26.0 * k, r.y + 196.0 * k, 21.0 * k, 21.0 * k);
+            let active = pro.chroma.is_some_and(|ck| ck.color == *rgb);
+            if active { self.canvas.rect(sw.inset(-2.0 * k), ACCENT, 6.0 * k); }
+            let abgr = 0xFF00_0000 | (*rgb & 0xFF) << 16 | (*rgb & 0xFF00) | (*rgb >> 16);
+            self.canvas.rect(sw, abgr, 4.0 * k);
+            self.canvas.box_border(sw, 0, BORDER, 4.0 * k);
+            self.canvas.tip(sw, tr(vn, en));
+            if self.canvas.over(sw) { self.canvas.cursor = 2; }
+            if self.canvas.click(sw) {
+                let mut ck = pro.chroma.unwrap_or_default();
+                ck.color = *rgb;
+                pro.chroma = Some(ck);
+                changed = true;
+            }
+        }
+        let ck = pro.chroma.unwrap_or_default();
+        if let Some(next) = self.pro_slider(r, r.y + 232.0 * k, tr("Tương đồng", "Similarity"), 1, ck.similarity as i32, 1, 100, 35, "", chroma_on) {
+            if let Some(c) = pro.chroma.as_mut() { c.similarity = next as u8; changed = true; }
+        }
+        if let Some(next) = self.pro_slider(r, r.y + 254.0 * k, tr("Mịn viền", "Smoothness"), 2, ck.smoothness as i32, 0, 100, 15, "", chroma_on) {
+            if let Some(c) = pro.chroma.as_mut() { c.smoothness = next as u8; changed = true; }
+        }
+        if let Some(next) = self.pro_slider(r, r.y + 276.0 * k, tr("Khử ám", "Spill"), 3, ck.spill as i32, 0, 100, 50, "", chroma_on) {
+            if let Some(c) = pro.chroma.as_mut() { c.spill = next as u8; changed = true; }
+        }
+
+        // 4. LUT Strength
+        let lut_on = pro.lut.is_some();
+        self.canvas.label(tr("LUT", "LUT"), 11.0, r.x + 12.0 * k, r.y + 301.0 * k, 40.0 * k, DIM);
+        let lut_info = match pro.lut.as_ref() {
+            Some(l) => std::path::Path::new(&l.path).file_name().and_then(|s| s.to_str()).unwrap_or(&l.path),
+            None => tr("Nhập .cube", "Import .cube"),
+        };
+        self.canvas.label(lut_info, 11.0, r.x + 56.0 * k, r.y + 301.0 * k, r.w - 68.0 * k, if lut_on { TEXT } else { DIM });
+        let lut_strength = pro.lut.as_ref().map_or(100, |l| l.strength as i32);
+        if let Some(next) = self.pro_slider(r, r.y + 320.0 * k, tr("Cường độ", "Strength"), 4, lut_strength, 0, 100, 100, "%", lut_on) {
+            if let Some(l) = pro.lut.as_mut() { l.strength = next as u8; changed = true; }
+        }
+
+        // 5. Speed Ramp quick presets
+        self.canvas.label(tr("Tốc độ biến thiên", "Speed Ramp"), 11.0, r.x + 12.0 * k, r.y + 344.0 * k, r.w - 24.0 * k, DIM);
+        let ramp_presets: [(&str, &str, Option<SpeedRamp>); 5] = [
+            ("Tắt", "Off", None),
+            ("Tuyến", "Linear", Some(SpeedRamp {
+                smooth: false,
+                points: vec![RampPoint { u: 0, speed: 50 }, RampPoint { u: 10_000, speed: 200 }],
+            })),
+            ("Vào/Ra", "Ease In/Out", Some(SpeedRamp {
+                smooth: true,
+                points: vec![RampPoint { u: 0, speed: 50 }, RampPoint { u: 5_000, speed: 200 }, RampPoint { u: 10_000, speed: 50 }],
+            })),
+            ("Cắt nhanh", "Flash Cut", Some(SpeedRamp {
+                smooth: true,
+                points: vec![RampPoint { u: 0, speed: 100 }, RampPoint { u: 4_000, speed: 350 }, RampPoint { u: 6_000, speed: 350 }, RampPoint { u: 10_000, speed: 100 }],
+            })),
+            ("Đạn bay", "Bullet", Some(SpeedRamp {
+                smooth: true,
+                points: vec![RampPoint { u: 0, speed: 200 }, RampPoint { u: 3_500, speed: 35 }, RampPoint { u: 6_500, speed: 35 }, RampPoint { u: 10_000, speed: 200 }],
+            })),
+        ];
+        for (i, (vn, en, preset)) in ramp_presets.iter().enumerate() {
+            let b = if i < 3 { cell(i, 3, 356.0, 23.0) } else { cell(i - 3, 2, 383.0, 23.0) };
+            let active = pro.speed_ramp == *preset;
+            if self.canvas.button(b, tr(vn, en), "", true, active) && !active {
+                pro.speed_ramp = preset.clone();
+                changed = true;
+            }
+        }
+
+        // 6. Reset Pro
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 414.0 * k, r.w - 24.0 * k, 28.0 * k), tr("Đặt lại Pro", "Reset Pro"), tr("Đưa mọi thiết lập Pro về mặc định", "Clear all Pro settings to defaults"), !pro.is_default(), false) {
+            pro = ClipPro::default();
+            changed = true;
+        }
+
+        if changed {
+            self.project.set_clip_pro(c.id, pro);
         }
     }
     /// In place of the files: which part of the picture is left.
@@ -3708,6 +3905,13 @@ impl Editor {
                 self.drag = Drag::FxStrength { kind, now: 1 + (part * 99.0).round() as u8 };
                 self.canvas.cursor = 2;
             }
+            Drag::ProSlider { which, .. } => {
+                let part = limit((mx / k - 92.0) / 122.0, 0.0, 1.0);
+                let (min, max) = if which == 1 { (1, 100) } else { (0, 100) };
+                let now = min + (part * (max - min) as f32).round() as i32;
+                self.drag = Drag::ProSlider { which, now };
+                self.canvas.cursor = 2;
+            }
             Drag::Clip { at, grab, x, moved } => {
                 let moved = moved || (mx - x).abs() > far;
                 self.drag = Drag::Clip { at, grab, x, moved };
@@ -3874,6 +4078,20 @@ impl Editor {
             Drag::FxStrength { kind, now } => {
                 if let (true, Some(c)) = (keep, self.chosen_clip()) {
                     if let Some(v) = c.view.with_effect(kind, Some(now)) { self.set_view(c.id, v); }
+                }
+            }
+            Drag::ProSlider { which, now } => {
+                if let (true, Some(c)) = (keep, self.chosen_clip()) {
+                    let mut pro = self.project.clip_pro(c.id).cloned().unwrap_or_default();
+                    let changed = match which {
+                        0 => if let Some(m) = pro.mask.as_mut() { m.feather = now.clamp(0, 100); true } else { false },
+                        1 => if let Some(ck) = pro.chroma.as_mut() { ck.similarity = now.clamp(1, 100) as u8; true } else { false },
+                        2 => if let Some(ck) = pro.chroma.as_mut() { ck.smoothness = now.clamp(0, 100) as u8; true } else { false },
+                        3 => if let Some(ck) = pro.chroma.as_mut() { ck.spill = now.clamp(0, 100) as u8; true } else { false },
+                        4 => if let Some(l) = pro.lut.as_mut() { l.strength = now.clamp(0, 100) as u8; true } else { false },
+                        _ => false,
+                    };
+                    if changed { self.project.set_clip_pro(c.id, pro); }
                 }
             }
             Drag::Length { now } => {

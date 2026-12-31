@@ -28,8 +28,20 @@ impl Mixer {
             v.fill(&mut self.part, frames);
             for i in 0..frames * 2 { out[i] += self.part[i]; }
         }
-        for x in out[..frames * 2].iter_mut() { if *x > 1.0 { *x = 1.0; } else if *x < -1.0 { *x = -1.0; } }
+        for x in out[..frames * 2].iter_mut() { *x = soft_limit(*x); }
     }
+}
+
+/// Soft-knee peak limiter: unity gain for `|x| <= 0.85`, smooth tanh knee approaching `±1.0` above.
+/// Non-finite inputs (`NaN`, `±Inf`) return `0.0`.
+pub fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() { return 0.0; }
+    const KNEE: f32 = 0.85;
+    const HEADROOM: f32 = 1.0 - KNEE;
+    let a = x.abs();
+    if a <= KNEE { return x; }
+    let y = KNEE + HEADROOM * ((a - KNEE) / HEADROOM).tanh();
+    if x < 0.0 { -y } else { y }
 }
 
 /// One run of segments, one after another.
@@ -158,3 +170,56 @@ impl Input for File {
     }
 }
 fn quiet(out: &mut Vec<f32>, from: usize, to: usize) { for x in out[from * 2..to * 2].iter_mut() { *x = 0.0; } }
+
+#[cfg(test)]
+mod tests {
+    use super::soft_limit;
+
+    #[test]
+    fn unity_passthrough_below_knee() {
+        let samples = [0.0_f32, -0.0, 0.001, -0.001, 0.5, -0.5, 0.849999, -0.849999, 0.85, -0.85];
+        for x in samples {
+            assert_eq!(soft_limit(x).to_bits(), x.to_bits(), "expected bit-exact passthrough for {x}");
+        }
+    }
+
+    #[test]
+    fn strict_bounds_for_extreme_peaks() {
+        for x in [0.86_f32, 1.0, 1.5, 2.0, 4.0, -3.5, 100.0, -100.0, f32::MAX, f32::MIN] {
+            let y = soft_limit(x);
+            assert!(y.is_finite(), "non-finite output for {x}");
+            assert!(y.abs() <= 1.0, "out of bounds output {y} for {x}");
+        }
+        assert!(soft_limit(2.0) < 1.0);
+        assert!(soft_limit(4.0) <= 1.0);
+        assert!(soft_limit(-3.5) >= -1.0);
+        assert!(soft_limit(2.0) > 0.85);
+        assert!(soft_limit(-3.5) < -0.85);
+    }
+
+    #[test]
+    fn odd_symmetry() {
+        for x in [0.0_f32, 0.25, 0.85, 0.86, 1.0, 1.5, 2.0, 3.5, 4.0, 10.0] {
+            assert_eq!(soft_limit(-x), -soft_limit(x), "asymmetry at {x}");
+        }
+    }
+
+    #[test]
+    fn monotonic_across_range() {
+        let mut prev = soft_limit(-4.0);
+        let steps = 800;
+        for i in 1..=steps {
+            let x = -4.0_f32 + (8.0 * i as f32) / steps as f32;
+            let cur = soft_limit(x);
+            assert!(cur >= prev, "non-monotonic at {x}: {cur} < {prev}");
+            prev = cur;
+        }
+    }
+
+    #[test]
+    fn non_finite_returns_zero() {
+        assert_eq!(soft_limit(f32::NAN), 0.0);
+        assert_eq!(soft_limit(f32::INFINITY), 0.0);
+        assert_eq!(soft_limit(f32::NEG_INFINITY), 0.0);
+    }
+}

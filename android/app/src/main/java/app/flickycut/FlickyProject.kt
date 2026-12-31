@@ -149,6 +149,272 @@ data class MediaItem(
     }
 }
 
+enum class BlendMode(
+    val id: String,
+    val code: Int,
+    val labelEn: String,
+    val labelVi: String
+) {
+    NORMAL("normal", 0, "Normal", "Bình thường"),
+    MULTIPLY("multiply", 1, "Multiply", "Nhân"),
+    SCREEN("screen", 2, "Screen", "Màn hình"),
+    OVERLAY("overlay", 3, "Overlay", "Phủ"),
+    ADD("add", 4, "Add", "Cộng"),
+    SOFT_LIGHT("soft_light", 5, "SoftLight", "Ánh dịu");
+
+    fun label(): String = Strings.tr(labelVi, labelEn)
+
+    companion object {
+        fun fromId(id: String?): BlendMode = values().firstOrNull { it.id == id } ?: NORMAL
+    }
+}
+
+enum class MaskKind(
+    val id: String,
+    val code: Int,
+    val labelEn: String,
+    val labelVi: String
+) {
+    LINEAR("linear", 1, "Linear", "Tuyến tính"),
+    RECT("rect", 2, "Rect", "Chữ nhật"),
+    CIRCLE("circle", 3, "Circle", "Tròn");
+
+    fun label(): String = Strings.tr(labelVi, labelEn)
+
+    companion object {
+        fun fromId(id: String?): MaskKind? = values().firstOrNull { it.id == id }
+    }
+}
+
+/** Keyframeable SDF mask matching `project::Mask` in `app/project.rs`. */
+data class MaskSpec(
+    var kind: MaskKind = MaskKind.RECT,
+    var x: Int = WHOLE / 2,
+    var y: Int = WHOLE / 2,
+    var w: Int = 3000,
+    var h: Int = 3000,
+    var angle: Int = 0,
+    var feather: Int = 10,
+    var invert: Boolean = false
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("kind", kind.id)
+        put("x", x.coerceIn(-WHOLE, WHOLE * 2))
+        put("y", y.coerceIn(-WHOLE, WHOLE * 2))
+        put("w", w.coerceIn(0, WHOLE))
+        put("h", h.coerceIn(0, WHOLE))
+        put("angle", angle.coerceIn(-180, 180))
+        put("feather", feather.coerceIn(0, 100))
+        put("invert", invert)
+    }
+
+    companion object {
+        const val WHOLE: Int = 10_000
+
+        fun fromJson(obj: JSONObject): MaskSpec? {
+            val kind = MaskKind.fromId(obj.optString("kind", "")) ?: return null
+            return MaskSpec(
+                kind = kind,
+                x = obj.optInt("x", WHOLE / 2).coerceIn(-WHOLE, WHOLE * 2),
+                y = obj.optInt("y", WHOLE / 2).coerceIn(-WHOLE, WHOLE * 2),
+                w = obj.optInt("w", 3000).coerceIn(0, WHOLE),
+                h = obj.optInt("h", 3000).coerceIn(0, WHOLE),
+                angle = obj.optInt("angle", 0).coerceIn(-180, 180),
+                feather = obj.optInt("feather", 10).coerceIn(0, 100),
+                invert = obj.optBoolean("invert", false)
+            )
+        }
+    }
+}
+
+/** YCbCr chroma key parameters matching `project::ChromaKey` in `app/project.rs`. */
+data class ChromaKeySpec(
+    var color: Int = 0x00FF00,
+    var similarity: Int = 35,
+    var smoothness: Int = 15,
+    var spill: Int = 50
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("color", color and 0xFFFFFF)
+        put("sim", similarity.coerceIn(1, 100))
+        put("smooth", smoothness.coerceIn(0, 100))
+        put("spill", spill.coerceIn(0, 100))
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): ChromaKeySpec = ChromaKeySpec(
+            color = obj.optInt("color", 0x00FF00) and 0xFFFFFF,
+            similarity = obj.optInt("sim", 35).coerceIn(1, 100),
+            smoothness = obj.optInt("smooth", 15).coerceIn(0, 100),
+            spill = obj.optInt("spill", 50).coerceIn(0, 100)
+        )
+    }
+}
+
+/** Reference to an external `.cube` 3D LUT file matching `project::LutRef` in `app/project.rs`. */
+data class LutSpec(
+    var path: String,
+    var relative: String? = null,
+    var strength: Int = 100
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("path", path)
+        if (!relative.isNullOrEmpty()) {
+            put("relative", relative)
+        }
+        put("strength", strength.coerceIn(0, 100))
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): LutSpec? {
+            val path = obj.optString("path", "")
+            if (path.isEmpty()) return null
+            val rel = if (obj.has("relative") && !obj.isNull("relative")) obj.optString("relative") else null
+            return LutSpec(
+                path = path,
+                relative = rel,
+                strength = obj.optInt("strength", 100).coerceIn(0, 100)
+            )
+        }
+    }
+}
+
+/** Variable-speed ramp presets serialized in `.flicky` v18 `speed_ramp` / `speed_ramp_smooth` format. */
+enum class SpeedRampPreset(
+    val id: String,
+    val labelEn: String,
+    val labelVi: String,
+    val smooth: Boolean,
+    val points: List<Pair<Int, Int>>
+) {
+    LINEAR(
+        "linear",
+        "Linear",
+        "Tuyến tính",
+        false,
+        listOf(0 to 100, 10_000 to 100)
+    ),
+    EASE_IN_OUT(
+        "ease_in_out",
+        "Ease In/Out",
+        "Mượt vào/ra",
+        true,
+        listOf(0 to 50, 5_000 to 200, 10_000 to 50)
+    ),
+    FLASH_CUT(
+        "flash_cut",
+        "Flash Cut",
+        "Cắt chớp",
+        true,
+        listOf(0 to 100, 3_500 to 400, 6_500 to 400, 10_000 to 100)
+    ),
+    BULLET(
+        "bullet",
+        "Bullet",
+        "Đạn chậm",
+        true,
+        listOf(0 to 200, 3_000 to 40, 7_000 to 40, 10_000 to 200)
+    );
+
+    fun label(): String = Strings.tr(labelVi, labelEn)
+
+    fun toJsonArray(): JSONArray = JSONArray().apply {
+        points.forEach { (u, s) ->
+            put(JSONObject().apply {
+                put("u", u)
+                put("s", s)
+            })
+        }
+    }
+
+    companion object {
+        fun fromId(id: String?): SpeedRampPreset? = values().firstOrNull { it.id == id }
+
+        fun fromJsonArray(arr: JSONArray, smooth: Boolean): SpeedRampPreset {
+            val parsed = mutableListOf<Pair<Int, Int>>()
+            for (i in 0 until arr.length()) {
+                val pt = arr.optJSONObject(i) ?: continue
+                parsed.add(pt.optInt("u", 0) to pt.optInt("s", 100))
+            }
+            return values().firstOrNull { it.points == parsed && it.smooth == smooth }
+                ?: values().firstOrNull { it.points == parsed }
+                ?: if (!smooth && parsed.size == 2) LINEAR else EASE_IN_OUT
+        }
+    }
+}
+
+/** Optional Phase 9.3/9.4 compositing, color LUT, and speed ramp settings attached to a clip. */
+data class ClipPro(
+    var blend: BlendMode = BlendMode.NORMAL,
+    var mask: MaskSpec? = null,
+    var chroma: ChromaKeySpec? = null,
+    var lut: LutSpec? = null,
+    var speedRamp: SpeedRampPreset? = null
+) {
+    fun isDefault(): Boolean =
+        blend == BlendMode.NORMAL &&
+            mask == null &&
+            chroma == null &&
+            lut == null &&
+            speedRamp == null
+
+    fun summary(): String {
+        val parts = mutableListOf<String>()
+        if (blend != BlendMode.NORMAL) parts.add(blend.label())
+        mask?.let { m ->
+            val inv = if (m.invert) " Inv" else ""
+            parts.add("${m.kind.label()}$inv ${m.feather}%")
+        }
+        chroma?.let { c ->
+            parts.add("${Strings.tr("Phông", "Key")} ${c.similarity}/${c.smoothness}/${c.spill}")
+        }
+        lut?.let { l ->
+            parts.add("LUT ${l.strength}%")
+        }
+        speedRamp?.let { r ->
+            if (r != SpeedRampPreset.LINEAR) parts.add(r.label())
+        }
+        return if (parts.isEmpty()) Strings.tr("Mặc định", "Default") else parts.joinToString(" · ")
+    }
+
+    fun writeFieldsTo(obj: JSONObject) {
+        if (blend != BlendMode.NORMAL) {
+            obj.put("blend", blend.id)
+        }
+        mask?.let { obj.put("mask", it.toJson()) }
+        chroma?.let { obj.put("chroma", it.toJson()) }
+        lut?.let { obj.put("lut", it.toJson()) }
+        speedRamp?.let { r ->
+            if (r != SpeedRampPreset.LINEAR) {
+                obj.put("speed_ramp", r.toJsonArray())
+                if (!r.smooth) {
+                    obj.put("speed_ramp_smooth", false)
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun readFrom(obj: JSONObject): ClipPro {
+            val blend = BlendMode.fromId(if (obj.has("blend")) obj.optString("blend") else null)
+            val mask = obj.optJSONObject("mask")?.let { MaskSpec.fromJson(it) }
+            val chroma = obj.optJSONObject("chroma")?.let { ChromaKeySpec.fromJson(it) }
+            val lut = obj.optJSONObject("lut")?.let { LutSpec.fromJson(it) }
+            val speedRamp = obj.optJSONArray("speed_ramp")?.let { arr ->
+                val smooth = obj.optBoolean("speed_ramp_smooth", true)
+                SpeedRampPreset.fromJsonArray(arr, smooth)
+            }
+            return ClipPro(
+                blend = blend,
+                mask = mask,
+                chroma = chroma,
+                lut = lut,
+                speedRamp = speedRamp
+            )
+        }
+    }
+}
+
 data class Clip(
     val id: Int,
     val mediaId: Int,
@@ -157,7 +423,8 @@ data class Clip(
     var lengthTicks: Long,
     var inTicks: Long = 0L,
     var speed: Float = 1.0f,
-    var volume: Float = 1.0f
+    var volume: Float = 1.0f,
+    var pro: ClipPro = ClipPro()
 ) {
     val endTicks: Long get() = startTicks + lengthTicks
 
@@ -170,6 +437,7 @@ data class Clip(
         put("in", inTicks)
         put("speed", speed.toDouble())
         put("volume", volume.toDouble())
+        pro.writeFieldsTo(this)
     }
 
     companion object {
@@ -181,7 +449,8 @@ data class Clip(
             lengthTicks = obj.optLong("len", FlickyTime.secToTicks(4.0)),
             inTicks = obj.optLong("in", 0L),
             speed = obj.optDouble("speed", 1.0).toFloat(),
-            volume = obj.optDouble("volume", 1.0).toFloat()
+            volume = obj.optDouble("volume", 1.0).toFloat(),
+            pro = ClipPro.readFrom(obj)
         )
     }
 }

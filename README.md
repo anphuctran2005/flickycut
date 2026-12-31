@@ -4,7 +4,7 @@
 
 A light video editor for Windows 11, written in [Rust](https://www.rust-lang.org). It aims to use little memory, be fast, and be easy to use.
 
-**Status:** you can join, cut, split, reorder, copy/paste, freeze and reverse videos, change their speed, volume and colors, add photos and stickers, scale, move, turn and crop the picture, lay up to four overlays over each other, animate all of that with keyframes, clip animations and motion blur, stack visual effects, add transitions, up to four audio tracks with microphone voiceover, styled animated titles with SRT import/export, and export to MP4 in 16:9, 9:16, 1:1 or 4:5. It has only been tested on one PC with an NVIDIA GPU so far. The app is in English and Vietnamese: it starts in the one that suits your Windows, and the **VI / EN** button in the top bar switches.
+**Status:** you can join, cut, split, reorder, copy/paste, freeze and reverse videos, change their speed (plus `SpeedRamp` presets), volume (with a soft-knee peak limiter) and colors, add photos and stickers, scale, move, turn and crop the picture, lay up to four overlays over each other, animate all of that with keyframes, clip animations and motion blur, stack visual effects, add transitions, up to four audio tracks with microphone voiceover, styled animated titles with SRT import/export, and export **Pro** video up to **4K** across 16:9, 9:16, 1:1 or 4:5 (H.264 or HEVC with auto-detect & fallback, 24/25/30/50/60 fps, bitrate presets/slider, audio-only WAV/M4A/MP3, ETA & Open folder). **Phase 9 (9.1–9.4)** adds GPU optimizations (half-res Gaussian blur, preview `fx_cap`, RTV/staging caching, WARP & HW→SW decode fallback) and the Pro Compositing & Color core (`BlendMode`, `Mask`, `ChromaKey`, `AdjustmentLayer`, `.cube` 3D LUT, Curves 1D, HSL 8-band, Color Wheels, `SpeedRamp`) on project schema **`.flicky v18`** and **`FC_ABI = 20`**. An **Android companion app + NDK pure-Rust core** lives in `android/`, verified by a **3-job CI** pipeline (`build-and-test` on `windows-latest`, `android-core`, and `android-apk`). It has only been tested on one PC with an NVIDIA GPU so far. The app is in English and Vietnamese: it starts in the one that suits your Windows, and the **VI / EN** button in the top bar switches.
 
 **How light:** with the same one-minute 1080p60 video open on that PC, it used about 80 MB of memory; CapCut used about 1,940 MB, Concat 372 MB and Cutlass 321 MB. They have many more features, and nothing has been measured on a slow PC yet. See [the comparison](docs/comparison.md) (in Vietnamese).
 
@@ -58,9 +58,11 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1           # run the tests
 | Folder | Contents |
 |---|---|
 | `app/` | The app, written in Rust |
-| `platform/` | `fc_platform.dll`: window, Direct3D 11, Media Foundation, WASAPI |
+| `platform/` | `fc_platform.dll`: window, Direct3D 11, Media Foundation, WASAPI (`FC_ABI = 20`) |
+| `android/` | Android companion app + NDK pure-Rust core (`android/core`) |
+| `.github/` | 3-job GitHub Actions CI (`build-and-test`, `android-core`, `android-apk`) |
 | `tests/`, `tools/` | Tests, test media, build scripts |
-| `docs/` | [Roadmap](docs/roadmap.md), [design](docs/superpowers/specs/2026-12-24-flickycut-design.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md), [5](docs/phase5-results.md), [6](docs/phase6-results.md), [7](docs/phase7-results.md), [8](docs/phase8-results.md) (in Vietnamese) |
+| `docs/` | [Roadmap](docs/roadmap.md), [design](docs/superpowers/specs/2026-12-24-flickycut-design.md), [Phase 9 design](docs/superpowers/specs/2026-12-31-phase9-design.md), [Android design](docs/superpowers/specs/2026-12-31-android-design.md), [master execution plan](docs/superpowers/specs/2026-12-31-master-execution-plan.md), plans, and measurements for phases [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md), [5](docs/phase5-results.md), [6](docs/phase6-results.md), [7](docs/phase7-results.md), [8](docs/phase8-results.md) (in Vietnamese) |
 
 ## License
 

@@ -2,7 +2,7 @@
 
 use crate::motion::{Values, View, COLORS};
 use crate::platform::{self, Frame, Fx, Quad};
-use crate::project::{Media, Project};
+use crate::project::{BlendMode, ClipPro, Media, Project};
 use crate::timeline::{from_100ns, to_100ns, to_samples, Clip, Kind, Pose, Title, LAYERS, SOUNDS, WHOLE};
 use std::sync::Arc;
 
@@ -51,13 +51,15 @@ impl Segment {
 /// a gap, while the other run has the picture. Each lane of layers has a run of its own after those two, with gaps too, or
 /// an empty one.
 #[derive(Clone)]
-pub struct Plan { pub runs: [Arc<Vec<Segment>>; RUNS], pub crosses: Arc<Vec<Cross>> }
+pub struct Plan { pub runs: [Arc<Vec<Segment>>; RUNS], pub crosses: Arc<Vec<Cross>>, pub fx_cap: u32 }
 /// The clips' two, and the layers'.
 pub const RUNS: usize = 2 + LAYERS as usize;
 #[derive(Clone, Copy)]
 pub struct Cross { pub start: i64, pub end: i64, pub kind: Kind }
 impl Plan {
-    pub fn new() -> Plan { Plan { runs: std::array::from_fn(|_| Arc::new(Vec::new())), crosses: Arc::new(Vec::new()) } }
+    pub fn new() -> Plan { Plan { runs: std::array::from_fn(|_| Arc::new(Vec::new())), crosses: Arc::new(Vec::new()), fx_cap: 0 } }
+    /// Caps intermediate FX render targets to `cap` pixels on the longest side (`0` = full output resolution).
+    pub fn set_fx_cap(&mut self, cap: u32) { self.fx_cap = cap; }
     /// The segment that a run shows at a time.
     pub fn on(&self, run: usize, t: i64) -> Option<&Segment> {
         let all = &self.runs[run];
@@ -125,8 +127,12 @@ impl Plan {
         }
     }
     /// Adds what is seen at a time in a frame, from the picture that each run has then. Returns false if the file of a clip is missing; a layer
-    /// without one isn't seen.
+    /// without one isn't seen. Uses `self.fx_cap` (`0` = full output resolution).
     pub fn draw(&self, out: &mut Vec<Quad>, temps: &mut Vec<u64>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32) -> bool {
+        self.draw_capped(out, temps, t, pics, x, y, w, h, self.fx_cap)
+    }
+    /// Like `draw`, but caps intermediate FX render targets to `fx_cap` pixels on the longest side (`0` = full resolution).
+    pub fn draw_capped(&self, out: &mut Vec<Quad>, temps: &mut Vec<u64>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32, fx_cap: u32) -> bool {
         let (under, over) = self.order(t);
         let mut whole = true;
         let cross = self.crosses.iter().find(|c| c.start <= t && t < c.end);
@@ -134,9 +140,9 @@ impl Plan {
         let kind = cross.map(|c| c.kind);
         let plain = kind.is_none() || matches!(kind, Some(Kind::Dissolve | Kind::Black | Kind::Flash));
         if plain {
-            if let Some(r) = under { if let Some(p) = pics[r] { match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => out.push(q), None => whole = false } } }
+            if let Some(r) = under { if let Some(p) = pics[r] { match self.placed_fx_capped(r, t, &p, x, y, w, h, fx_cap, temps) { Some(q) => out.push(q), None => whole = false } } }
             if let Some(r) = over {
-                let q = match pics[r] { Some(p) => match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
+                let q = match pics[r] { Some(p) => match self.placed_fx_capped(r, t, &p, x, y, w, h, fx_cap, temps) { Some(q) => Some(q), None => { whole = false; None } }, None => None };
                 if let Some(q) = q {
                     // The black around it dissolves as well: first the frame gets darker, then the picture's light is added.
                     out.push(Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: alpha(part), radius: 0.0, kind: 0, turns: 0, tex: 0, look: [0; 4], angle: 0.0, blur: [0.0; 5] });
@@ -159,7 +165,7 @@ impl Plan {
             let mut get = |r: Option<usize>| -> Option<Quad> {
                 let r = r?;
                 let p = pics[r]?;
-                match self.placed_fx(r, t, &p, x, y, w, h, temps) { Some(q) => Some(q), None => { whole = false; None } }
+                match self.placed_fx_capped(r, t, &p, x, y, w, h, fx_cap, temps) { Some(q) => Some(q), None => { whole = false; None } }
             };
             let (qa, qb) = (get(under), get(over));
             let scale_frame = |mut q: Quad, s: f32| -> Quad {
@@ -167,8 +173,9 @@ impl Plan {
                 q.x = cx + (q.x - cx) * s; q.y = cy + (q.y - cy) * s; q.w *= s; q.h *= s; q.kind |= SOFT; q
             };
             let mut wrap_fx = |q: Quad, fx: Fx| -> Quad {
-                let (rw, rh) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
-                let local = Quad { x: q.x - x, y: q.y - y, ..q };
+                let (rw, rh) = fx_preview_dims(w, h, fx_cap);
+                let (sx, sy) = (rw as f32 / w.max(1.0), rh as f32 / h.max(1.0));
+                let local = Quad { x: (q.x - x) * sx, y: (q.y - y) * sy, w: q.w * sx, h: q.h * sy, ..q };
                 match platform::fx_apply(&[local], rw, rh, &[fx]) {
                     Some(tex) => { temps.push(tex); Quad { x, y, w, h, u: 0.0, v: 0.0, uw: 1.0, vh: 1.0, color: 0xFFFF_FFFF, radius: 0.0, kind: 5, turns: 0, tex, look: [0; 4], angle: 0.0, blur: [0.0; 5] } }
                     None => q,
@@ -221,14 +228,18 @@ impl Plan {
                 _ => {}
             }
         }
-        self.over(out, temps, t, pics, x, y, w, h);
+        self.over_capped(out, temps, t, pics, x, y, w, h, fx_cap);
         whole
     }
-    /// The layers alone.
+    /// The layers alone. Uses `self.fx_cap` (`0` = full output resolution).
     pub fn over(&self, out: &mut Vec<Quad>, temps: &mut Vec<u64>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32) {
+        self.over_capped(out, temps, t, pics, x, y, w, h, self.fx_cap);
+    }
+    /// Like `over`, but caps intermediate FX render targets to `fx_cap` pixels on the longest side (`0` = full resolution).
+    pub fn over_capped(&self, out: &mut Vec<Quad>, temps: &mut Vec<u64>, t: i64, pics: &[Option<Pic>; RUNS], x: f32, y: f32, w: f32, h: f32, fx_cap: u32) {
         for r in 2..RUNS {
             // While one drags the playhead, the picture may still be that of another layer, for which this place isn't meant.
-            if let (Some(s), Some(p)) = (self.on(r, t), pics[r]) { if p.at + 1000 >= s.start && p.at < s.end { if let Some(q) = self.placed_fx(r, t, &p, x, y, w, h, temps) { out.push(q); } } }
+            if let (Some(s), Some(p)) = (self.on(r, t), pics[r]) { if p.at + 1000 >= s.start && p.at < s.end { if let Some(q) = self.placed_fx_capped(r, t, &p, x, y, w, h, fx_cap, temps) { out.push(q); } } }
         }
     }
 }
@@ -405,9 +416,93 @@ pub fn fx_preview_dims(w: f32, h: f32, fx_cap: u32) -> (u32, u32) {
     (cw, ch)
 }
 
+/// Returns `true` when `pro` enables any GPU compositing or color-grading feature
+/// (non-normal blend mode, mask, chroma key, 3D LUT, or non-default grade).
+/// Plain clips and speed-ramp-only clips stay on the fast path.
+pub fn needs_comp_path(pro: &ClipPro) -> bool {
+    pro.blend != BlendMode::Normal
+        || pro.mask.is_some()
+        || pro.chroma.is_some()
+        || pro.lut.is_some()
+        || pro.grade.as_ref().is_some_and(|g| !g.is_default())
+}
+
+/// Converts a `ClipPro` configuration into the ABI `platform::CompParams` struct.
+/// Mask coordinates are normalized from `0..=WHOLE` to `0..1`, angles to radians,
+/// feather/chroma/LUT strengths from `0..=100` to `0..1`, and grade wheels/HSL
+/// from `-100..=100` to `-1..1`.
+pub fn comp_params_from_pro(pro: &ClipPro, opacity: f32, lut_tex: u64, curve_tex: u64) -> platform::CompParams {
+    let mut wheels = [0.0f32; 12];
+    let mut hsl = [0.0f32; 24];
+    if let Some(g) = &pro.grade {
+        for (i, w) in g.wheels.iter().enumerate() {
+            for (j, &v) in w.iter().enumerate() {
+                wheels[i * 4 + j] = (v as f32 / 100.0).clamp(-1.0, 1.0);
+            }
+        }
+        for (i, b) in g.hsl.iter().enumerate() {
+            for (j, &v) in b.iter().enumerate() {
+                hsl[i * 3 + j] = (v as f32 / 100.0).clamp(-1.0, 1.0);
+            }
+        }
+    }
+    let (mask_kind, mask_invert, mask_x, mask_y, mask_w, mask_h, mask_angle, mask_feather) = match pro.mask {
+        Some(m) => (
+            m.kind.code(),
+            if m.invert { 1 } else { 0 },
+            m.x as f32 / WHOLE as f32,
+            m.y as f32 / WHOLE as f32,
+            m.w as f32 / WHOLE as f32,
+            m.h as f32 / WHOLE as f32,
+            (m.angle as f32).to_radians(),
+            (m.feather as f32 / 100.0).clamp(0.0, 1.0),
+        ),
+        None => (0, 0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0),
+    };
+    let (chroma_on, chroma_color, chroma_sim, chroma_smooth, chroma_spill) = match pro.chroma {
+        Some(c) => (
+            1,
+            c.color & 0xFF_FFFF,
+            (c.similarity as f32 / 100.0).clamp(0.0, 1.0),
+            (c.smoothness as f32 / 100.0).clamp(0.0, 1.0),
+            (c.spill as f32 / 100.0).clamp(0.0, 1.0),
+        ),
+        None => (0, 0, 0.0, 0.0, 0.0),
+    };
+    let (lut_tex, lut_strength) = match &pro.lut {
+        Some(l) => (lut_tex, (l.strength as f32 / 100.0).clamp(0.0, 1.0)),
+        None => (0, 0.0),
+    };
+    platform::CompParams {
+        blend: pro.blend.code(),
+        opacity: opacity.clamp(0.0, 1.0),
+        mask_kind,
+        mask_invert,
+        mask_x,
+        mask_y,
+        mask_w,
+        mask_h,
+        mask_angle,
+        mask_feather,
+        chroma_on,
+        chroma_color,
+        chroma_sim,
+        chroma_smooth,
+        chroma_spill,
+        lut_tex,
+        lut_strength,
+        curve_tex,
+        wheels,
+        hsl,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lut::Grade;
+    use crate::project::{ChromaKey, LutRef, Mask, MaskKind};
+    use crate::ramp::SpeedRamp;
 
     #[test]
     fn fx_preview_dims_export_uncapped() {
@@ -429,6 +524,106 @@ mod tests {
         assert_eq!(fx_preview_dims(800.0, 450.0, FX_CAP_PREVIEW), (800, 450));
         assert_eq!(fx_preview_dims(0.0, 0.0, FX_CAP_PREVIEW), (1, 1));
         assert_eq!(fx_preview_dims(10000.0, 1.0, FX_CAP_PREVIEW), (1280, 1));
+    }
+
+    #[test]
+    fn plan_fx_cap_defaults_to_export_full_res() {
+        let mut p = Plan::new();
+        assert_eq!(p.fx_cap, 0);
+        p.set_fx_cap(FX_CAP_PREVIEW);
+        assert_eq!(p.fx_cap, FX_CAP_PREVIEW);
+    }
+
+    #[test]
+    fn needs_comp_path_checks_each_pro_feature() {
+        assert!(!needs_comp_path(&ClipPro::default()));
+
+        // Default grade and speed_ramp alone stay on the fast path.
+        assert!(!needs_comp_path(&ClipPro { grade: Some(Grade::default()), ..ClipPro::default() }));
+        assert!(!needs_comp_path(&ClipPro {
+            speed_ramp: Some(SpeedRamp {
+                points: vec![crate::ramp::RampPoint { u: 0, speed: 100 }, crate::ramp::RampPoint { u: 10_000, speed: 200 }],
+                smooth: true,
+            }),
+            ..ClipPro::default()
+        }));
+
+        assert!(needs_comp_path(&ClipPro { blend: BlendMode::Multiply, ..ClipPro::default() }));
+        assert!(needs_comp_path(&ClipPro { mask: Some(Mask::default()), ..ClipPro::default() }));
+        assert!(needs_comp_path(&ClipPro { chroma: Some(ChromaKey::default()), ..ClipPro::default() }));
+        assert!(needs_comp_path(&ClipPro {
+            lut: Some(LutRef { path: "film.cube".into(), relative: None, strength: 80 }),
+            ..ClipPro::default()
+        }));
+        let mut g = Grade::default();
+        g.wheels[0][0] = 25;
+        assert!(needs_comp_path(&ClipPro { grade: Some(g), ..ClipPro::default() }));
+    }
+
+    #[test]
+    fn comp_params_from_pro_maps_all_fields() {
+        let mut grade = Grade::default();
+        grade.wheels[0] = [-100, 50, 0, 25];
+        grade.wheels[2] = [100, -50, 10, -10];
+        grade.hsl[0] = [100, -50, 25];
+        grade.hsl[7] = [-100, 0, 50];
+
+        let pro = ClipPro {
+            blend: BlendMode::Screen,
+            mask: Some(Mask {
+                kind: MaskKind::Circle,
+                x: 2500,
+                y: 7500,
+                w: 4000,
+                h: 3000,
+                angle: 90,
+                feather: 20,
+                invert: true,
+            }),
+            chroma: Some(ChromaKey { color: 0x01_00FF00, similarity: 40, smoothness: 15, spill: 60 }),
+            lut: Some(LutRef { path: "look.cube".into(), relative: None, strength: 75 }),
+            grade: Some(grade),
+            speed_ramp: None,
+        };
+
+        let p = comp_params_from_pro(&pro, 1.5, 42, 99);
+        assert_eq!(p.blend, BlendMode::Screen.code());
+        assert!((p.opacity - 1.0).abs() < 1e-6);
+        assert_eq!(p.mask_kind, MaskKind::Circle.code());
+        assert_eq!(p.mask_invert, 1);
+        assert!((p.mask_x - 0.25).abs() < 1e-6);
+        assert!((p.mask_y - 0.75).abs() < 1e-6);
+        assert!((p.mask_w - 0.40).abs() < 1e-6);
+        assert!((p.mask_h - 0.30).abs() < 1e-6);
+        assert!((p.mask_angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert!((p.mask_feather - 0.20).abs() < 1e-6);
+        assert_eq!(p.chroma_on, 1);
+        assert_eq!(p.chroma_color, 0x00FF00);
+        assert!((p.chroma_sim - 0.40).abs() < 1e-6);
+        assert!((p.chroma_smooth - 0.15).abs() < 1e-6);
+        assert!((p.chroma_spill - 0.60).abs() < 1e-6);
+        assert_eq!(p.lut_tex, 42);
+        assert!((p.lut_strength - 0.75).abs() < 1e-6);
+        assert_eq!(p.curve_tex, 99);
+        assert!((p.wheels[0] - (-1.0)).abs() < 1e-6);
+        assert!((p.wheels[1] - 0.5).abs() < 1e-6);
+        assert!((p.wheels[3] - 0.25).abs() < 1e-6);
+        assert!((p.wheels[8] - 1.0).abs() < 1e-6);
+        assert!((p.wheels[9] - (-0.5)).abs() < 1e-6);
+        assert!((p.hsl[0] - 1.0).abs() < 1e-6);
+        assert!((p.hsl[1] - (-0.5)).abs() < 1e-6);
+        assert!((p.hsl[2] - 0.25).abs() < 1e-6);
+        assert!((p.hsl[21] - (-1.0)).abs() < 1e-6);
+        assert!((p.hsl[23] - 0.5).abs() < 1e-6);
+
+        let plain = comp_params_from_pro(&ClipPro::default(), 0.8, 42, 0);
+        assert_eq!(plain.blend, 0);
+        assert!((plain.opacity - 0.8).abs() < 1e-6);
+        assert_eq!(plain.mask_kind, 0);
+        assert_eq!(plain.chroma_on, 0);
+        assert_eq!(plain.lut_tex, 0);
+        assert_eq!(plain.lut_strength, 0.0);
+        assert_eq!(plain.curve_tex, 0);
     }
 }
 

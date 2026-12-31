@@ -1,6 +1,7 @@
 package app.flickycut
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -14,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -244,6 +246,7 @@ class EditorScreen(
             "trim" to Pair("✂", Strings.tr("Cắt", "Trim")),
             "speed" to Pair("⚡", Strings.tr("Tốc độ", "Speed")),
             "color" to Pair("◐", Strings.tr("Màu", "Color")),
+            "pro" to Pair("◆", Strings.tr("Pro+", "Pro+")),
             "fx" to Pair("✦", Strings.tr("FX", "FX")),
             "text" to Pair("T", Strings.tr("Chữ", "Text")),
             "sticker" to Pair("◈", Strings.tr("Sticker", "Sticker")),
@@ -256,9 +259,17 @@ class EditorScreen(
                 gravity = Gravity.CENTER
                 background = FlickyTheme.ripple(
                     context,
-                    if (id == "export") FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.16f) else FlickyTheme.CARD,
+                    when (id) {
+                        "export" -> FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.16f)
+                        "pro" -> FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.10f)
+                        else -> FlickyTheme.CARD
+                    },
                     FlickyTheme.RADIUS_SM,
-                    if (id == "export") FlickyTheme.ACCENT else FlickyTheme.BORDER,
+                    when (id) {
+                        "export" -> FlickyTheme.ACCENT
+                        "pro" -> FlickyTheme.withAlpha(FlickyTheme.ACCENT_HI, 0.55f)
+                        else -> FlickyTheme.BORDER
+                    },
                     1f
                 )
                 setPadding(dp(12), dp(7), dp(12), dp(7))
@@ -275,13 +286,13 @@ class EditorScreen(
             }
             val icon = TextView(context).apply {
                 text = meta.first
-                setTextColor(if (id == "export") FlickyTheme.ACCENT_HI else FlickyTheme.TEXT)
+                setTextColor(if (id == "export" || id == "pro") FlickyTheme.ACCENT_HI else FlickyTheme.TEXT)
                 textSize = 15f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val lbl = TextView(context).apply {
                 text = meta.second
-                setTextColor(if (id == "export") FlickyTheme.ACCENT_HI else FlickyTheme.DIM)
+                setTextColor(if (id == "export" || id == "pro") FlickyTheme.ACCENT_HI else FlickyTheme.DIM)
                 textSize = 10.5f
             }
             btn.addView(icon)
@@ -293,6 +304,10 @@ class EditorScreen(
 
         updateTimecode()
     }
+
+    private fun currentClip(): Clip? =
+        project.clips.firstOrNull { playheadTicks in it.startTicks..it.endTicks }
+            ?: project.clips.firstOrNull()
 
     private fun toggleToolSheet(toolId: String, label: String) {
         if (activeTool == toolId) {
@@ -310,7 +325,7 @@ class EditorScreen(
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(context).apply {
-            text = label
+            text = if (toolId == "pro") Strings.tr("Pro / Màu+", "Pro / Color+") else label
             setTextColor(FlickyTheme.ACCENT_HI)
             textSize = 13f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -350,6 +365,9 @@ class EditorScreen(
                 }
                 toolSheetContainer.addView(hint)
                 toolSheetContainer.addView(seek)
+            }
+            "pro" -> {
+                buildProPanel(toolSheetContainer)
             }
             "fx" -> {
                 val presets = listOf("Bloom", "Vignette", "Grain", "Sharpen", "Blur", "VHS", "Glitch")
@@ -412,6 +430,290 @@ class EditorScreen(
             }
         }
         addDividerInto(toolSheetContainer)
+    }
+
+    private fun buildProPanel(parent: LinearLayout) {
+        val clip = currentClip()
+        if (clip == null) {
+            parent.addView(TextView(context).apply {
+                text = Strings.tr("Chưa có clip trên timeline.", "No clip on timeline yet.")
+                setTextColor(FlickyTheme.DIM)
+                textSize = 12f
+                setPadding(0, dp(8), 0, dp(4))
+            })
+            return
+        }
+
+        val statusView = TextView(context).apply {
+            setTextColor(FlickyTheme.ACCENT_HI)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            background = FlickyTheme.rounded(context, FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.12f), 5f, FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.35f), 1f)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(4)
+            }
+        }
+
+        fun syncStatus() {
+            statusView.text = "${clip.label} · ${clip.pro.summary()}"
+            previewView.invalidate()
+        }
+
+        fun rebuildPanel() {
+            parent.removeAllViews()
+            val header = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(TextView(context).apply {
+                text = Strings.tr("Pro / Màu+", "Pro / Color+")
+                setTextColor(FlickyTheme.ACCENT_HI)
+                textSize = 13f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            header.addView(TextView(context).apply {
+                text = "✕"
+                setTextColor(FlickyTheme.DIM)
+                textSize = 15f
+                setPadding(dp(8), dp(2), dp(2), dp(2))
+                setOnClickListener {
+                    activeTool = null
+                    toolSheetContainer.visibility = GONE
+                }
+            })
+            parent.addView(header)
+            buildProPanel(parent)
+            addDividerInto(parent)
+        }
+
+        syncStatus()
+        parent.addView(statusView)
+
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220))
+        }
+        val body = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(0, dp(2), 0, dp(6))
+        }
+
+        // 1. Blend Mode
+        body.addView(sectionLabel(Strings.tr("Chế độ hòa trộn", "Blend Mode")))
+        val blendItems = BlendMode.values().map { it.id to it.label() }
+        body.addView(selectableChips(blendItems, clip.pro.blend.id) { selectedId ->
+            val mode = BlendMode.fromId(selectedId)
+            clip.pro.blend = mode
+            syncStatus()
+            toast("${Strings.tr("Hòa trộn", "Blend")}: ${mode.label()}")
+            rebuildPanel()
+        })
+
+        // 2. Mask
+        body.addView(sectionLabel(Strings.tr("Mặt nạ", "Mask")))
+        val activeMaskId = clip.pro.mask?.kind?.id ?: "none"
+        val maskItems = listOf(
+            "none" to Strings.tr("Không", "None"),
+            MaskKind.LINEAR.id to MaskKind.LINEAR.label(),
+            MaskKind.RECT.id to MaskKind.RECT.label(),
+            MaskKind.CIRCLE.id to MaskKind.CIRCLE.label()
+        )
+        body.addView(selectableChips(maskItems, activeMaskId) { selectedId ->
+            val kind = MaskKind.fromId(selectedId)
+            clip.pro.mask = if (kind == null) {
+                null
+            } else {
+                val existing = clip.pro.mask
+                existing?.copy(kind = kind) ?: MaskSpec(kind = kind)
+            }
+            syncStatus()
+            toast("${Strings.tr("Mặt nạ", "Mask")}: ${kind?.label() ?: Strings.tr("Không", "None")}")
+            rebuildPanel()
+        })
+
+        clip.pro.mask?.let { maskSpec ->
+            val maskControls = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(6)
+                }
+            }
+            val invertChip = TextView(context).apply {
+                text = Strings.tr("Đảo ngược", "Invert")
+                textSize = 11.5f
+                setTextColor(if (maskSpec.invert) FlickyTheme.BACK else FlickyTheme.TEXT)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                background = FlickyTheme.ripple(
+                    context,
+                    if (maskSpec.invert) FlickyTheme.ACCENT else FlickyTheme.CARD,
+                    FlickyTheme.RADIUS_SM,
+                    if (maskSpec.invert) FlickyTheme.ACCENT_HI else FlickyTheme.BORDER,
+                    1f
+                )
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(10)
+                }
+                setOnClickListener {
+                    maskSpec.invert = !maskSpec.invert
+                    syncStatus()
+                    toast("${Strings.tr("Đảo mặt nạ", "Mask invert")}: ${if (maskSpec.invert) "ON" else "OFF"}")
+                    rebuildPanel()
+                }
+            }
+            maskControls.addView(invertChip)
+            maskControls.addView(labeledSlider(
+                label = Strings.tr("Độ mờ biên", "Feather"),
+                min = 0,
+                max = 100,
+                value = maskSpec.feather,
+                suffix = "%"
+            ) { v ->
+                maskSpec.feather = v
+                syncStatus()
+            }, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            body.addView(maskControls)
+        }
+
+        // 3. Chroma Key
+        body.addView(sectionLabel(Strings.tr("Tách phông (Chroma Key)", "Chroma Key")))
+        val chromaEnabled = clip.pro.chroma != null
+        val chromaItems = listOf(
+            "off" to Strings.tr("Tắt", "Off"),
+            "on" to Strings.tr("Phông xanh", "Green Screen")
+        )
+        body.addView(selectableChips(chromaItems, if (chromaEnabled) "on" else "off") { selectedId ->
+            clip.pro.chroma = if (selectedId == "on") {
+                clip.pro.chroma ?: ChromaKeySpec()
+            } else {
+                null
+            }
+            syncStatus()
+            toast("${Strings.tr("Tách phông", "Chroma Key")}: ${if (selectedId == "on") "ON" else "OFF"}")
+            rebuildPanel()
+        })
+
+        clip.pro.chroma?.let { ck ->
+            body.addView(labeledSlider(Strings.tr("Độ tương đồng", "Similarity"), 1, 100, ck.similarity, "%") { v ->
+                ck.similarity = v
+                syncStatus()
+            })
+            body.addView(labeledSlider(Strings.tr("Độ mịn biên", "Smoothness"), 0, 100, ck.smoothness, "%") { v ->
+                ck.smoothness = v
+                syncStatus()
+            })
+            body.addView(labeledSlider(Strings.tr("Khử ám xanh", "Spill"), 0, 100, ck.spill, "%") { v ->
+                ck.spill = v
+                syncStatus()
+            })
+        }
+
+        // 4. Speed Ramp
+        body.addView(sectionLabel(Strings.tr("Đường cong tốc độ", "Speed Ramp")))
+        val activeRampId = (clip.pro.speedRamp ?: SpeedRampPreset.LINEAR).id
+        val rampItems = SpeedRampPreset.values().map { it.id to it.label() }
+        body.addView(selectableChips(rampItems, activeRampId) { selectedId ->
+            val preset = SpeedRampPreset.fromId(selectedId) ?: SpeedRampPreset.LINEAR
+            clip.pro.speedRamp = if (preset == SpeedRampPreset.LINEAR) null else preset
+            syncStatus()
+            toast("${Strings.tr("Đường cong tốc độ", "Speed Ramp")}: ${preset.label()}")
+            rebuildPanel()
+        })
+
+        scroll.addView(body)
+        parent.addView(scroll)
+    }
+
+    private fun sectionLabel(text: String): TextView = TextView(context).apply {
+        this.text = text
+        setTextColor(FlickyTheme.DIM)
+        textSize = 11f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setPadding(0, dp(8), 0, dp(2))
+    }
+
+    private fun labeledSlider(
+        label: String,
+        min: Int,
+        max: Int,
+        value: Int,
+        suffix: String,
+        onChange: (Int) -> Unit
+    ): LinearLayout {
+        val box = LinearLayout(context).apply {
+            orientation = VERTICAL
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            }
+        }
+        val tv = TextView(context).apply {
+            text = "$label: $value$suffix"
+            setTextColor(FlickyTheme.TEXT)
+            textSize = 11f
+        }
+        val seek = SeekBar(context).apply {
+            this.max = (max - min).coerceAtLeast(1)
+            progress = (value - min).coerceIn(0, this.max)
+            val accentTint = ColorStateList.valueOf(FlickyTheme.ACCENT)
+            val trackTint = ColorStateList.valueOf(FlickyTheme.BORDER)
+            progressTintList = accentTint
+            thumbTintList = accentTint
+            progressBackgroundTintList = trackTint
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, p: Int, fromUser: Boolean) {
+                    val v = min + p
+                    tv.text = "$label: $v$suffix"
+                    if (fromUser) onChange(v)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        box.addView(tv)
+        box.addView(seek)
+        return box
+    }
+
+    private fun selectableChips(
+        items: List<Pair<String, String>>,
+        selectedId: String,
+        onPick: (String) -> Unit
+    ): HorizontalScrollView {
+        val scroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            }
+        }
+        val row = LinearLayout(context).apply { orientation = HORIZONTAL }
+        items.forEach { (id, label) ->
+            val selected = id == selectedId
+            val tv = TextView(context).apply {
+                text = label
+                setTextColor(if (selected) FlickyTheme.BACK else FlickyTheme.TEXT)
+                textSize = 11.5f
+                typeface = if (selected) Typeface.create(Typeface.DEFAULT, Typeface.BOLD) else Typeface.DEFAULT
+                background = FlickyTheme.ripple(
+                    context,
+                    if (selected) FlickyTheme.ACCENT else FlickyTheme.CARD,
+                    FlickyTheme.RADIUS_SM,
+                    if (selected) FlickyTheme.ACCENT_HI else FlickyTheme.BORDER,
+                    1f
+                )
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(6)
+                }
+                setOnClickListener { onPick(id) }
+            }
+            row.addView(tv)
+        }
+        scroll.addView(row)
+        return scroll
     }
 
     private fun quickChips(labels: List<String>, onPick: (String) -> Unit): HorizontalScrollView {
@@ -575,6 +877,15 @@ class EditorScreen(
                 cy + dpf(16f),
                 subPaint
             )
+
+            if (activeClip != null && !activeClip.pro.isDefault()) {
+                canvas.drawText(
+                    "◆ ${activeClip.pro.summary()}",
+                    cx,
+                    cy + dpf(34f),
+                    accentPaint
+                )
+            }
 
             if (activeTitle != null) {
                 canvas.drawText(

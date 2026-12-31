@@ -4,7 +4,7 @@
 
 Trình sửa video nhẹ cho Windows 11, viết bằng [Rust](https://www.rust-lang.org). Mục tiêu: ít RAM, nhanh, dễ dùng.
 
-**Trạng thái:** ghép, cắt, tách, sắp xếp, sao chép/dán, đóng băng và đảo ngược video, đổi tốc độ, âm lượng và màu, chèn ảnh và sticker, phóng, dời, xoay, cắt khung hình, chồng tối đa bốn lớp phủ lên nhau, làm chuyển động bằng keyframe, clip động và nhòe chuyển động, chồng hiệu ứng hình ảnh, thêm chuyển cảnh, tối đa bốn đường tiếng kèm thu âm micro, chữ có kiểu dáng/hoạt ảnh kèm nhập/xuất SRT, và xuất MP4 ở tỉ lệ 16:9, 9:16, 1:1 hoặc 4:5. Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện có tiếng Việt và tiếng Anh: app tự chọn theo Windows, và nút **EN / VI** ở thanh trên cùng để đổi.
+**Trạng thái:** ghép, cắt, tách, sắp xếp, sao chép/dán, đóng băng và đảo ngược video, đổi tốc độ (kèm preset `SpeedRamp`), âm lượng (có soft-knee peak limiter) và màu, chèn ảnh và sticker, phóng, dời, xoay, cắt khung hình, chồng tối đa bốn lớp phủ lên nhau, làm chuyển động bằng keyframe, clip động và nhòe chuyển động, chồng hiệu ứng hình ảnh, thêm chuyển cảnh, tối đa bốn đường tiếng kèm thu âm micro, chữ có kiểu dáng/hoạt ảnh kèm nhập/xuất SRT, và **Xuất Pro** lên tới **4K** ở 4 tỉ lệ 16:9, 9:16, 1:1 hoặc 4:5 (H.264 hoặc HEVC tự nhận diện kèm fallback, 24/25/30/50/60 fps, chọn bitrate/thanh trượt, chỉ xuất tiếng WAV/M4A/MP3, ETA & Mở thư mục). **Giai đoạn 9 (9.1–9.4)** bổ sung tối ưu GPU (làm mờ Gaussian nửa độ phân giải, giới hạn `fx_cap` khi xem trước, cache RTV/staging, fallback WARP & giải mã HW→SW) cùng lõi dựng/màu Pro (`BlendMode`, `Mask`, `ChromaKey`, `AdjustmentLayer`, `.cube` 3D LUT, Curves 1D, HSL 8-band, Color Wheels, `SpeedRamp`) trên định dạng **`.flicky v18`** và **`FC_ABI = 20`**. Ứng dụng **Android + lõi Rust thuần (NDK)** nằm tại `android/`, được kiểm tra bằng **CI 3 job** (`build-and-test` trên `windows-latest`, `android-core`, và `android-apk`). Đến nay mới thử trên một máy có GPU NVIDIA. Giao diện có tiếng Việt và tiếng Anh: app tự chọn theo Windows, và nút **EN / VI** ở thanh trên cùng để đổi.
 
 **Nhẹ tới đâu:** mở cùng một video 1080p60 dài một phút trên máy đó, app dùng khoảng 80 MB RAM; CapCut khoảng 1.940 MB, Concat 372 MB, Cutlass 321 MB. Ba app kia có nhiều tính năng hơn hẳn, và chưa đo trên máy yếu. Xem [bảng so sánh](docs/comparison.md).
 
@@ -58,9 +58,11 @@ powershell -ExecutionPolicy Bypass -File tests\run.ps1           # chạy test
 | Thư mục | Nội dung |
 |---|---|
 | `app/` | Ứng dụng, viết bằng Rust |
-| `platform/` | `fc_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI |
+| `platform/` | `fc_platform.dll`: cửa sổ, Direct3D 11, Media Foundation, WASAPI (`FC_ABI = 20`) |
+| `android/` | Ứng dụng Android đi kèm + lõi Rust thuần (NDK, `android/core`) |
+| `.github/` | GitHub Actions CI 3 job (`build-and-test`, `android-core`, `android-apk`) |
 | `tests/`, `tools/` | Test, file thử, script build |
-| `docs/` | [Lộ trình](docs/roadmap.md), [thiết kế](docs/superpowers/specs/2026-12-24-flickycut-design.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md), [5](docs/phase5-results.md), [6](docs/phase6-results.md), [7](docs/phase7-results.md), [8](docs/phase8-results.md) |
+| `docs/` | [Lộ trình](docs/roadmap.md), [thiết kế](docs/superpowers/specs/2026-12-24-flickycut-design.md), [thiết kế Phase 9](docs/superpowers/specs/2026-12-31-phase9-design.md), [thiết kế Android](docs/superpowers/specs/2026-12-31-android-design.md), [kế hoạch thực thi](docs/superpowers/specs/2026-12-31-master-execution-plan.md), kế hoạch, số đo các giai đoạn [1](docs/phase1-results.md), [2](docs/phase2-results.md), [3](docs/phase3-results.md), [4](docs/phase4-results.md), [5](docs/phase5-results.md), [6](docs/phase6-results.md), [7](docs/phase7-results.md), [8](docs/phase8-results.md) |
 
 ## Giấy phép
 

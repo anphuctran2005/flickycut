@@ -4,7 +4,7 @@
 use crate::mixer::Mixer;
 use crate::platform;
 use crate::platform::Quad;
-use crate::sequence::{duration, Music, Pic, Plan, Segment, RUNS};
+use crate::sequence::{duration, Music, Pic, Plan, Segment, FX_CAP_PREVIEW, FX_CAP_PREVIEW_HI, RUNS};
 use crate::source::Source;
 use crate::timeline::SOUNDS;
 use std::collections::VecDeque;
@@ -114,15 +114,17 @@ impl Player {
         self.shown[match (a, b) { (_, Some(b)) => b, (Some(a), _) => a, _ => 0 }]
     }
     /// Adds what is on the screen to `out`. Returns false if its file is missing.
+    /// Caps intermediate FX render targets to `FX_CAP_PREVIEW` during playback and `FX_CAP_PREVIEW_HI` when paused.
     pub fn draw(&self, out: &mut Vec<Quad>, temps: &mut Vec<u64>, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let cap = if self.playing() { FX_CAP_PREVIEW } else { FX_CAP_PREVIEW_HI };
         if let Some(r) = self.lone {
-            let q = match self.shown[r] { Some(p) => self.plan.placed_fx(r, self.at, &p, x, y, w, h, temps), None => None };
+            let q = match self.shown[r] { Some(p) => self.plan.placed_fx_capped(r, self.at, &p, x, y, w, h, cap, temps), None => None };
             let whole = q.is_some();
             if let Some(q) = q { out.push(q); }
-            self.plan.over(out, temps, self.at, &self.shown, x, y, w, h);
+            self.plan.over_capped(out, temps, self.at, &self.shown, x, y, w, h, cap);
             return whole;
         }
-        self.plan.draw(out, temps, self.at, &self.shown, x, y, w, h)
+        self.plan.draw_capped(out, temps, self.at, &self.shown, x, y, w, h, cap)
     }
     pub fn playing(&self) -> bool { self.shared.state.lock().unwrap().playing }
     pub fn set_playing(&mut self, on: bool) {
