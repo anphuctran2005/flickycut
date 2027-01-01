@@ -5,13 +5,13 @@
 #include <stdint.h>
 
 #define FC_API extern "C" __declspec(dllexport)
-#define FC_ABI 20
+#define FC_ABI 21
 
 enum { FC_OK = 0, FC_FAIL = -1, FC_BAD_HANDLE = -2, FC_BUSY = -3, FC_EOS = -4, FC_NO_STREAM = -5, FC_UNSUPPORTED = -6, FC_LOST = -7 };
 
 enum {
     FC_EV_CLOSE = 1, FC_EV_RESIZE, FC_EV_MOVE, FC_EV_DOWN, FC_EV_UP, FC_EV_WHEEL, FC_EV_KEY, FC_EV_CHAR,
-    FC_EV_DROP, FC_EV_PAINT
+    FC_EV_DROP, FC_EV_PAINT, FC_EV_RDOWN
 };
 struct FcEvent { uint32_t kind; int32_t x, y; uint32_t code; uint32_t mods; float wheel; };
 

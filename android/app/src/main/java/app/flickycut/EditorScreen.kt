@@ -2,14 +2,18 @@ package app.flickycut
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -20,6 +24,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 /**
  * FlickyCut Editor Shell:
@@ -74,6 +79,11 @@ class EditorScreen(
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastFrameNs: Long = 0L
+    private val frameExecutor = Executors.newSingleThreadExecutor()
+    private val frameCache = object : LruCache<String, Bitmap>(12) {}
+    private var currentPreviewBitmap: Bitmap? = null
+    private var currentPreviewKey: String? = null
+    private var activeFrameRequestId: Int = 0
 
     private lateinit var previewView: PreviewStageView
     private lateinit var timecodeLabel: TextView
@@ -98,6 +108,7 @@ class EditorScreen(
             }
             updateTimecode()
             timelineView.setPlayheadTicks(playheadTicks, autoFollow = true)
+            requestPreviewFrame()
             previewView.invalidate()
             handler.postDelayed(this, 16L)
         }
@@ -256,9 +267,11 @@ class EditorScreen(
         // Custom Canvas TimelineView
         timelineView = TimelineView(context).apply {
             setProject(project)
+            markerTicks = smartMarkers.toList()
             onPlayheadChanged = { ticks ->
                 playheadTicks = ticks
                 updateTimecode()
+                requestPreviewFrame()
                 previewView.invalidate()
             }
             onSnapChanged = { snapped ->
@@ -371,6 +384,7 @@ class EditorScreen(
         addView(stripScroll, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         updateTimecode()
+        requestPreviewFrame(force = true)
     }
 
     private fun currentClip(): Clip? =
@@ -730,6 +744,7 @@ class EditorScreen(
                     makeSmartChip(Strings.tr("+ Mốc", "+ Marker")) {
                         smartMarkers.add(playheadTicks.coerceAtLeast(0L))
                         smartMarkers.sort()
+                        timelineView.markerTicks = smartMarkers.toList()
                         val ts = formatChapterTs(playheadTicks)
                         val msg = Strings.tr(
                             "Đã thêm mốc tại $ts (${smartMarkers.size} mốc)",
@@ -1109,9 +1124,78 @@ class EditorScreen(
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 
+    /**
+     * Called by [MainActivity] once background [MediaHelper.probe] completes so timeline
+     * duration, clip metadata, and preview frame refresh with real values.
+     */
+    fun onMediaMetadataUpdated() {
+        timelineView.setProject(project)
+        updateTimecode()
+        requestPreviewFrame(force = true)
+        previewView.invalidate()
+    }
+
+    private fun resolveMediaForClip(clip: Clip?): MediaItem? {
+        if (clip == null) return null
+        return project.media.firstOrNull { it.id == clip.mediaId }
+    }
+
+    private fun isLocalUri(path: String): Boolean =
+        path.startsWith("content://") || path.startsWith("file://")
+
+    private fun requestPreviewFrame(force: Boolean = false) {
+        val clip = project.clips.firstOrNull { playheadTicks in it.startTicks..it.endTicks }
+        val media = resolveMediaForClip(clip)
+        if (clip == null || media == null || !isLocalUri(media.path)) {
+            if (currentPreviewBitmap != null || currentPreviewKey != null) {
+                activeFrameRequestId++
+                currentPreviewBitmap = null
+                currentPreviewKey = null
+                previewView.invalidate()
+            }
+            return
+        }
+
+        val localMs = ((playheadTicks - clip.startTicks).coerceAtLeast(0L) / 10_000L)
+        val bucketMs = if (media.isStill) 0L else (localMs / 250L) * 250L
+        val key = "${media.path}@$bucketMs"
+        if (!force && key == currentPreviewKey) return
+
+        val cached = frameCache.get(key)
+        if (cached != null && !cached.isRecycled) {
+            activeFrameRequestId++
+            currentPreviewKey = key
+            currentPreviewBitmap = cached
+            previewView.invalidate()
+            return
+        }
+
+        val reqId = ++activeFrameRequestId
+        currentPreviewKey = key
+        val appCtx = context.applicationContext
+        val uri = runCatching { Uri.parse(media.path) }.getOrNull() ?: return
+
+        if (frameExecutor.isShutdown) return
+        frameExecutor.execute {
+            if (reqId != activeFrameRequestId) return@execute
+            val bmp = MediaHelper.extractFrame(appCtx, uri, timeMs = bucketMs, maxSide = 720)
+            if (bmp != null) {
+                frameCache.put(key, bmp)
+                handler.post {
+                    if (reqId == activeFrameRequestId) {
+                        currentPreviewBitmap = bmp
+                        previewView.invalidate()
+                    }
+                }
+            }
+        }
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         setPlaying(false)
+        activeFrameRequestId++
+        frameExecutor.shutdownNow()
     }
 
     private inner class PreviewStageView(context: Context) : View(context) {
@@ -1121,6 +1205,11 @@ class EditorScreen(
             color = FlickyTheme.BORDER_HI
             style = Paint.Style.STROKE
             strokeWidth = dpf(1.5f)
+        }
+        private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val badgeScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xB8090B0E.toInt()
+            style = Paint.Style.FILL
         }
         private val safePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = FlickyTheme.withAlpha(FlickyTheme.TRACK_VIDEO, 0.40f)
@@ -1137,6 +1226,12 @@ class EditorScreen(
         private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = FlickyTheme.DIM
             textSize = dpf(11.5f)
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.MONOSPACE
+        }
+        private val metaBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = FlickyTheme.TEXT
+            textSize = dpf(10.5f)
             textAlign = Paint.Align.CENTER
             typeface = Typeface.MONOSPACE
         }
@@ -1157,6 +1252,24 @@ class EditorScreen(
         private val presetPillRect = RectF()
         private val frameRect = RectF()
         private val safeRect = RectF()
+        private val imageDstRect = RectF()
+        private val badgeRect = RectF()
+        private val clipPath = Path()
+
+        private fun drawScrimPill(canvas: Canvas, text: String, cx: Float, baselineY: Float, paint: Paint) {
+            val tw = paint.measureText(text)
+            val fm = paint.fontMetrics
+            val padX = dpf(8f)
+            val padY = dpf(3f)
+            badgeRect.set(
+                cx - tw * 0.5f - padX,
+                baselineY + fm.ascent - padY,
+                cx + tw * 0.5f + padX,
+                baselineY + fm.descent + padY
+            )
+            canvas.drawRoundRect(badgeRect, dpf(5f), dpf(5f), badgeScrimPaint)
+            canvas.drawText(text, cx, baselineY, paint)
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -1174,49 +1287,83 @@ class EditorScreen(
             }
             val left = (width - fw) * 0.5f
             val top = (height - fh) * 0.5f
+            val cornerR = dpf(6f)
             frameRect.set(left, top, left + fw, top + fh)
 
-            canvas.drawRoundRect(frameRect, dpf(6f), dpf(6f), stageFillPaint)
-            canvas.drawRoundRect(frameRect, dpf(6f), dpf(6f), stageBorderPaint)
+            canvas.drawRoundRect(frameRect, cornerR, cornerR, stageFillPaint)
 
-            // Safe area guide (90% inner frame)
+            val activeClip = project.clips.firstOrNull { playheadTicks in it.startTicks..it.endTicks }
+            val activeMedia = resolveMediaForClip(activeClip)
+            val activeTitle = project.titles.firstOrNull { playheadTicks in it.startTicks..it.endTicks }
+            val bmp = currentPreviewBitmap?.takeIf { !it.isRecycled && activeClip != null }
+
+            if (bmp != null) {
+                clipPath.reset()
+                clipPath.addRoundRect(frameRect, cornerR, cornerR, Path.Direction.CW)
+                canvas.save()
+                canvas.clipPath(clipPath)
+
+                val bw = bmp.width.toFloat().coerceAtLeast(1f)
+                val bh = bmp.height.toFloat().coerceAtLeast(1f)
+                val scale = minOf(fw / bw, fh / bh)
+                val dw = bw * scale
+                val dh = bh * scale
+                val dx = frameRect.left + (fw - dw) * 0.5f
+                val dy = frameRect.top + (fh - dh) * 0.5f
+                imageDstRect.set(dx, dy, dx + dw, dy + dh)
+                canvas.drawBitmap(bmp, null, imageDstRect, bitmapPaint)
+                canvas.restore()
+            }
+
+            canvas.drawRoundRect(frameRect, cornerR, cornerR, stageBorderPaint)
+
+            // Safe area guide (inner frame)
             val insetX = fw * 0.06f
             val insetY = fh * 0.06f
             safeRect.set(left + insetX, top + insetY, left + fw - insetX, top + fh - insetY)
             canvas.drawRect(safeRect, safePaint)
 
-            val activeClip = project.clips.firstOrNull { playheadTicks in it.startTicks..it.endTicks }
-            val activeTitle = project.titles.firstOrNull { playheadTicks in it.startTicks..it.endTicks }
             val cx = frameRect.centerX()
             val cy = frameRect.centerY()
 
-            canvas.drawText(
-                "${project.aspect.id} · ${Strings.tr("Khung an toàn", "Safe Area")}",
-                cx,
-                top + insetY + dpf(16f),
-                accentPaint
-            )
-
-            canvas.drawText(
-                activeClip?.label ?: Strings.tr("Khoảng trống timeline", "Empty timeline gap"),
-                cx,
-                cy - dpf(4f),
-                titlePaint
-            )
-            canvas.drawText(
-                FlickyTime.formatTimecode(playheadTicks),
-                cx,
-                cy + dpf(16f),
-                subPaint
-            )
+            val topLabel = "${project.aspect.id} · ${Strings.tr("Khung an toàn", "Safe Area")}"
+            if (bmp != null) {
+                drawScrimPill(canvas, topLabel, cx, top + insetY + dpf(16f), accentPaint)
+                val dimStr = if (activeMedia != null && activeMedia.width > 0 && activeMedia.height > 0) {
+                    "${activeMedia.width}×${activeMedia.height} · "
+                } else {
+                    ""
+                }
+                val bottomMeta = "${dimStr}${FlickyTime.formatTimecode(playheadTicks)}"
+                val metaY = if (activeTitle != null) {
+                    frameRect.bottom - insetY - dpf(38f)
+                } else {
+                    frameRect.bottom - insetY - dpf(10f)
+                }
+                drawScrimPill(canvas, bottomMeta, cx, metaY, metaBadgePaint)
+            } else {
+                canvas.drawText(topLabel, cx, top + insetY + dpf(16f), accentPaint)
+                canvas.drawText(
+                    activeClip?.label ?: Strings.tr("Khoảng trống timeline", "Empty timeline gap"),
+                    cx,
+                    cy - dpf(4f),
+                    titlePaint
+                )
+                val subText = if (activeMedia != null && activeMedia.width > 0 && activeMedia.height > 0) {
+                    "${activeMedia.width}×${activeMedia.height} · ${FlickyTime.formatTimecode(playheadTicks)}"
+                } else {
+                    FlickyTime.formatTimecode(playheadTicks)
+                }
+                canvas.drawText(subText, cx, cy + dpf(16f), subPaint)
+            }
 
             if (activeClip != null && !activeClip.pro.isDefault()) {
-                canvas.drawText(
-                    "◆ ${activeClip.pro.summary()}",
-                    cx,
-                    cy + dpf(34f),
-                    accentPaint
-                )
+                val proText = "◆ ${activeClip.pro.summary()}"
+                if (bmp != null) {
+                    drawScrimPill(canvas, proText, cx, top + insetY + dpf(36f), accentPaint)
+                } else {
+                    canvas.drawText(proText, cx, cy + dpf(34f), accentPaint)
+                }
             }
 
             if (activeTitle != null) {

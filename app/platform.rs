@@ -10,6 +10,7 @@ pub const WHEEL: u32 = 6;
 pub const KEY: u32 = 7;
 pub const CHAR: u32 = 8;
 pub const DROP: u32 = 9;
+pub const RDOWN: u32 = 11;
 
 pub const END: i32 = -4;
 pub const NO_STREAM: i32 = -5;
@@ -176,7 +177,7 @@ fn text(bytes: Vec<u8>, len: usize) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
-pub fn version_ok() -> bool { unsafe { fc_abi_version() == 20 } }
+pub fn version_ok() -> bool { unsafe { fc_abi_version() == 21 } }
 pub fn init(w: u32, h: u32, adapter: u32, visible: bool) -> bool { unsafe { fc_init(w, h, adapter, if visible { 1 } else { 0 }) == 0 } }
 /// Gets the GPU again after it was lost. Every `Media` and export must be gone, and no texture outlives it.
 pub fn restore() -> bool { unsafe { fc_restore() == 0 } }

@@ -261,6 +261,8 @@ pub struct Editor {
     heading: String,
     last_click: Option<(Instant, f32, f32)>,
     shortcuts: bool,
+    markers: crate::markers::MarkerList,
+    ctx_menu: Option<(f32, f32)>,
     pub quit: bool,
 }
 
@@ -282,7 +284,7 @@ impl Editor {
             sticker_tab: StickerTab::Builtin, sticker_scroll: 0.0, sticker_tex: [0; 16], sticker_fetch: None, recording: None, fx_temps: Vec::new(), views: Vec::new(), typing: None, titles: Titles::new(),
             stage: Rect::new(0.0, 0.0, 0.0, 0.0), field: Rect::new(0.0, 0.0, 0.0, 0.0), drag: Drag::None, zoom: 40.0, scroll: 0.0, media_scroll: 0.0, pictures: Vec::new(), waves: Vec::new(),
             waiting: Vec::new(), next_tag: 1, dialog: Dialog::None, size: Size { w: 1920, h: 1080, fps: 30 }, export_opts: ExportOpts::DEFAULT, export_caps: 0, export_bit_drag: false, export_done: None, export: None, captions: None, reversing: None, replacing: false, folder: dir,
-            toast: None, recovery, recovery_lock: Arc::new(Mutex::new(())), recovery_gen: Arc::new(AtomicU64::new(0)), language, changed: None, recovered: 0, heading: String::new(), last_click: None, shortcuts: false, quit: false,
+            toast: None, recovery, recovery_lock: Arc::new(Mutex::new(())), recovery_gen: Arc::new(AtomicU64::new(0)), language, changed: None, recovered: 0, heading: String::new(), last_click: None, shortcuts: false, markers: crate::markers::MarkerList::default(), ctx_menu: None, quit: false,
         }
     }
     /// What the user may have there to recover is left alone, and nothing is done on the side.
@@ -1150,6 +1152,34 @@ impl Editor {
         };
         if let Some(t) = target { self.player.seek(to_100ns(t)); }
     }
+    fn add_marker(&mut self) {
+        let now_100ns = self.player.now();
+        let next_n = self.markers.items().len() + 1;
+        let label = format!("{} #{}", tr("Mốc", "Marker"), next_n);
+        if let Some(_id) = self.markers.add(now_100ns, ACCENT, label) {
+            self.say(&format!("{} #{}", tr("Đã thêm mốc", "Added marker"), next_n));
+        } else {
+            self.say(tr("Đã đạt giới hạn mốc thời gian", "Maximum number of markers reached"));
+        }
+    }
+    fn export_chapters_toast(&mut self) {
+        let text = self.markers.export_chapters();
+        if text.is_empty() {
+            self.say(tr("Chưa có mốc thời gian (nhấn M)", "No markers yet (press M)"));
+            return;
+        }
+        let count = text.lines().count();
+        let first = text.lines().next().unwrap_or("");
+        self.say(&format!("{} {}: {}", tr("Xuất chương", "Chapters"), count, first));
+    }
+    fn reset_pro(&mut self) {
+        if let Some(c) = self.chosen_clip() {
+            if self.project.clip_pro(c.id).is_some_and(|p| !p.is_default()) {
+                self.project.set_clip_pro(c.id, ClipPro::default());
+                self.say(tr("Đã đặt lại thiết lập Pro", "Reset Pro settings"));
+            }
+        }
+    }
     fn set_speed(&mut self, at: usize, speed: u32) {
         let (now, start) = (self.playhead(), self.project.track.start(at));
         let old = self.project.track.clips[at].clone();
@@ -1203,9 +1233,16 @@ impl Editor {
             if self.may_leave() { self.clear_recovery(); self.quit = true; }
             return;
         }
-        if e.kind == platform::MOVE || e.kind == platform::DOWN || e.kind == platform::UP || e.kind == platform::WHEEL || e.kind == platform::DROP {
+        if e.kind == platform::MOVE || e.kind == platform::DOWN || e.kind == platform::UP || e.kind == platform::WHEEL || e.kind == platform::DROP || e.kind == platform::RDOWN {
             self.canvas.mx = e.x as f32;
             self.canvas.my = e.y as f32;
+        }
+        if e.kind == platform::RDOWN && self.screen == Screen::Editor && self.dialog == Dialog::None {
+            self.shortcuts = false;
+            self.end_typing();
+            self.ctx_menu = Some((e.x as f32, e.y as f32));
+            self.frame();
+            return;
         }
         if e.kind == platform::DROP {
             let mut all = Vec::new();
@@ -1257,6 +1294,9 @@ impl Editor {
         let ctrl = mods & 1 == 1;
         let shift = mods & 2 == 2;
         if self.typing.is_some() && self.typing_key(code, ctrl && mods & 4 == 0, shift) { return; }
+        if self.ctx_menu.is_some() {
+            if code == 0x1B { self.ctx_menu = None; return; }
+        }
         if self.shortcuts {
             if code == 0x1B || code == 0x70 || (code == 0xBF && shift) { self.shortcuts = false; }
             return;
@@ -1276,7 +1316,8 @@ impl Editor {
             (false, 0x24) => self.player.seek(0),
             (false, 0x23) => self.player.seek(self.player.duration()),
             (false, 0x2E) | (false, 0x08) => self.delete(),
-            (false, 0x4D) => self.mute(),
+            (false, 0x4D) if shift => self.mute(),
+            (false, 0x4D) => self.add_marker(),
             (false, 0x46) => self.fit(),
             (false, 0xBB) | (false, 0x6B) => self.zoom_at(self.canvas.w / 2.0, 1.4),
             (false, 0xBD) | (false, 0x6D) => self.zoom_at(self.canvas.w / 2.0, 1.0 / 1.4),
@@ -1529,7 +1570,7 @@ impl Editor {
         if w < 1.0 || h < 1.0 { return; }
         if self.screen == Screen::Intro { self.intro_screen(); self.canvas.end(); return; }
         if self.screen == Screen::Home { self.home_screen(); self.canvas.end(); return; }
-        self.canvas.live = self.dialog == Dialog::None && !self.shortcuts;
+        self.canvas.live = self.dialog == Dialog::None && !self.shortcuts && self.ctx_menu.is_none();
         self.canvas.quiet = self.typing.is_some();
         let bar = 44.0 * k;
         let foot = self.foot() * k;
@@ -1541,8 +1582,9 @@ impl Editor {
         self.timeline(Rect::new(0.0, h - foot, w, foot));
         self.top(Rect::new(0.0, 0.0, w, bar));
         self.dragged();
-        if self.dialog != Dialog::None { self.toast = None; self.dialogs(); }
-        else if self.shortcuts { self.toast = None; self.shortcuts_overlay(); }
+        if self.dialog != Dialog::None { self.toast = None; self.ctx_menu = None; self.dialogs(); }
+        else if self.shortcuts { self.toast = None; self.ctx_menu = None; self.shortcuts_overlay(); }
+        else if let Some((mx, my)) = self.ctx_menu { self.draw_ctx_menu(mx, my); }
         if let Some((s, started)) = &self.toast {
             let s = s.clone();
             let dur_ms = 2500.max(s.chars().count() as u128 * 70) as f32;
@@ -3128,10 +3170,19 @@ impl Editor {
         if self.canvas.button(b(12.0, 56.0), tr("Tách", "Split"), tr("Tách tại đầu phát (Ctrl+B)", "Split at the playhead (Ctrl+B)"), some, false) { self.split(); }
         if self.canvas.button(b(74.0, 52.0), tr("Xóa", "Delete"), tr("Xóa phần đã chọn (Delete)", "Delete the selection (Delete)"), chosen || self.title.is_some() || self.chosen_join().is_some(), false) { self.delete(); }
         let muted = match (self.chosen_clip(), self.chosen_sound()) { (Some(c), _) => c.muted, (_, Some(s)) => s.muted, _ => false };
-        if self.canvas.button(b(132.0, 84.0), if muted { tr("Bật tiếng", "Unmute") } else { tr("Tắt tiếng", "Mute") }, tr("Bật hoặc tắt tiếng của clip (M)", "Mute or unmute the clip (M)"), chosen, false) { self.mute(); }
+        if self.canvas.button(b(132.0, 84.0), if muted { tr("Bật tiếng", "Unmute") } else { tr("Tắt tiếng", "Mute") }, tr("Bật hoặc tắt tiếng của clip (Shift+M)", "Mute or unmute the clip (Shift+M)"), chosen, false) { self.mute(); }
         self.volume(r.y, r.w / k);
         self.speed(r.y, r.w / k);
         let right = r.w / k;
+        if self.multi.len() > 1 {
+            let n = self.multi.len();
+            let badge_txt = format!("{} {}", n, tr("clip", "selected"));
+            let bw = (self.canvas.width(&badge_txt, 11.5) + 18.0 * k).max(58.0 * k);
+            let anchor = if self.recording.is_some() { right - 314.0 } else if !(self.sound.is_some() && right < 840.0) { right - 262.0 } else { right - 184.0 };
+            let br = Rect::new(anchor * k - bw, r.y + 8.0 * k, bw, 24.0 * k);
+            self.canvas.box_border(br, ACCENT_SOFT, with_alpha(ACCENT, 0.72), 12.0 * k);
+            self.canvas.centered(&badge_txt, 11.5, br, ACCENT);
+        }
         if let Some((_, _, since)) = &self.recording {
             let secs = since.elapsed().as_secs();
             let lvl = platform::rec_level().clamp(0.0, 1.0);
@@ -3347,6 +3398,23 @@ impl Editor {
                 }
             }
             t += step;
+        }
+        // Timeline markers along the top of the ruler
+        for m in self.markers.items() {
+            let mx = self.x_of(from_100ns(m.time_100ns));
+            if mx < -12.0 * k || mx > r.w + 12.0 * k { continue; }
+            let col = ACCENT;
+            // Subtle vertical tick down through the ruler
+            self.canvas.rect(Rect::new(mx.floor(), r.y + 8.0 * k, 1.0 * k.max(1.0), r.h - 8.0 * k), with_alpha(col, 0.55), 0.0);
+            // Crisp pin flag head + downward diamond tip
+            let head = Rect::new(mx - 4.5 * k, r.y + 1.0 * k, 9.0 * k, 5.5 * k);
+            self.canvas.rect(head.inset(-0.5 * k), with_alpha(BACK, 0.85), 1.5 * k);
+            self.canvas.rect(head, col, 1.0 * k);
+            self.canvas.diamond(mx, r.y + 6.5 * k, 7.0 * k, col, true, ACCENT_HI);
+            self.canvas.rect(Rect::new(mx - 2.0 * k, r.y + 2.5 * k, 4.0 * k, 1.5 * k), with_alpha(TEXT, 0.82), 0.75 * k);
+            if !m.label.is_empty() {
+                self.canvas.tip(Rect::new(mx - 7.0 * k, r.y, 14.0 * k, r.h), &m.label);
+            }
         }
     }
 
@@ -4553,7 +4621,7 @@ impl Editor {
             ("[ / ]", "Điểm cắt trước / sau", "Prev / next cut point"),
             ("Ctrl+B", "Tách tại đầu phát", "Split at playhead"),
             ("Del / Bksp", "Xóa mục đã chọn", "Delete selection"),
-            ("M", "Tắt / Bật tiếng", "Toggle mute"),
+            ("M", "Thêm mốc thời gian", "Add marker"),
             ("Ctrl+A", "Chọn tất cả clip", "Select all clips"),
             ("Ctrl+C/V/D", "Chép / Dán / Nhân đôi", "Copy / Paste / Duplicate"),
         ];
@@ -4584,6 +4652,53 @@ impl Editor {
         self.canvas.centered(tr("Nhấn Esc hoặc F1 để đóng", "Press Esc or F1 to close"), 11.5, Rect::new(r.x, r.y + ph - 34.0 * k, pw, 22.0 * k), DIM);
         if self.canvas.pressed && !r.has(self.canvas.mx, self.canvas.my) {
             self.shortcuts = false;
+        }
+    }
+    /// Renders the Obsidian Studio right-click context menu and dispatches the selected action.
+    fn draw_ctx_menu(&mut self, x: f32, y: f32) {
+        let has_clips = !self.project.track.clips.is_empty();
+        let has_sel = self.chosen().is_some() || self.sound.is_some();
+        let has_del = has_sel || self.title.is_some() || self.chosen_join().is_some();
+        let has_main_clip = self.selected.is_some();
+        let has_paste = !self.copied.is_empty();
+        let has_pro = self.chosen_clip().is_some_and(|c| self.project.clip_pro(c.id).is_some_and(|p| !p.is_default()));
+        let muted = match (self.chosen_clip(), self.chosen_sound()) { (Some(c), _) => c.muted, (_, Some(s)) => s.muted, _ => false };
+        let has_markers = !self.markers.items().is_empty();
+
+        let items = [
+            MenuItem { id: 1, label: tr("Tách", "Split"), hint: "Ctrl+B", danger: false, enabled: has_clips, sep_before: false },
+            MenuItem { id: 2, label: tr("Nhân đôi", "Duplicate"), hint: "Ctrl+D", danger: false, enabled: has_sel || self.title.is_some(), sep_before: false },
+            MenuItem { id: 3, label: tr("Sao chép", "Copy"), hint: "Ctrl+C", danger: false, enabled: has_sel || self.title.is_some(), sep_before: false },
+            MenuItem { id: 4, label: tr("Dán", "Paste"), hint: "Ctrl+V", danger: false, enabled: has_paste, sep_before: false },
+            MenuItem { id: 5, label: tr("Dừng hình 3 giây", "Freeze 3s"), hint: "", danger: false, enabled: has_main_clip, sep_before: true },
+            MenuItem { id: 6, label: tr("Tua ngược", "Reverse"), hint: "", danger: false, enabled: has_main_clip, sep_before: false },
+            MenuItem { id: 7, label: if muted { tr("Bật tiếng", "Unmute") } else { tr("Tắt tiếng", "Mute") }, hint: "Shift+M", danger: false, enabled: has_sel, sep_before: false },
+            MenuItem { id: 8, label: tr("Thêm mốc", "Add Marker"), hint: "M", danger: false, enabled: true, sep_before: true },
+            MenuItem { id: 9, label: tr("Xuất chương", "Chapters"), hint: "", danger: false, enabled: has_markers, sep_before: false },
+            MenuItem { id: 10, label: tr("Đặt lại Pro", "Reset Pro"), hint: "", danger: false, enabled: has_pro, sep_before: false },
+            MenuItem { id: 11, label: tr("Xóa", "Delete"), hint: "Del", danger: true, enabled: has_del, sep_before: true },
+        ];
+
+        match self.canvas.popup_menu(x, y, &items, self.canvas.w, self.canvas.h) {
+            MenuAction::Pick(id) => {
+                self.ctx_menu = None;
+                match id {
+                    1 => self.split(),
+                    2 => self.duplicate(),
+                    3 => self.copy(),
+                    4 => self.paste(),
+                    5 => self.freeze_clip(),
+                    6 => self.start_reverse(),
+                    7 => self.mute(),
+                    8 => self.add_marker(),
+                    9 => self.export_chapters_toast(),
+                    10 => self.reset_pro(),
+                    11 => self.delete(),
+                    _ => {}
+                }
+            }
+            MenuAction::Dismiss => self.ctx_menu = None,
+            MenuAction::None => {}
         }
     }
 }

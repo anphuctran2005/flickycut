@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.widget.FrameLayout
 import android.widget.Toast
 
@@ -21,6 +20,7 @@ class MainActivity : Activity() {
     private lateinit var recentStore: RecentProjectsStore
 
     private var activeProject: FlickyProject? = null
+    private var activeEditor: EditorScreen? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +53,7 @@ class MainActivity : Activity() {
 
     private fun showHome() {
         activeProject = null
+        activeEditor = null
         rootContainer.removeAllViews()
         val home = HomeScreen(
             context = this,
@@ -108,6 +109,7 @@ class MainActivity : Activity() {
                 }.show()
             }
         )
+        activeEditor = editor
         rootContainer.addView(editor)
     }
 
@@ -145,20 +147,68 @@ class MainActivity : Activity() {
                 } ?: data.data?.let { uris.add(it) }
 
                 if (uris.isEmpty()) return
+                uris.forEach { uri ->
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                }
+
                 val proj = FlickyProject(
-                    name = displayName(uris.first()).substringBeforeLast('.'),
+                    name = MediaHelper.displayName(this, uris.first()).substringBeforeLast('.'),
                     aspect = Aspect.WIDE
                 )
                 var cursorTicks = 0L
                 uris.forEachIndexed { index, uri ->
-                    val name = displayName(uri)
+                    val name = MediaHelper.displayName(this, uri)
                     val dur = FlickyTime.secToTicks(5.0)
-                    proj.media.add(MediaItem(index + 1, uri.toString(), name, dur, 1920, 1080))
+                    proj.media.add(MediaItem(index + 1, uri.toString(), name, dur, 0, 0))
                     proj.clips.add(Clip(100 + index, index + 1, name, cursorTicks, dur))
                     cursorTicks += dur
                 }
                 recentStore.record(proj)
                 showEditor(proj)
+
+                val appCtx = applicationContext
+                Thread {
+                    val metas = uris.map { MediaHelper.probe(appCtx, it) }
+                    runOnUiThread {
+                        if (activeProject !== proj) return@runOnUiThread
+                        var nextCursor = 0L
+                        metas.forEachIndexed { index, meta ->
+                            val oldMedia = proj.media.getOrNull(index) ?: return@forEachIndexed
+                            val oldClip = proj.clips.getOrNull(index) ?: return@forEachIndexed
+                            val durTicks = if (meta != null && meta.durationMs > 0L) {
+                                FlickyTime.secToTicks(meta.durationMs / 1000.0)
+                            } else {
+                                oldMedia.durationTicks
+                            }
+                            val finalName = meta?.displayName?.takeIf { it.isNotBlank() } ?: oldMedia.name
+                            proj.media[index] = MediaItem(
+                                id = oldMedia.id,
+                                path = oldMedia.path,
+                                name = finalName,
+                                durationTicks = durTicks,
+                                width = meta?.width ?: oldMedia.width,
+                                height = meta?.height ?: oldMedia.height,
+                                hasAudio = meta?.hasAudio ?: oldMedia.hasAudio,
+                                isStill = meta?.isStill ?: oldMedia.isStill
+                            )
+                            proj.clips[index] = Clip(
+                                id = oldClip.id,
+                                mediaId = oldClip.mediaId,
+                                label = finalName,
+                                startTicks = nextCursor,
+                                lengthTicks = durTicks
+                            )
+                            nextCursor += durTicks
+                        }
+                        recentStore.record(proj)
+                        activeEditor?.onMediaMetadataUpdated()
+                    }
+                }.start()
             }
             REQ_OPEN_PROJECT -> {
                 val uri = data.data ?: return
@@ -177,18 +227,6 @@ class MainActivity : Activity() {
                 }
             }
         }
-    }
-
-    private fun displayName(uri: Uri): String {
-        runCatching {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) return c.getString(idx)
-                }
-            }
-        }
-        return uri.lastPathSegment?.substringAfterLast('/') ?: "media"
     }
 
     companion object {

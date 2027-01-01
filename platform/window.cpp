@@ -66,6 +66,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSEMOVE: push(FC_EV_MOVE, x, y); return 0;
     case WM_LBUTTONDOWN: SetFocus(h); SetCapture(h); push(FC_EV_DOWN, x, y, 0); return 0;
     case WM_LBUTTONUP: ReleaseCapture(); push(FC_EV_UP, x, y, 0); return 0;
+    case WM_RBUTTONDOWN: SetFocus(h); push(FC_EV_RDOWN, x, y, 0); return 0;
     case WM_MOUSEWHEEL: {
         POINT p{x, y};
         ScreenToClient(h, &p);

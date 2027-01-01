@@ -80,6 +80,21 @@ pub fn id_hash(tag: &str, x: f32, y: f32) -> u64 {
     h
 }
 
+/// Entry in an Obsidian Studio popup context menu.
+#[derive(Clone, Copy)]
+pub struct MenuItem<'a> {
+    pub id: u32,
+    pub label: &'a str,
+    pub hint: &'a str,     // e.g. "Ctrl+D", "Del"
+    pub danger: bool,      // WARN crimson text tint
+    pub enabled: bool,
+    pub sep_before: bool,  // thin BORDER divider line above item
+}
+
+/// Result returned by [`Canvas::popup_menu`] for the current frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuAction { None, Pick(u32), Dismiss }
+
 pub struct Canvas {
     pub quads: Vec<Quad>,
     texts: Vec<Text>,
@@ -328,6 +343,89 @@ impl Canvas {
         let pad_l = 12.0 * k;
         let pad_r = 10.0 * k;
         self.label(text, size, r.x + pad_l, r.y + r.h / 2.0, (r.w - pad_l - pad_r).max(0.0), with_alpha(TEXT, alpha));
+    }
+    /// Draws a sleek Obsidian Studio popup context menu clamped inside `[8, view_w - w - 8]` x `[8, view_h - h - 8]`.
+    pub fn popup_menu(&mut self, x: f32, y: f32, items: &[MenuItem<'_>], view_w: f32, view_h: f32) -> MenuAction {
+        if items.is_empty() {
+            return if self.pressed { MenuAction::Dismiss } else { MenuAction::None };
+        }
+        let k = self.k;
+        let pad_x = 5.0 * k;
+        let pad_y = 6.0 * k;
+        let inner_pad = 10.0 * k;
+        let row_h = 28.0 * k;
+        let sep_h = 9.0 * k;
+        let font = 12.5;
+        let hint_font = 11.0;
+
+        let mut max_content = 0.0_f32;
+        let mut h = pad_y * 2.0;
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 && item.sep_before { h += sep_h; }
+            h += row_h;
+            let lw = self.width(item.label, font);
+            let hw = if !item.hint.is_empty() { self.width(item.hint, hint_font) + 20.0 * k } else { 0.0 };
+            max_content = max_content.max(lw + hw);
+        }
+        let w = (max_content + 2.0 * (pad_x + inner_pad)).clamp(196.0 * k, 220.0 * k);
+
+        let margin = 8.0 * k;
+        let max_x = (view_w - w - margin).max(margin);
+        let max_y = (view_h - h - margin).max(margin);
+        let menu = Rect::new(x.clamp(margin, max_x), y.clamp(margin, max_y), w, h);
+
+        let rad = 8.0 * k;
+        self.shadow_soft(menu, rad, 14.0 * k, 0.85);
+        self.box_border(menu, PANEL, BORDER_HI, rad);
+        let b = if k > 1.5 { 1.5 } else { 1.0 };
+        let rim_pad = (6.0 * k).min(menu.w * 0.25);
+        self.rect(Rect::new(menu.x + rim_pad, menu.y + b, (menu.w - 2.0 * rim_pad).max(0.0), 1.0), 0x16FF_FFFF, 0.0);
+
+        let mut action = MenuAction::None;
+        let mut cy = menu.y + pad_y;
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 && item.sep_before {
+                let sep_y = (cy + sep_h * 0.5).floor();
+                self.rect(Rect::new(menu.x + 10.0 * k, sep_y, (menu.w - 20.0 * k).max(0.0), 1.0), BORDER, 0.0);
+                cy += sep_h;
+            }
+            let row = Rect::new(menu.x + pad_x, cy, menu.w - 2.0 * pad_x, row_h);
+            let hovered = item.enabled && row.has(self.mx, self.my);
+            if hovered {
+                let hi = if item.danger { with_alpha(WARN, 0.16) } else { HOVER };
+                self.rect(row, hi, 5.0 * k);
+                self.cursor = 2;
+                if self.pressed {
+                    action = MenuAction::Pick(item.id);
+                }
+            }
+            let (label_col, hint_col) = if !item.enabled {
+                (with_alpha(DIM, 0.55), with_alpha(DIM, 0.40))
+            } else if item.danger {
+                (WARN, if hovered { with_alpha(WARN, 0.80) } else { DIM })
+            } else {
+                (TEXT, DIM)
+            };
+            let ty = row.y + row.h * 0.5;
+            let left_x = row.x + inner_pad;
+            let right_x = row.x + row.w - inner_pad;
+            let hint_w = if !item.hint.is_empty() { self.width(item.hint, hint_font) } else { 0.0 };
+            let label_room = if hint_w > 0.0 {
+                (right_x - hint_w - 12.0 * k - left_x).max(0.0)
+            } else {
+                (right_x - left_x).max(0.0)
+            };
+            self.label(item.label, font, left_x, ty, label_room, label_col);
+            if hint_w > 0.0 {
+                self.label(item.hint, hint_font, right_x - hint_w, ty, hint_w + 1.0, hint_col);
+            }
+            cy += row_h;
+        }
+
+        if self.pressed && !menu.has(self.mx, self.my) {
+            action = MenuAction::Dismiss;
+        }
+        action
     }
     /// Tooltips go over everything, so they are drawn last, after a ~300 ms delay with smooth fade-in.
     pub fn end(&mut self) {

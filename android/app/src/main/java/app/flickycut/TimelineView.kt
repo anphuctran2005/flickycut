@@ -30,6 +30,12 @@ class TimelineView(context: Context) : View(context) {
     var onPlayheadChanged: ((Long) -> Unit)? = null
     var onSnapChanged: ((Boolean) -> Unit)? = null
 
+    var markerTicks: List<Long> = emptyList()
+        set(value) {
+            field = value
+            invalidate()
+        }
+
     private var project: FlickyProject = FlickyProject.createStarter(Aspect.WIDE, "Demo")
     private var playheadTicks: Long = 0L
     private var snapTicks: Long? = null
@@ -117,7 +123,21 @@ class TimelineView(context: Context) : View(context) {
         color = FlickyTheme.SNAP_GUIDE
         strokeWidth = dpf(1.5f)
     }
+    private val markerStemPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.72f)
+        strokeWidth = dpf(1.25f)
+    }
+    private val markerFlagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = FlickyTheme.ACCENT
+        style = Paint.Style.FILL
+    }
+    private val markerFlagStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = FlickyTheme.ACCENT_HI
+        style = Paint.Style.STROKE
+        strokeWidth = dpf(0.9f)
+    }
     private val capPath = Path()
+    private val markerPath = Path()
     private val itemRect = RectF()
 
     private val scaleDetector = ScaleGestureDetector(
@@ -211,6 +231,7 @@ class TimelineView(context: Context) : View(context) {
         project.layers.forEach { add(it.startTicks); add(it.endTicks) }
         project.titles.forEach { add(it.startTicks); add(it.endTicks) }
         project.sounds.forEach { add(it.startTicks); add(it.endTicks) }
+        markerTicks.forEach { add(it) }
     }
 
     private fun applySnap(rawTicks: Long): Long {
@@ -378,6 +399,9 @@ class TimelineView(context: Context) : View(context) {
             }
         }
 
+        // User marker pin flags on ruler
+        drawMarkers(canvas, w, h)
+
         // Playhead line + handle
         val px = ticksToScreenX(playheadTicks)
         if (px >= headerWidth - dpf(8f) && px <= w + dpf(8f)) {
@@ -466,6 +490,31 @@ class TimelineView(context: Context) : View(context) {
                     canvas.drawLine(x, rulerHeight - dpf(3.5f), x, rulerHeight, subTickPaint)
                 }
             }
+        }
+    }
+
+    private fun drawMarkers(canvas: Canvas, viewW: Float, viewH: Float) {
+        if (markerTicks.isEmpty()) return
+        val flagTop = rulerHeight - dpf(14f)
+        val flagMid = rulerHeight - dpf(9.5f)
+        val flagBot = rulerHeight - dpf(5f)
+        val flagW = dpf(8f)
+
+        for (tick in markerTicks) {
+            val mx = ticksToScreenX(tick)
+            if (mx < headerWidth - flagW || mx > viewW + flagW) continue
+
+            // Pin stem from ruler into track area
+            canvas.drawLine(mx, flagTop, mx, viewH, markerStemPaint)
+
+            // Crisp Signal Vermilion flag pennant
+            markerPath.reset()
+            markerPath.moveTo(mx, flagTop)
+            markerPath.lineTo(mx + flagW, flagMid)
+            markerPath.lineTo(mx, flagBot)
+            markerPath.close()
+            canvas.drawPath(markerPath, markerFlagPaint)
+            canvas.drawPath(markerPath, markerFlagStrokePaint)
         }
     }
 

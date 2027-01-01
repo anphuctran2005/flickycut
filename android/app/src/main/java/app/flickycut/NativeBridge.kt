@@ -1,7 +1,7 @@
 package app.flickycut
 
 /**
- * Contract interface mirroring FlickyCut's `FC_ABI` v20 (`platform/fc_platform.h`)
+ * Contract interface mirroring FlickyCut's `FC_ABI` v21 (`platform/fc_platform.h`)
  * for future JNI integration with `libflickycut_core.so` once the Android NDK is added.
  *
  * When the native shared library is not bundled, [NativeBridge.current] gracefully
@@ -25,7 +25,7 @@ interface FlickyCoreBridge {
 }
 
 object NativeBridge {
-    const val EXPECTED_FC_ABI = 20
+    const val EXPECTED_FC_ABI = 21
     const val EXPECTED_TICKS_PER_SEC = 705_600_000L
 
     const val FC_OK = 0
