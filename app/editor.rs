@@ -1613,24 +1613,41 @@ impl Editor {
         let gap = 12.0 * k;
         let cw = (max_w - gap * (cols - 1) as f32) / cols as f32;
         let ch = if max_w >= 760.0 * k { 92.0 * k } else { 82.0 * k };
-        let actions: [(&str, &str, &str, &str, &str, &str, bool); 6] = [
-            ("new169", "16:9", "Video ngang", "Wide video", "YouTube · 1080p", "YouTube · 1080p", true),
-            ("new916", "9:16", "Video dọc", "Tall video", "TikTok · Reels · Shorts", "TikTok · Reels · Shorts", true),
-            ("new11", "1:1", "Video vuông", "Square video", "Instagram · Feed", "Instagram · Feed", true),
-            ("new45", "4:5", "Chân dung", "Portrait video", "Instagram · Facebook", "Instagram · Facebook", true),
-            ("import", "+", "Nhập file ngay", "Import media", "Video · Ảnh · Nhạc", "Video · Photo · Audio", false),
-            ("open", "↗", "Mở dự án", "Open project", "File .flicky", ".flicky project", false),
+        let actions: [(&str, &str, &str, &str, &str, &str, Option<u32>); 6] = [
+            ("new169", "16:9", "Video ngang", "Wide video", "YouTube · 1080p", "YouTube · 1080p", Some(TRACK_VIDEO)),
+            ("new916", "9:16", "Video dọc", "Tall video", "TikTok · Reels · Shorts", "TikTok · Reels · Shorts", Some(ACCENT)),
+            ("new11", "1:1", "Video vuông", "Square video", "Instagram · Feed", "Instagram · Feed", Some(TRACK_LAYER)),
+            ("new45", "4:5", "Chân dung", "Portrait video", "Instagram · Facebook", "Instagram · Facebook", Some(TRACK_TITLE)),
+            ("import", "+", "Nhập file ngay", "Import media", "Video · Ảnh · Nhạc", "Video · Photo · Audio", None),
+            ("open", "↗", "Mở dự án", "Open project", "File .flicky", ".flicky project", None),
         ];
-        for (i, &(tag, badge, vn, en, sub_vn, sub_en, accent_badge)) in actions.iter().enumerate() {
+        for (i, &(tag, badge, vn, en, sub_vn, sub_en, accent_col)) in actions.iter().enumerate() {
             let cx = ox + (i % cols) as f32 * (cw + gap);
             let cy = y + (i / cols) as f32 * (ch + gap);
             let card = Rect::new(cx, cy, cw, ch);
-            let (clicked, hv) = self.canvas.card(tag, card, 10.0 * k, accent_badge);
+            let (clicked, hv) = self.canvas.card(tag, card, 10.0 * k, false);
             let lift = -hv * 2.0 * k;
+            if let Some(col) = accent_col {
+                // Subtle semantic frame & crisp top hairline so each aspect card reads distinctly
+                self.canvas.box_border(
+                    Rect::new(cx, cy + lift, cw, ch),
+                    with_alpha(col, 0.04 + hv * 0.06),
+                    with_alpha(col, 0.24 + hv * 0.42),
+                    10.0 * k,
+                );
+                self.canvas.rect(
+                    Rect::new(cx + 12.0 * k, cy + lift + 1.0, cw - 24.0 * k, 2.0 * k),
+                    with_alpha(col, 0.65 + hv * 0.35),
+                    1.0 * k,
+                );
+            }
             let b_rect = Rect::new(cx + 14.0 * k, cy + 14.0 * k + lift, 44.0 * k, 24.0 * k);
-            let b_fill = if accent_badge { lerp_color(ACCENT, ACCENT_HI, hv) } else { lerp_color(RAISED, HOVER, hv) };
+            let b_fill = match accent_col {
+                Some(col) => lerp_color(col, TEXT, hv * 0.14),
+                None => lerp_color(RAISED, HOVER, hv),
+            };
             self.canvas.rect(b_rect, b_fill, 6.0 * k);
-            self.canvas.centered(badge, 12.0, b_rect, if accent_badge { 0xFF14_1210 } else { TEXT });
+            self.canvas.centered(badge, 12.0, b_rect, if accent_col.is_some() { INK } else { TEXT });
             self.canvas.label(tr(vn, en), 14.0, cx + 14.0 * k, cy + ch - 34.0 * k + lift, cw - 28.0 * k, TEXT);
             self.canvas.label(tr(sub_vn, sub_en), 11.5, cx + 14.0 * k, cy + ch - 16.0 * k + lift, cw - 28.0 * k, DIM);
             if clicked {
@@ -3151,11 +3168,46 @@ impl Editor {
         let mut hit = self.sounds(Rect::new(r.x, base + MUSIC * k, r.w, MUSIC_H * k + extra_s));
         if self.title_lanes() { hit = true; }
         if self.layers() { hit = true; }
-        self.clips(Rect::new(r.x, base + CLIPS * k, r.w, 68.0 * k), body, hit);
+        let clips_r = Rect::new(r.x, base + CLIPS * k, r.w, 68.0 * k);
+        self.clips(clips_r, body, hit);
+        // Semantic NLE track indicator bars along the left edge (V, O, T, A)
+        if some {
+            let gw = 18.0 * k;
+            let bar_w = 3.0 * k;
+            self.canvas.rect(Rect::new(r.x, body.y + 26.0 * k, gw, body.h - 26.0 * k), with_alpha(SURFACE_LO, 0.92), 0.0);
+            self.canvas.rect(Rect::new(r.x + gw - 1.0, body.y + 26.0 * k, 1.0, body.h - 26.0 * k), BORDER, 0.0);
+            let s_lanes = self.sound_lanes();
+            let s_h = if s_lanes == 1 { MUSIC_H * k } else { 36.0 * k };
+            let mut badges: Vec<(Rect, u32, &str)> = Vec::with_capacity((1 + s_lanes + self.lanes() + self.layer_lanes()) as usize);
+            badges.push((clips_r, TRACK_VIDEO, "V"));
+            for lane in 0..s_lanes {
+                let sr = Rect::new(r.x, base + MUSIC * k + lane as f32 * s_h, r.w, s_h - if s_lanes > 1 { 2.0 * k } else { 0.0 });
+                badges.push((sr, TRACK_AUDIO, "A"));
+            }
+            for lane in 0..self.lanes() {
+                badges.push((self.title_row(lane), TRACK_TITLE, "T"));
+            }
+            for lane in 0..self.layer_lanes() {
+                badges.push((self.layer_row(lane), TRACK_LAYER, "O"));
+            }
+            for (row, col, code) in badges {
+                let inner = Rect::new(r.x, row.y + 2.0 * k, gw - 1.0, (row.h - 4.0 * k).max(8.0 * k));
+                self.canvas.rect(Rect::new(inner.x, inner.y, bar_w, inner.h), col, 1.5 * k);
+                self.canvas.centered(code, 9.5, Rect::new(inner.x + bar_w, inner.y, inner.w - bar_w, inner.h), col);
+            }
+        }
+        // Cinema Tally Playhead: Signal Vermilion vertical line with pill/diamond cap on the ruler
         if some {
             let x = self.x_of(self.playhead()).floor();
-            self.canvas.rect(Rect::new(x - 5.0 * k, body.y + 12.0 * k, 11.0 * k, 11.0 * k), TEXT, 5.0 * k);
-            self.canvas.rect(Rect::new(x, body.y + 16.0 * k, 1.0 + k.floor(), body.h - 24.0 * k), TEXT, 0.0);
+            let lw = 2.0 * k.max(1.0);
+            self.canvas.rect(Rect::new(x - 1.0, body.y + 16.0 * k, lw + 2.0, body.h - 20.0 * k), with_alpha(BACK, 0.65), 0.0);
+            self.canvas.rect(Rect::new(x, body.y + 16.0 * k, lw, body.h - 20.0 * k), ACCENT, 0.0);
+            let cx = x + lw * 0.5;
+            let cap = Rect::new(cx - 6.0 * k, body.y + 5.0 * k, 12.0 * k, 10.0 * k);
+            self.canvas.rect(cap.inset(-1.0 * k), with_alpha(BACK, 0.8), 3.0 * k);
+            self.canvas.rect(cap, ACCENT, 2.5 * k);
+            self.canvas.diamond(cx, body.y + 16.0 * k, 11.0 * k, ACCENT, true, ACCENT_HI);
+            self.canvas.rect(Rect::new(cx - 3.0 * k, body.y + 8.5 * k, 6.0 * k, 2.0 * k), with_alpha(TEXT, 0.85), 1.0 * k);
         }
     }
     /// The volume of what is selected, as a slider from 0 to 200%.
@@ -3280,7 +3332,7 @@ impl Editor {
         loop {
             let x = self.x_of(t * TICKS);
             if x > r.w { break; }
-            self.canvas.rect(Rect::new(x.floor(), r.y + 16.0 * k, 1.0, 10.0 * k), 0xFF5A_5450, 0.0);
+            self.canvas.rect(Rect::new(x.floor(), r.y + 16.0 * k, 1.0, 10.0 * k), BORDER_HI, 0.0);
             let s = if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{:02}:{:02}", t / 60, t % 60) };
             self.canvas.label(&s, 11.0, x + 4.0 * k, r.y + 12.0 * k, 60.0 * k, DIM);
             if sub > 0 {
@@ -3290,7 +3342,7 @@ impl Editor {
                     if mx < 0.0 { continue; }
                     let mid = sub == 10 && m == 5;
                     let th = if mid { 7.0 * k } else { 4.5 * k };
-                    let col = if mid { 0xFF4E_4844 } else { 0xFF3E_3936 };
+                    let col = if mid { BORDER_HI } else { BORDER };
                     self.canvas.rect(Rect::new(mx.floor(), r.y + 26.0 * k - th, 1.0, th), col, 0.0);
                 }
             }
@@ -3306,7 +3358,7 @@ impl Editor {
         for lane in 0..self.layer_lanes() {
             let r = self.layer_row(lane);
             let here = drops && self.over_lane() == Some(lane);
-            self.canvas.rect(r, if here { RAISED } else { 0xFF1D_1A18 }, 0.0);
+            self.canvas.rect(r, if here { RAISED } else { SURFACE_LO }, 0.0);
             if drops && !self.project.track.layers.iter().any(|l| l.lane == lane) {
                 let x = self.x_of(0).max(0.0) + 8.0 * k;
                 self.canvas.label(tr("Thả vào đây để đè lên video", "Drop it here to lay it over the video"), 12.0, x, r.y + r.h / 2.0, r.w, if here { TEXT } else { DIM });
@@ -3322,8 +3374,11 @@ impl Editor {
             let box_ = Rect::new(x0 + 1.0, r.y + k, x1 - x0 - 2.0, r.h - 2.0 * k);
             let (name, duration, missing) = match self.project.find(c.media) { Some(m) => (String::from(m.name()), m.duration, m.missing), None => continue };
             let chosen = self.layer == Some(c.id) || self.is_picked(Pick::Layer(c.id));
-            if chosen { self.canvas.rect(box_.inset(-2.0 * k), ACCENT, 7.0 * k); }
-            self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF2C_4E6A }, 5.0 * k);
+            let base_col = if missing { WARN } else { TRACK_LAYER };
+            if chosen { self.canvas.rect(box_.inset(-2.0 * k), base_col, 7.0 * k); }
+            self.canvas.box_border(box_, lerp_color(CARD, base_col, 0.22), with_alpha(base_col, 0.45), 5.0 * k);
+            self.canvas.rect(Rect::new(box_.x + 2.0 * k, box_.y, (box_.w - 4.0 * k).max(0.0), 2.0 * k), base_col, 1.0 * k);
+            self.canvas.rect(Rect::new(box_.x, box_.y + 2.0 * k, 3.0 * k, (box_.h - 4.0 * k).max(0.0)), base_col, 1.5 * k);
             let h = box_.h - 4.0 * k;
             let shown = Rect::new(box_.x + 10.0 * k, box_.y + 2.0 * k, (h * 16.0 / 9.0).min(box_.w - 20.0 * k), h);
             let tex = self.picture(c.media, c.from, duration);
@@ -3335,7 +3390,7 @@ impl Editor {
             self.canvas.label(&label, 11.0, left, box_.y + box_.h / 2.0, box_.x + box_.w - left - 8.0 * k, TEXT);
             if l.end() > end { // not seen
                 let from = if l.start > end { x0 } else { self.x_of(end) };
-                self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), 0xB017_1513, 0.0);
+                self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), with_alpha(BACK, 0.72), 0.0);
             }
             if chosen { for x in [box_.x, box_.x + box_.w - 4.0 * k] { self.canvas.rect(Rect::new(x, box_.y + 6.0 * k, 4.0 * k, box_.h - 12.0 * k), TEXT, 2.0 * k); } }
             if self.keys(&c, l.start, box_, chosen) { hit = true; continue; }
@@ -3386,7 +3441,7 @@ impl Editor {
     fn title_lanes(&mut self) -> bool {
         let k = self.canvas.k;
         if self.project.track.clips.is_empty() { return false; }
-        for l in 0..self.lanes() { let r = self.title_row(l); self.canvas.rect(r, 0xFF1D_1A18, 0.0); }
+        for l in 0..self.lanes() { let r = self.title_row(l); self.canvas.rect(r, SURFACE_LO, 0.0); }
         let end = self.project.track.duration();
         let mut hit = false;
         for i in 0..self.project.track.titles.len() {
@@ -3396,8 +3451,9 @@ impl Editor {
             if x1 < 0.0 || x0 > r.w { continue; }
             let box_ = Rect::new(x0 + 1.0, r.y + 2.0 * k, x1 - x0 - 2.0, r.h - 4.0 * k);
             let chosen = self.title == Some(t.id) || self.is_picked(Pick::Title(t.id));
-            if chosen { self.canvas.rect(box_.inset(-2.0 * k), ACCENT, 7.0 * k); }
-            self.canvas.rect(box_, 0xFF7A_3F6B, 5.0 * k);
+            if chosen { self.canvas.rect(box_.inset(-2.0 * k), TRACK_TITLE, 7.0 * k); }
+            self.canvas.box_border(box_, lerp_color(CARD, TRACK_TITLE, 0.22), with_alpha(TRACK_TITLE, 0.55), 5.0 * k);
+            self.canvas.rect(Rect::new(box_.x, box_.y + 2.0 * k, 3.0 * k, (box_.h - 4.0 * k).max(0.0)), TRACK_TITLE, 1.5 * k);
             let left = if box_.x < 0.0 { 8.0 * k } else { box_.x + 8.0 * k };
             let line = match t.text.split('\n').find(|l| !l.trim().is_empty()) { Some(l) => l, None => "" };
             let mut short = String::new();
@@ -3405,7 +3461,7 @@ impl Editor {
             self.canvas.label(&short, 12.0, left, box_.y + box_.h / 2.0, box_.x + box_.w - left - 6.0 * k, TEXT);
             if t.end() > end { // not seen
                 let from = if t.start > end { x0 } else { self.x_of(end) };
-                self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), 0xB017_1513, 0.0);
+                self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), with_alpha(BACK, 0.72), 0.0);
             }
             if chosen { for x in [box_.x, box_.x + box_.w - 4.0 * k] { self.canvas.rect(Rect::new(x, box_.y + 5.0 * k, 4.0 * k, box_.h - 10.0 * k), TEXT, 2.0 * k); } }
             if !self.canvas.over(r) || !box_.has(self.canvas.mx, self.canvas.my) { continue; }
@@ -3432,11 +3488,11 @@ impl Editor {
         let row_h = if lanes == 1 { r.h } else { 36.0 * k };
         for lane in 0..lanes {
             let rr = Rect::new(r.x, r.y + lane as f32 * row_h, r.w, row_h - if lanes > 1 { 2.0 * k } else { 0.0 });
-            self.canvas.rect(rr, if lane % 2 == 0 { 0xFF1D_1A18 } else { 0xFF19_1614 }, 0.0);
+            self.canvas.rect(rr, if lane % 2 == 0 { SURFACE_LO } else { BACK }, 0.0);
         }
         if self.project.track.music.is_empty() {
             let x = self.x_of(0) + 8.0 * k;
-            self.canvas.label(tr("Kéo nhạc vào đây", "Drag music here"), 12.0, if x < 8.0 * k { 8.0 * k } else { x }, r.y + row_h / 2.0, r.w, 0xFF70_6A66);
+            self.canvas.label(tr("Kéo nhạc vào đây", "Drag music here"), 12.0, if x < 8.0 * k { 8.0 * k } else { x }, r.y + row_h / 2.0, r.w, DIM);
         }
         let end = self.project.track.duration();
         let mut hit = false;
@@ -3449,8 +3505,10 @@ impl Editor {
             let box_ = Rect::new(x0 + 1.0, row.y + 2.0 * k, x1 - x0 - 2.0, row.h - 4.0 * k);
             let (name, missing) = match self.project.find(s.media) { Some(m) => (String::from(m.name()), m.missing), None => continue };
             let chosen = self.sound == Some(s.id) || self.is_picked(Pick::Sound(s.id));
-            if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), ACCENT, 7.0 * k); }
-            self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF4C_5A20 }, 5.0 * k);
+            let base_col = if missing { WARN } else { TRACK_AUDIO };
+            if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), base_col, 7.0 * k); }
+            self.canvas.box_border(box_, lerp_color(CARD, base_col, 0.16), with_alpha(base_col, 0.42), 5.0 * k);
+            self.canvas.rect(Rect::new(box_.x + 2.0 * k, box_.y, (box_.w - 4.0 * k).max(0.0), 2.0 * k), base_col, 1.0 * k);
             // One bar for each 3 pixels, as high as the loudest sample in them.
             let step = 3.0 * k;
             let tall = box_.h - 18.0 * k;
@@ -3471,7 +3529,7 @@ impl Editor {
                 if left < s.fade { g *= if left > 0 { (left as f64 / s.fade as f64) as f32 } else { 0.0 }; }
                 let h = p as f32 / 255.0 * g;
                 let h = if h > 1.0 { tall } else { h.sqrt() * tall };
-                if h >= 1.0 { self.canvas.rect(Rect::new(x, box_.y + box_.h - 2.0 * k - h, 2.0 * k, h), 0xFFA8_C060, 0.0); }
+                if h >= 1.0 { self.canvas.rect(Rect::new(x, box_.y + box_.h - 2.0 * k - h, 2.0 * k, h), with_alpha(TRACK_AUDIO, 0.88), 0.0); }
                 x += step;
             }
             if s.beats {
@@ -3482,7 +3540,7 @@ impl Editor {
                         if t < s.start || t > limit { continue; }
                         let bx = self.x_of(t).floor();
                         if bx < box_.x || bx > box_.x + box_.w || bx < 0.0 || bx > r.w { continue; }
-                        self.canvas.rect(Rect::new(bx, box_.y + 14.0 * k, 1.0, box_.h - 16.0 * k), 0xB0E0_B43A, 0.0);
+                        self.canvas.rect(Rect::new(bx, box_.y + 14.0 * k, 1.0, box_.h - 16.0 * k), with_alpha(ACCENT, 0.68), 0.0);
                         self.canvas.rect(Rect::new(bx - 2.0 * k, box_.y + box_.h - 5.0 * k, 5.0 * k, 5.0 * k), ACCENT, 2.5 * k);
                     }
                 }
@@ -3493,7 +3551,7 @@ impl Editor {
             self.canvas.label(&label, 11.0, left, box_.y + 8.0 * k, box_.x + box_.w - left - 4.0 * k, TEXT);
             if s.end() > end { // not heard
                 let from = if s.start > end { x0 } else { self.x_of(end) };
-                self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), 0xB017_1513, 0.0);
+                self.canvas.rect(Rect::new(from, box_.y, x1 - from, box_.h), with_alpha(BACK, 0.72), 0.0);
             }
             if chosen {
                 for x in [box_.x, box_.x + box_.w - 5.0 * k] { self.canvas.rect(Rect::new(x, row.y + 8.0 * k, 5.0 * k, row.h - 16.0 * k), TEXT, 2.0 * k); }
@@ -3652,8 +3710,10 @@ impl Editor {
             let box_ = Rect::new(x0 + 1.0, r.y, x1 - x0 - 2.0, r.h);
             let (name, duration, missing) = match self.project.find(c.media) { Some(m) => (String::from(m.name()), m.duration, m.missing), None => continue };
             let chosen = self.selected == Some(i) || self.is_picked(Pick::Clip(c.id));
-            if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), ACCENT, 7.0 * k); }
-            self.canvas.rect(box_, if missing { 0xFF30_3060 } else { 0xFF6A_4E2C }, 5.0 * k);
+            let base_col = if missing { WARN } else { TRACK_VIDEO };
+            if chosen { self.canvas.rect(Rect::new(box_.x - 2.0 * k, box_.y - 2.0 * k, box_.w + 4.0 * k, box_.h + 4.0 * k), base_col, 7.0 * k); }
+            self.canvas.box_border(box_, lerp_color(CARD, base_col, 0.14), with_alpha(base_col, 0.38), 5.0 * k);
+            self.canvas.rect(Rect::new(box_.x + 2.0 * k, box_.y, (box_.w - 4.0 * k).max(0.0), 2.5 * k), base_col, 1.0 * k);
             let view = self.view_now(&c);
             let tile = 80.0 * k;
             let strip = Rect::new(box_.x + 2.0 * k, r.y + 20.0 * k, box_.w - 4.0 * k, 45.0 * k);
@@ -3700,13 +3760,13 @@ impl Editor {
             if let Some((_, half)) = self.project.track.joined(*i) {
                 let mid = b.x + b.w / 2.0;
                 let half = (half as f64 / TICKS as f64) as f32 * self.zoom * k;
-                self.canvas.rect(Rect::new(mid - half, r.y + 20.0 * k, half * 2.0, 45.0 * k), if self.join == Some(c.id) { 0x80E0_B43A } else { 0x6017_1513 }, 4.0 * k);
+                self.canvas.rect(Rect::new(mid - half, r.y + 20.0 * k, half * 2.0, 45.0 * k), if self.join == Some(c.id) { with_alpha(ACCENT, 0.50) } else { with_alpha(BACK, 0.45) }, 4.0 * k);
             }
             let on = c.join.is_some();
             self.canvas.rect(b.inset(-1.5 * k), BACK, 8.0 * k);
             self.canvas.rect(*b, if on { ACCENT } else if over { HOVER } else { RAISED }, 6.0 * k);
             let name = match c.join { Some(j) => j.kind.glyph(), None => "+" };
-            self.canvas.centered(name, 12.0, *b, if on { 0xFF17_1513 } else { TEXT });
+            self.canvas.centered(name, 12.0, *b, if on { INK } else { TEXT });
             self.canvas.tip(*b, if on { tr("Đổi chuyển cảnh", "Change the transition") } else { tr("Thêm chuyển cảnh", "Add a transition") });
             if over { self.canvas.cursor = 2; }
         }

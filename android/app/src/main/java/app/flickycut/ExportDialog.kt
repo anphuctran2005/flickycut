@@ -38,7 +38,7 @@ class ExportDialog(
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = FlickyTheme.rounded(context, FlickyTheme.PANEL, FlickyTheme.RADIUS_LG, FlickyTheme.BORDER, 1f)
+            background = FlickyTheme.specularCard(context, FlickyTheme.PANEL, FlickyTheme.RADIUS_LG, FlickyTheme.BORDER_HI, 1f)
             setPadding(dp(18), dp(16), dp(18), dp(16))
         }
 
@@ -69,7 +69,13 @@ class ExportDialog(
             setTextColor(FlickyTheme.ACCENT_HI)
             textSize = 13f
             typeface = Typeface.MONOSPACE
-            background = FlickyTheme.rounded(context, FlickyTheme.CARD, FlickyTheme.RADIUS_SM, FlickyTheme.BORDER, 1f)
+            background = FlickyTheme.rounded(
+                context,
+                FlickyTheme.SURFACE_LO,
+                FlickyTheme.RADIUS_SM,
+                FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.45f),
+                1f
+            )
             setPadding(dp(12), dp(8), dp(12), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -108,6 +114,11 @@ class ExportDialog(
         val bitrateSeek = SeekBar(context).apply {
             max = 56 // 4..60 Mbps
             progress = (preset.bitrateMbps - 4).coerceIn(0, 56)
+            val accentTint = android.content.res.ColorStateList.valueOf(FlickyTheme.ACCENT)
+            val trackTint = android.content.res.ColorStateList.valueOf(FlickyTheme.BORDER_HI)
+            progressTintList = accentTint
+            thumbTintList = accentTint
+            progressBackgroundTintList = trackTint
         }
 
         videoControls.addView(
@@ -213,6 +224,8 @@ class ExportDialog(
         }
         val audioSwitch = Switch(context).apply {
             isChecked = preset.audioOnly
+            thumbTintList = android.content.res.ColorStateList.valueOf(FlickyTheme.TRACK_AUDIO)
+            trackTintList = android.content.res.ColorStateList.valueOf(FlickyTheme.withAlpha(FlickyTheme.TRACK_AUDIO, 0.38f))
             setOnCheckedChangeListener { _, checked ->
                 preset.audioOnly = checked
                 videoControls.visibility = if (checked) View.GONE else View.VISIBLE
@@ -241,7 +254,7 @@ class ExportDialog(
             setTextColor(FlickyTheme.TEXT)
             textSize = 14f
             gravity = Gravity.CENTER
-            background = FlickyTheme.ripple(context, FlickyTheme.RAISED, FlickyTheme.RADIUS_SM, FlickyTheme.BORDER, 1f)
+            background = FlickyTheme.ripple(context, FlickyTheme.RAISED, FlickyTheme.RADIUS_SM, FlickyTheme.BORDER_HI, 1f)
             setPadding(dp(12), dp(11), dp(12), dp(11))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
@@ -254,7 +267,14 @@ class ExportDialog(
             textSize = 14f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = FlickyTheme.ripple(context, FlickyTheme.ACCENT, FlickyTheme.RADIUS_SM)
+            background = FlickyTheme.rippleSpecular(
+                context,
+                FlickyTheme.ACCENT,
+                FlickyTheme.RADIUS_SM,
+                FlickyTheme.ACCENT_HI,
+                1f,
+                FlickyTheme.withAlpha(FlickyTheme.TEXT, 0.30f)
+            )
             setPadding(dp(12), dp(11), dp(12), dp(11))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f)
             setOnClickListener {

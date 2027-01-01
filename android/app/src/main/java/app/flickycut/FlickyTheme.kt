@@ -16,37 +16,46 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * FlickyCut warm dark studio design system.
- * Palette mirrors app/canvas.rs:
- * BACK #101214, PANEL #1A1C1F, CARD #212428, RAISED #2D3034,
- * HOVER #3F4349, BORDER #363A3F, ACCENT #E0B43A, ACCENT_HI #EDC65A,
- * TEXT #F0F2F4, DIM #969CA4, WARN #F06B5A.
+ * FlickyCut Obsidian Studio + Signal Vermilion design system.
+ * Exact shared palette matching Windows desktop:
+ * BACK #090B0E, SURFACE_LO #0E1116, PANEL #13171F, CARD #191F29, RAISED #222A38,
+ * HOVER #2C3648, BORDER #283140, BORDER_HI #3D4B63, TEXT #F4F6FA,
+ * TEXT_SUB #B8C2D4, DIM #7D8A9F, ACCENT #FF5A36, ACCENT_HI #FF7A59,
+ * ACCENT_SOFT rgba(255,90,54,0.18), WARN #FF3B5C.
  */
 object FlickyTheme {
-    const val BACK: Int = 0xFF101214.toInt()
-    const val PANEL: Int = 0xFF1A1C1F.toInt()
-    const val CARD: Int = 0xFF212428.toInt()
-    const val RAISED: Int = 0xFF2D3034.toInt()
-    const val HOVER: Int = 0xFF3F4349.toInt()
-    const val BORDER: Int = 0xFF363A3F.toInt()
-    const val BORDER_HI: Int = 0xFF4C5158.toInt()
-    const val ACCENT: Int = 0xFFE0B43A.toInt()
-    const val ACCENT_HI: Int = 0xFFEDC65A.toInt()
-    const val ACCENT_SOFT: Int = 0x24E0B43A
-    const val TEXT: Int = 0xFFF0F2F4.toInt()
-    const val DIM: Int = 0xFF969CA4.toInt()
-    const val WARN: Int = 0xFFF06B5A.toInt()
+    const val BACK: Int = 0xFF090B0E.toInt()
+    const val SURFACE_LO: Int = 0xFF0E1116.toInt()
+    const val PANEL: Int = 0xFF13171F.toInt()
+    const val CARD: Int = 0xFF191F29.toInt()
+    const val RAISED: Int = 0xFF222A38.toInt()
+    const val HOVER: Int = 0xFF2C3648.toInt()
+    const val BORDER: Int = 0xFF283140.toInt()
+    const val BORDER_HI: Int = 0xFF3D4B63.toInt()
+    const val TEXT: Int = 0xFFF4F6FA.toInt()
+    const val TEXT_SUB: Int = 0xFFB8C2D4.toInt()
+    const val DIM: Int = 0xFF7D8A9F.toInt()
+    const val ACCENT: Int = 0xFFFF5A36.toInt()
+    const val ACCENT_HI: Int = 0xFFFF7A59.toInt()
+    const val ACCENT_SOFT: Int = 0x2EFF5A36
+    const val WARN: Int = 0xFFFF3B5C.toInt()
+
+    // Semantic track colors
+    const val TRACK_VIDEO: Int = 0xFF38BDF8.toInt() // Filmstrip Cyan
+    const val TRACK_LAYER: Int = 0xFFA78BFA.toInt() // Prism Violet
+    const val TRACK_TITLE: Int = 0xFFFBBF24.toInt() // Cue Amber
+    const val TRACK_AUDIO: Int = 0xFF2DD4BF.toInt() // Wave Teal
 
     // Track lane colors for the custom Canvas timeline
-    const val LANE_VIDEO: Int = 0xFF2D4356.toInt()
-    const val LANE_VIDEO_STROKE: Int = 0xFF4F7DA3.toInt()
-    const val LANE_OVERLAY: Int = 0xFF334139.toInt()
-    const val LANE_OVERLAY_STROKE: Int = 0xFF5C856F.toInt()
-    const val LANE_TITLE: Int = 0xFF45354B.toInt()
-    const val LANE_TITLE_STROKE: Int = 0xFF8C6399.toInt()
-    const val LANE_AUDIO: Int = 0xFF263B3D.toInt()
-    const val LANE_AUDIO_STROKE: Int = 0xFF3C8A8E.toInt()
-    const val SNAP_GUIDE: Int = 0xFFEDC65A.toInt()
+    const val LANE_VIDEO: Int = 0xFF12283A.toInt()
+    const val LANE_VIDEO_STROKE: Int = TRACK_VIDEO
+    const val LANE_OVERLAY: Int = 0xFF211A38.toInt()
+    const val LANE_OVERLAY_STROKE: Int = TRACK_LAYER
+    const val LANE_TITLE: Int = 0xFF31240F.toInt()
+    const val LANE_TITLE_STROKE: Int = TRACK_TITLE
+    const val LANE_AUDIO: Int = 0xFF102A28.toInt()
+    const val LANE_AUDIO_STROKE: Int = TRACK_AUDIO
+    const val SNAP_GUIDE: Int = ACCENT_HI
 
     const val RADIUS_SM = 6f
     const val RADIUS_MD = 10f
@@ -75,6 +84,31 @@ object FlickyTheme {
         }
     }
 
+    /**
+     * Subtle hardware-inspired top hairline specular border layered over a rounded surface.
+     */
+    fun specularCard(
+        context: Context,
+        fill: Int,
+        radiusDp: Float = RADIUS_MD,
+        strokeColor: Int = BORDER,
+        strokeDp: Float = 1f,
+        highlightColor: Int = withAlpha(TEXT, 0.14f)
+    ): android.graphics.drawable.LayerDrawable {
+        val base = rounded(context, fill, radiusDp, strokeColor, strokeDp)
+        val topLine = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(highlightColor)
+            cornerRadius = context.dpf(radiusDp)
+        }
+        val layers = android.graphics.drawable.LayerDrawable(arrayOf(base, topLine))
+        val insetH = context.dp(radiusDp * 0.6f).coerceAtLeast(context.dp(4))
+        layers.setLayerInset(1, insetH, context.dp(1), insetH, context.dp(1))
+        layers.setLayerGravity(1, Gravity.TOP or Gravity.FILL_HORIZONTAL)
+        layers.setLayerHeight(1, context.dp(1).coerceAtLeast(1))
+        return layers
+    }
+
     fun ripple(
         context: Context,
         fill: Int,
@@ -84,6 +118,20 @@ object FlickyTheme {
         rippleColor: Int = withAlpha(ACCENT_HI, 0.22f)
     ): RippleDrawable {
         val content = rounded(context, fill, radiusDp, strokeColor, strokeDp)
+        val mask = rounded(context, Color.WHITE, radiusDp)
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
+    }
+
+    fun rippleSpecular(
+        context: Context,
+        fill: Int,
+        radiusDp: Float = RADIUS_MD,
+        strokeColor: Int = BORDER,
+        strokeDp: Float = 1f,
+        highlightColor: Int = withAlpha(TEXT, 0.14f),
+        rippleColor: Int = withAlpha(ACCENT_HI, 0.22f)
+    ): RippleDrawable {
+        val content = specularCard(context, fill, radiusDp, strokeColor, strokeDp, highlightColor)
         val mask = rounded(context, Color.WHITE, radiusDp)
         return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
     }

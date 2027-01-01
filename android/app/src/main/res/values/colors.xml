@@ -1,14 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="fc_back">#101214</color>
-    <color name="fc_panel">#1A1C1F</color>
-    <color name="fc_card">#212428</color>
-    <color name="fc_raised">#2D3034</color>
-    <color name="fc_hover">#3F4349</color>
-    <color name="fc_border">#363A3F</color>
-    <color name="fc_accent">#E0B43A</color>
-    <color name="fc_accent_hi">#EDC65A</color>
-    <color name="fc_text">#F0F2F4</color>
-    <color name="fc_dim">#969CA4</color>
-    <color name="fc_warn">#F06B5A</color>
+    <color name="fc_back">#090B0E</color>
+    <color name="fc_surface_lo">#0E1116</color>
+    <color name="fc_panel">#13171F</color>
+    <color name="fc_card">#191F29</color>
+    <color name="fc_raised">#222A38</color>
+    <color name="fc_hover">#2C3648</color>
+    <color name="fc_border">#283140</color>
+    <color name="fc_border_hi">#3D4B63</color>
+    <color name="fc_text">#F4F6FA</color>
+    <color name="fc_text_sub">#B8C2D4</color>
+    <color name="fc_dim">#7D8A9F</color>
+    <color name="fc_accent">#FF5A36</color>
+    <color name="fc_accent_hi">#FF7A59</color>
+    <color name="fc_accent_soft">#2EFF5A36</color>
+    <color name="fc_warn">#FF3B5C</color>
+    <color name="fc_track_video">#38BDF8</color>
+    <color name="fc_track_layer">#A78BFA</color>
+    <color name="fc_track_title">#FBBF24</color>
+    <color name="fc_track_audio">#2DD4BF</color>
 </resources>

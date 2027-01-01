@@ -56,18 +56,19 @@ class TimelineView(context: Context) : View(context) {
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = FlickyTheme.BACK }
     private val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = FlickyTheme.PANEL }
+    private val headerBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rulerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = FlickyTheme.PANEL }
-    private val laneBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF15171A.toInt() }
+    private val laneBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = FlickyTheme.SURFACE_LO }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = FlickyTheme.BORDER
         strokeWidth = dpf(1f)
     }
     private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = FlickyTheme.DIM
+        color = FlickyTheme.TEXT_SUB
         strokeWidth = dpf(1f)
     }
     private val minorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = FlickyTheme.withAlpha(FlickyTheme.DIM, 0.55f)
+        color = FlickyTheme.withAlpha(FlickyTheme.DIM, 0.60f)
         strokeWidth = dpf(1f)
     }
     private val subTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -75,12 +76,12 @@ class TimelineView(context: Context) : View(context) {
         strokeWidth = dpf(0.85f)
     }
     private val rulerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = FlickyTheme.DIM
+        color = FlickyTheme.TEXT_SUB
         textSize = dpf(10f)
         typeface = Typeface.MONOSPACE
     }
     private val laneLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = FlickyTheme.DIM
+        color = FlickyTheme.TEXT_SUB
         textSize = dpf(9.5f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
@@ -88,7 +89,7 @@ class TimelineView(context: Context) : View(context) {
     private val itemFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val itemStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dpf(1.2f)
+        strokeWidth = dpf(1.25f)
     }
     private val itemTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = FlickyTheme.TEXT
@@ -96,16 +97,21 @@ class TimelineView(context: Context) : View(context) {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     private val waveformPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = FlickyTheme.withAlpha(FlickyTheme.TEXT, 0.42f)
-        strokeWidth = dpf(1.2f)
+        color = FlickyTheme.withAlpha(FlickyTheme.TRACK_AUDIO, 0.72f)
+        strokeWidth = dpf(1.25f)
     }
     private val playheadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = FlickyTheme.ACCENT
-        strokeWidth = dpf(2f)
+        strokeWidth = dpf(2.2f)
     }
     private val playheadCapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = FlickyTheme.ACCENT_HI
         style = Paint.Style.FILL
+    }
+    private val playheadCapStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = FlickyTheme.BACK
+        style = Paint.Style.STROKE
+        strokeWidth = dpf(1f)
     }
     private val snapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = FlickyTheme.SNAP_GUIDE
@@ -386,6 +392,7 @@ class TimelineView(context: Context) : View(context) {
             capPath.lineTo(px - cw, ch)
             capPath.close()
             canvas.drawPath(capPath, playheadCapPaint)
+            canvas.drawPath(capPath, playheadCapStrokePaint)
         }
 
         canvas.restore()
@@ -396,18 +403,18 @@ class TimelineView(context: Context) : View(context) {
         canvas.drawLine(0f, rulerHeight, headerWidth, rulerHeight, dividerPaint)
 
         var hy = rulerHeight + laneGap
-        drawHeaderLabel(canvas, "V1", hy, videoLaneHeight, FlickyTheme.ACCENT_HI)
+        drawHeaderLabel(canvas, "V1", hy, videoLaneHeight, FlickyTheme.TRACK_VIDEO)
         hy += videoLaneHeight + laneGap
         for (lane in 0 until 4) {
-            drawHeaderLabel(canvas, "O${lane + 1}", hy, overlayLaneHeight, FlickyTheme.DIM)
+            drawHeaderLabel(canvas, "O${lane + 1}", hy, overlayLaneHeight, FlickyTheme.TRACK_LAYER)
             hy += overlayLaneHeight + laneGap
         }
         for (lane in 0 until 3) {
-            drawHeaderLabel(canvas, "T${lane + 1}", hy, titleLaneHeight, FlickyTheme.DIM)
+            drawHeaderLabel(canvas, "T${lane + 1}", hy, titleLaneHeight, FlickyTheme.TRACK_TITLE)
             hy += titleLaneHeight + laneGap
         }
         for (lane in 0 until 4) {
-            drawHeaderLabel(canvas, "A${lane + 1}", hy, audioLaneHeight, FlickyTheme.DIM)
+            drawHeaderLabel(canvas, "A${lane + 1}", hy, audioLaneHeight, FlickyTheme.TRACK_AUDIO)
             hy += audioLaneHeight + laneGap
         }
     }
@@ -467,9 +474,11 @@ class TimelineView(context: Context) : View(context) {
     }
 
     private fun drawHeaderLabel(canvas: Canvas, label: String, top: Float, height: Float, color: Int) {
+        headerBarPaint.color = color
+        canvas.drawRect(0f, top + dpf(1f), dpf(3f), top + height - dpf(1f), headerBarPaint)
         laneLabelPaint.color = color
         val baseline = top + height * 0.5f - (laneLabelPaint.descent() + laneLabelPaint.ascent()) * 0.5f
-        canvas.drawText(label, headerWidth * 0.5f, baseline, laneLabelPaint)
+        canvas.drawText(label, headerWidth * 0.5f + dpf(1f), baseline, laneLabelPaint)
     }
 
     private fun drawTimelineBlock(

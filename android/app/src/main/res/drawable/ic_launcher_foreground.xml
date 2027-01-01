@@ -4,17 +4,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Stylized golden film-cut playhead monogram -->
+    <!-- Bold Signal Vermilion cinema blade/play mark with crisp #F4F6FA cut accent -->
     <path
-        android:fillColor="#E0B43A"
-        android:pathData="M34,30L72,54L34,78Z" />
+        android:fillColor="#FF5A36"
+        android:pathData="M32,28L76,54L32,80Z" />
     <path
-        android:fillColor="#101214"
-        android:pathData="M50,24h4.5v60h-4.5z" />
+        android:fillColor="#FF7A59"
+        android:pathData="M32,28L52,39.8L52,54L32,42Z" />
     <path
-        android:fillColor="#EDC65A"
-        android:pathData="M51,24h2.5v60h-2.5z" />
+        android:fillColor="#090B0E"
+        android:pathData="M50,22h6v64h-6z" />
     <path
-        android:fillColor="#F0F2F4"
-        android:pathData="M48,21h8.5v5.5h-8.5z" />
+        android:fillColor="#F4F6FA"
+        android:pathData="M51.75,22h2.5v64h-2.5z" />
+    <path
+        android:fillColor="#F4F6FA"
+        android:pathData="M48,19h10v6l-5,3l-5,-3z" />
 </vector>

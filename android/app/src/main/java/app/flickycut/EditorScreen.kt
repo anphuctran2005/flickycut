@@ -56,10 +56,10 @@ class EditorScreen(
     private val textPresets = listOf(
         TextPreset("bold_reel", "Chữ đậm Reel", "Bold Reel", 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), bold = true),
         TextPreset("neon_glow", "Phát sáng Neon", "Neon Glow", 0xFF3DF5FF.toInt(), 0xFFE8FDFF.toInt(), bold = true, glowColor = 0xFF00E5FF.toInt()),
-        TextPreset("clean_sub", "Phụ đề sạch", "Clean Sub", 0xFF9AA3AD.toInt(), 0xFFFFFFFF.toInt(), bgColor = 0xB8101214.toInt(), bold = false),
+        TextPreset("clean_sub", "Phụ đề sạch", "Clean Sub", 0xFF9AA3AD.toInt(), 0xFFFFFFFF.toInt(), bgColor = 0xB8090B0E.toInt(), bold = false),
         TextPreset("cinema_serif", "Điện ảnh", "Cinema Serif", 0xFFE8DEC4.toInt(), 0xFFF5EFE0.toInt(), bold = false, italic = true, serif = true),
-        TextPreset("karaoke_pop", "Karaoke nổi", "Karaoke Pop", 0xFFFFD60A.toInt(), 0xFFFFD60A.toInt(), bold = true),
-        TextPreset("breaking_news", "Tin nóng", "Breaking News", 0xFFD92626.toInt(), 0xFFFFFFFF.toInt(), bgColor = 0xF2D92626.toInt(), bold = true)
+        TextPreset("karaoke_pop", "Karaoke nổi", "Karaoke Pop", FlickyTheme.TRACK_TITLE, FlickyTheme.TRACK_TITLE, bold = true),
+        TextPreset("breaking_news", "Tin nóng", "Breaking News", FlickyTheme.WARN, FlickyTheme.TEXT, bgColor = 0xF2FF3B5C.toInt(), bold = true)
     )
 
     private var playheadTicks: Long = 0L
@@ -290,30 +290,54 @@ class EditorScreen(
             "export" to Pair("⇧", Strings.tr("Xuất", "Export"))
         )
         tools.forEach { (id, meta) ->
+            val toolAccent = when (id) {
+                "trim" -> FlickyTheme.ACCENT_HI
+                "speed" -> FlickyTheme.TRACK_TITLE
+                "color" -> FlickyTheme.TRACK_LAYER
+                "pro" -> FlickyTheme.ACCENT_HI
+                "fx" -> FlickyTheme.TRACK_VIDEO
+                "text" -> FlickyTheme.TRACK_TITLE
+                "sticker" -> FlickyTheme.TRACK_LAYER
+                "audio" -> FlickyTheme.TRACK_AUDIO
+                "export" -> FlickyTheme.BACK
+                else -> FlickyTheme.TEXT
+            }
+            val isExport = id == "export"
+            val isPro = id == "pro"
             val btn = LinearLayout(context).apply {
                 orientation = VERTICAL
                 gravity = Gravity.CENTER
-                background = FlickyTheme.ripple(
-                    context,
-                    when (id) {
-                        "export" -> FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.16f)
-                        "pro" -> FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.10f)
-                        else -> FlickyTheme.CARD
-                    },
-                    FlickyTheme.RADIUS_SM,
-                    when (id) {
-                        "export" -> FlickyTheme.ACCENT
-                        "pro" -> FlickyTheme.withAlpha(FlickyTheme.ACCENT_HI, 0.55f)
-                        else -> FlickyTheme.BORDER
-                    },
-                    1f
-                )
+                background = when {
+                    isExport -> FlickyTheme.rippleSpecular(
+                        context,
+                        FlickyTheme.ACCENT,
+                        FlickyTheme.RADIUS_SM,
+                        FlickyTheme.ACCENT_HI,
+                        1f,
+                        FlickyTheme.withAlpha(FlickyTheme.TEXT, 0.30f)
+                    )
+                    isPro -> FlickyTheme.rippleSpecular(
+                        context,
+                        FlickyTheme.ACCENT_SOFT,
+                        FlickyTheme.RADIUS_SM,
+                        FlickyTheme.withAlpha(FlickyTheme.ACCENT_HI, 0.65f),
+                        1f,
+                        FlickyTheme.withAlpha(FlickyTheme.ACCENT_HI, 0.45f)
+                    )
+                    else -> FlickyTheme.ripple(
+                        context,
+                        FlickyTheme.CARD,
+                        FlickyTheme.RADIUS_SM,
+                        FlickyTheme.BORDER,
+                        1f
+                    )
+                }
                 setPadding(dp(12), dp(7), dp(12), dp(7))
                 layoutParams = LayoutParams(dp(68), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(6)
                 }
                 setOnClickListener {
-                    if (id == "export") {
+                    if (isExport) {
                         onExportClick()
                     } else {
                         toggleToolSheet(id, meta.second)
@@ -323,14 +347,21 @@ class EditorScreen(
             }
             val icon = TextView(context).apply {
                 text = meta.first
-                setTextColor(if (id == "export" || id == "pro") FlickyTheme.ACCENT_HI else FlickyTheme.TEXT)
+                setTextColor(toolAccent)
                 textSize = 15f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val lbl = TextView(context).apply {
                 text = meta.second
-                setTextColor(if (id == "export" || id == "pro") FlickyTheme.ACCENT_HI else FlickyTheme.DIM)
+                setTextColor(
+                    when {
+                        isExport -> FlickyTheme.BACK
+                        isPro -> FlickyTheme.ACCENT_HI
+                        else -> FlickyTheme.TEXT_SUB
+                    }
+                )
                 textSize = 10.5f
+                if (isExport) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             btn.addView(icon)
             btn.addView(lbl)
@@ -1084,15 +1115,15 @@ class EditorScreen(
     }
 
     private inner class PreviewStageView(context: Context) : View(context) {
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0A0B0D.toInt() }
-        private val stageFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF171A1E.toInt() }
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = FlickyTheme.BACK }
+        private val stageFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = FlickyTheme.SURFACE_LO }
         private val stageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = FlickyTheme.BORDER
+            color = FlickyTheme.BORDER_HI
             style = Paint.Style.STROKE
             strokeWidth = dpf(1.5f)
         }
         private val safePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = FlickyTheme.withAlpha(FlickyTheme.ACCENT_HI, 0.35f)
+            color = FlickyTheme.withAlpha(FlickyTheme.TRACK_VIDEO, 0.40f)
             style = Paint.Style.STROKE
             strokeWidth = dpf(1f)
             pathEffect = DashPathEffect(floatArrayOf(dpf(6f), dpf(5f)), 0f)

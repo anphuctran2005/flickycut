@@ -58,7 +58,7 @@ class HomeScreen(
 
         val logo = ImageView(context).apply {
             setImageResource(R.drawable.ic_launcher_foreground)
-            background = FlickyTheme.rounded(context, FlickyTheme.CARD, 10f, FlickyTheme.BORDER, 1f)
+            background = FlickyTheme.specularCard(context, FlickyTheme.CARD, 10f, FlickyTheme.BORDER_HI, 1f)
             setPadding(dp(2), dp(2), dp(2), dp(2))
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
                 marginEnd = dp(12)
@@ -78,7 +78,7 @@ class HomeScreen(
         val subtitle = TextView(context).apply {
             val coreMode = if (NativeBridge.current.isNativeLoaded) "NDK Core" else "Kotlin Preview"
             text = Strings.tr("Trình dựng video studio · $coreMode", "Studio video editor · $coreMode")
-            setTextColor(FlickyTheme.DIM)
+            setTextColor(FlickyTheme.TEXT_SUB)
             textSize = 12f
         }
         titleCol.addView(brand)
@@ -90,8 +90,8 @@ class HomeScreen(
             textSize = 12.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = FlickyTheme.ripple(
-                context, FlickyTheme.CARD, FlickyTheme.RADIUS_PILL, FlickyTheme.BORDER, 1f
+            background = FlickyTheme.rippleSpecular(
+                context, FlickyTheme.CARD, FlickyTheme.RADIUS_PILL, FlickyTheme.BORDER_HI, 1f
             )
             setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { onToggleLanguage() }
@@ -214,12 +214,19 @@ class HomeScreen(
                     FlickyTheme.attachPressScale(this)
                 }
 
+                val aspectColor = aspectColor(entry.aspect)
                 val pill = TextView(context).apply {
                     text = entry.aspect.id
-                    setTextColor(FlickyTheme.ACCENT_HI)
+                    setTextColor(aspectColor)
                     textSize = 11.5f
                     typeface = Typeface.MONOSPACE
-                    background = FlickyTheme.rounded(context, FlickyTheme.RAISED, FlickyTheme.RADIUS_SM)
+                    background = FlickyTheme.rounded(
+                        context,
+                        FlickyTheme.withAlpha(aspectColor, 0.14f),
+                        FlickyTheme.RADIUS_SM,
+                        FlickyTheme.withAlpha(aspectColor, 0.45f),
+                        1f
+                    )
                     setPadding(dp(8), dp(6), dp(8), dp(6))
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -241,7 +248,7 @@ class HomeScreen(
                     val dur = FlickyTime.formatTimecode(entry.durationTicks)
                     val stamp = if (entry.updatedAtMs > 0) fmt.format(Date(entry.updatedAtMs)) else ""
                     text = "$dur · $stamp"
-                    setTextColor(FlickyTheme.DIM)
+                    setTextColor(FlickyTheme.TEXT_SUB)
                     textSize = 11.5f
                 }
                 info.addView(nameTv)
@@ -263,6 +270,13 @@ class HomeScreen(
         addView(root)
     }
 
+    private fun aspectColor(aspect: Aspect): Int = when (aspect) {
+        Aspect.WIDE -> FlickyTheme.TRACK_VIDEO   // Filmstrip Cyan #38BDF8
+        Aspect.TALL -> FlickyTheme.ACCENT        // Signal Vermilion #FF5A36
+        Aspect.SQUARE -> FlickyTheme.TRACK_LAYER // Prism Violet #A78BFA
+        Aspect.PORTRAIT -> FlickyTheme.TRACK_TITLE // Cue Amber #FBBF24
+    }
+
     private fun gridRow(): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         layoutParams = LinearLayout.LayoutParams(
@@ -277,11 +291,18 @@ class HomeScreen(
         }
 
     private fun aspectCard(aspect: Aspect): View {
+        val accent = aspectColor(aspect)
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            background = FlickyTheme.ripple(
-                context, FlickyTheme.CARD, FlickyTheme.RADIUS_MD, FlickyTheme.BORDER, 1f
+            background = FlickyTheme.rippleSpecular(
+                context = context,
+                fill = FlickyTheme.CARD,
+                radiusDp = FlickyTheme.RADIUS_MD,
+                strokeColor = FlickyTheme.withAlpha(accent, 0.36f),
+                strokeDp = 1f,
+                highlightColor = FlickyTheme.withAlpha(accent, 0.45f),
+                rippleColor = FlickyTheme.withAlpha(accent, 0.22f)
             )
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { onNewProject(aspect) }
@@ -297,7 +318,7 @@ class HomeScreen(
             ).apply { bottomMargin = dp(10) }
         }
 
-        val frameIcon = AspectPreviewIcon(context, aspect).apply {
+        val frameIcon = AspectPreviewIcon(context, aspect, accent).apply {
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(28)).apply {
                 marginEnd = dp(10)
             }
@@ -305,9 +326,17 @@ class HomeScreen(
 
         val idText = TextView(context).apply {
             text = aspect.id
-            setTextColor(FlickyTheme.ACCENT_HI)
+            setTextColor(accent)
             textSize = 17f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            background = FlickyTheme.rounded(
+                context,
+                FlickyTheme.withAlpha(accent, 0.12f),
+                FlickyTheme.RADIUS_SM,
+                FlickyTheme.withAlpha(accent, 0.30f),
+                0.8f
+            )
+            setPadding(dp(7), dp(2), dp(7), dp(2))
         }
 
         top.addView(frameIcon)
@@ -315,7 +344,7 @@ class HomeScreen(
 
         val subText = TextView(context).apply {
             text = aspect.label()
-            setTextColor(FlickyTheme.DIM)
+            setTextColor(FlickyTheme.TEXT_SUB)
             textSize = 12f
         }
 
@@ -331,12 +360,20 @@ class HomeScreen(
         accent: Boolean,
         onClick: () -> Unit
     ): View {
-        val bg = if (accent) FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.14f) else FlickyTheme.PANEL
-        val stroke = if (accent) FlickyTheme.ACCENT else FlickyTheme.BORDER
+        val bg = if (accent) FlickyTheme.ACCENT_SOFT else FlickyTheme.PANEL
+        val stroke = if (accent) FlickyTheme.ACCENT else FlickyTheme.BORDER_HI
+        val highlight = if (accent) FlickyTheme.withAlpha(FlickyTheme.ACCENT_HI, 0.55f) else FlickyTheme.withAlpha(FlickyTheme.TEXT, 0.12f)
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            background = FlickyTheme.ripple(context, bg, FlickyTheme.RADIUS_MD, stroke, 1f)
+            background = FlickyTheme.rippleSpecular(
+                context = context,
+                fill = bg,
+                radiusDp = FlickyTheme.RADIUS_MD,
+                strokeColor = stroke,
+                strokeDp = 1f,
+                highlightColor = highlight
+            )
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { onClick() }
             FlickyTheme.attachPressScale(this)
@@ -361,7 +398,7 @@ class HomeScreen(
 
         val subTv = TextView(context).apply {
             text = subtitle
-            setTextColor(FlickyTheme.DIM)
+            setTextColor(FlickyTheme.TEXT_SUB)
             textSize = 11.5f
         }
 
@@ -371,14 +408,18 @@ class HomeScreen(
         return card
     }
 
-    private class AspectPreviewIcon(context: Context, private val aspect: Aspect) : View(context) {
+    private class AspectPreviewIcon(
+        context: Context,
+        private val aspect: Aspect,
+        accentColor: Int
+    ) : View(context) {
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = FlickyTheme.ACCENT
+            color = accentColor
             style = Paint.Style.STROKE
             strokeWidth = dpf(1.8f)
         }
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = FlickyTheme.withAlpha(FlickyTheme.ACCENT, 0.18f)
+            color = FlickyTheme.withAlpha(accentColor, 0.18f)
             style = Paint.Style.FILL
         }
         private val rect = RectF()

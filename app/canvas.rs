@@ -5,22 +5,29 @@ use crate::platform;
 use crate::platform::Quad;
 use std::time::Instant;
 
-pub const BACK: u32 = 0xFF14_1210;
-pub const PANEL: u32 = 0xFF1F_1C1A;
-pub const CARD: u32 = 0xFF28_2421;
-pub const RAISED: u32 = 0xFF34_302D;
-pub const HOVER: u32 = 0xFF49_433F;
-pub const BORDER: u32 = 0xFF3F_3A36;
-pub const ACCENT: u32 = 0xFFE0_B43A;
-pub const ACCENT_HI: u32 = 0xFFED_C65A;
-pub const TEXT: u32 = 0xFFF4_F2F0;
-pub const DIM: u32 = 0xFFA4_9C96;
-pub const WARN: u32 = 0xFF5A_6BF0;
-pub const SURFACE_LO: u32 = 0xFF19_1715;
-pub const SURFACE_HI: u32 = 0xFF3B_3632;
-pub const BORDER_HI: u32 = 0xFF5C_544E;
-pub const TEXT_SUB: u32 = 0xFFC8_C0BA;
-pub const ACCENT_SOFT: u32 = 0x33E0_B43A;
+// Obsidian Studio + Signal Vermilion (0xAABBGGRR byte order)
+pub const BACK: u32 = 0xFF0E_0B09;        // #090B0E
+pub const SURFACE_LO: u32 = 0xFF16_110E;  // #0E1116
+pub const PANEL: u32 = 0xFF1F_1713;       // #13171F
+pub const CARD: u32 = 0xFF29_1F19;        // #191F29
+pub const RAISED: u32 = 0xFF38_2A22;      // #222A38
+pub const HOVER: u32 = 0xFF48_362C;       // #2C3648
+pub const SURFACE_HI: u32 = 0xFF52_3E32;  // #323E52
+pub const BORDER: u32 = 0xFF40_3128;      // #283140
+pub const BORDER_HI: u32 = 0xFF63_4B3D;   // #3D4B63
+pub const TEXT: u32 = 0xFFFA_F6F4;        // #F4F6FA
+pub const TEXT_SUB: u32 = 0xFFD4_C2B8;    // #B8C2D4
+pub const DIM: u32 = 0xFF9F_8A7D;         // #7D8A9F
+pub const INK: u32 = 0xFF12_0D0B;         // #0B0D12 (high-contrast dark text on ACCENT)
+pub const ACCENT: u32 = 0xFF36_5AFF;      // #FF5A36 Signal Vermilion
+pub const ACCENT_HI: u32 = 0xFF59_7AFF;   // #FF7A59
+pub const ACCENT_SOFT: u32 = 0x2E36_5AFF; // rgba(255,90,54,0.18)
+pub const WARN: u32 = 0xFF5C_3BFF;        // #FF3B5C Tally Crimson
+// Semantic NLE track colors (0xAABBGGRR byte order)
+pub const TRACK_VIDEO: u32 = 0xFFF8_BD38; // #38BDF8 Filmstrip Cyan
+pub const TRACK_LAYER: u32 = 0xFFFA_8BA7; // #A78BFA Prism Violet
+pub const TRACK_TITLE: u32 = 0xFF24_BFFB; // #FBBF24 Cue Amber
+pub const TRACK_AUDIO: u32 = 0xFFBF_D42D; // #2DD4BF Wave Teal
 /// Texts kept as textures; the one used longest ago goes first.
 const TEXTS: usize = 160;
 
@@ -290,14 +297,19 @@ impl Canvas {
         let hv = self.anim(id, if over && on { 1.0 } else { 0.0 }, 18.0);
         let pr = self.anim(id ^ 0x33CC, if over && on && self.held { 1.0 } else { 0.0 }, 26.0);
         let draw_r = if pr > 0.01 { r.inset(pr * 0.8 * self.k) } else { r };
-        let back = if !on { 0xFF28_2523 }
-            else if strong { lerp_color(lerp_color(ACCENT, ACCENT_HI, hv), 0xFF9E_7A20, pr * 0.25) }
+        let back = if !on { PANEL }
+            else if strong { lerp_color(lerp_color(ACCENT, ACCENT_HI, hv), 0xFF1E_3DD9, pr * 0.25) }
             else { lerp_color(lerp_color(RAISED, HOVER, hv), SURFACE_LO, pr * 0.35) };
-        let border = if !on { 0xFF30_2C29 }
+        let border = if !on { 0xFF2B_211B }
             else if strong { lerp_color(lerp_color(ACCENT, ACCENT_HI, hv), ACCENT_HI, pr * 0.5) }
             else { lerp_color(lerp_color(BORDER, BORDER_HI, hv), with_alpha(ACCENT, 0.85), pr * 0.55) };
         self.box_border(draw_r, back, border, 6.0 * self.k);
-        let color = if !on { 0xFF70_6A66 } else if strong { 0xFF14_1210 } else { TEXT };
+        if on {
+            let b = if self.k > 1.5 { 1.5 } else { 1.0 };
+            let rim_pad = (5.0 * self.k).min(draw_r.w * 0.25);
+            self.rect(Rect::new(draw_r.x + rim_pad, draw_r.y + b, (draw_r.w - 2.0 * rim_pad).max(0.0), 1.0), 0x14FF_FFFF, 0.0);
+        }
+        let color = if !on { 0xFF6B_5C52 } else if strong { INK } else { TEXT };
         self.centered(name, 13.0, draw_r, color);
         if !tip.is_empty() { self.tip(r, tip); }
         if over && on { self.cursor = 2; }
@@ -340,7 +352,7 @@ impl Canvas {
                 let y = if below { r.y + r.h + 6.0 * k - slide } else { r.y - 32.0 * k + slide };
                 let b = Rect::new(x, y, w, 26.0 * k);
                 self.shadow_soft(b, 5.0 * k, 8.0 * k, a * 0.65);
-                self.box_border(b, with_alpha(0xFF0C_0A09, a), with_alpha(BORDER_HI, a), 5.0 * k);
+                self.box_border(b, with_alpha(BACK, a), with_alpha(BORDER_HI, a), 5.0 * k);
                 self.centered(&s, 12.0, b, with_alpha(TEXT, a));
             }
         } else {
