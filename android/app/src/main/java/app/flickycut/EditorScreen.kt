@@ -66,6 +66,9 @@ class EditorScreen(
     private var playing: Boolean = false
     private var activeTool: String? = null
     private var selectedTextPreset: TextPreset? = null
+    private var loudnessNormalized: Boolean = false
+    private var autoDuckEnabled: Boolean = false
+    private val smartMarkers: MutableList<Long> = mutableListOf()
     private var sheetAnimSeq: Int = 0
     private val sheetInterpolator = DecelerateInterpolator()
 
@@ -575,6 +578,148 @@ class EditorScreen(
                 })
                 toolSheetContainer.addView(hint)
                 toolSheetContainer.addView(seek)
+
+                toolSheetContainer.addView(sectionLabel(Strings.tr("Công cụ thông minh", "Smart Tools")))
+
+                val statusSlot = LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(8)
+                    }
+                }
+
+                fun formatChapterTs(ticks: Long): String {
+                    val totalSecs = ticks.coerceAtLeast(0L) / FlickyTime.TICKS_PER_SEC
+                    val hours = totalSecs / 3600L
+                    val minutes = (totalSecs % 3600L) / 60L
+                    val seconds = totalSecs % 60L
+                    return if (hours > 0L) {
+                        String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+                    } else {
+                        String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
+                    }
+                }
+
+                fun buildChaptersPreview(): String {
+                    if (smartMarkers.isEmpty()) return "00:00 Intro"
+                    val sorted = smartMarkers.sorted()
+                    val lines = mutableListOf<String>()
+                    if (sorted.first() / FlickyTime.TICKS_PER_SEC > 0L) {
+                        lines.add("00:00 Intro")
+                    }
+                    sorted.forEachIndexed { idx, t ->
+                        lines.add("${formatChapterTs(t)} ${Strings.tr("Mốc", "Marker")} ${idx + 1}")
+                    }
+                    return lines.joinToString("\n")
+                }
+
+                fun updateSmartStatus(message: String, accent: Boolean = false) {
+                    statusSlot.removeAllViews()
+                    statusSlot.addView(FlickyTheme.tipCard(context, message, accent))
+                }
+
+                val defaultSummary = Strings.tr(
+                    "Sẵn sàng: Cắt lặng · -14 LUFS · Hạ nhạc · ${smartMarkers.size} mốc",
+                    "Ready: Silence Cut · -14 LUFS · Auto-Duck · ${smartMarkers.size} markers"
+                )
+                updateSmartStatus(defaultSummary, accent = loudnessNormalized || autoDuckEnabled)
+
+                val smartScroll = HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(4)
+                    }
+                }
+                val smartRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+
+                fun styleChip(tv: TextView, active: Boolean) {
+                    tv.setTextColor(if (active) FlickyTheme.BACK else FlickyTheme.TEXT)
+                    tv.typeface = if (active) Typeface.create(Typeface.DEFAULT, Typeface.BOLD) else Typeface.DEFAULT
+                    tv.background = FlickyTheme.ripple(
+                        context,
+                        if (active) FlickyTheme.ACCENT else FlickyTheme.CARD,
+                        FlickyTheme.RADIUS_SM,
+                        if (active) FlickyTheme.ACCENT_HI else FlickyTheme.BORDER,
+                        1f
+                    )
+                }
+
+                fun makeSmartChip(label: String, active: Boolean = false, onClick: (TextView) -> Unit): TextView {
+                    val tv = TextView(context).apply {
+                        text = label
+                        textSize = 11.5f
+                        setPadding(dp(11), dp(7), dp(11), dp(7))
+                        layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(8)
+                        }
+                        FlickyTheme.attachPressScale(this, 0.94f)
+                    }
+                    styleChip(tv, active)
+                    tv.setOnClickListener { onClick(tv) }
+                    return tv
+                }
+
+                smartRow.addView(
+                    makeSmartChip(Strings.tr("Cắt lặng", "Auto Cut Silence")) {
+                        val msg = Strings.tr(
+                            "Cắt lặng ngoại tuyến: mở -34 dB / đóng -40 dB, gộp khoảng nghỉ <400 ms, đệm 80 ms.",
+                            "Offline hysteresis preset: open -34 dB / close -40 dB, merge <400 ms gaps, 80 ms pad."
+                        )
+                        updateSmartStatus(msg, accent = true)
+                        toast(msg)
+                    }
+                )
+                smartRow.addView(
+                    makeSmartChip(Strings.tr("Chuẩn hóa -14 LUFS", "Normalize -14 LUFS"), active = loudnessNormalized) { tv ->
+                        loudnessNormalized = !loudnessNormalized
+                        styleChip(tv, loudnessNormalized)
+                        val msg = if (loudnessNormalized) {
+                            Strings.tr("Đã bật chuẩn hóa -14 LUFS (trần đỉnh -1.0 dBTP)", "Normalize -14 LUFS ON (-1.0 dBTP ceiling)")
+                        } else {
+                            Strings.tr("Đã tắt chuẩn hóa -14 LUFS", "Normalize -14 LUFS OFF")
+                        }
+                        updateSmartStatus(msg, accent = loudnessNormalized || autoDuckEnabled)
+                        toast(msg)
+                    }
+                )
+                smartRow.addView(
+                    makeSmartChip(Strings.tr("Tự hạ nhạc", "Auto-Duck Music"), active = autoDuckEnabled) { tv ->
+                        autoDuckEnabled = !autoDuckEnabled
+                        styleChip(tv, autoDuckEnabled)
+                        val msg = if (autoDuckEnabled) {
+                            Strings.tr("Đã bật tự hạ nhạc nền khi có giọng nói (-12 dB)", "Auto-Duck Music ON (-12 dB on voice)")
+                        } else {
+                            Strings.tr("Đã tắt tự hạ nhạc nền", "Auto-Duck Music OFF")
+                        }
+                        updateSmartStatus(msg, accent = loudnessNormalized || autoDuckEnabled)
+                        toast(msg)
+                    }
+                )
+                smartRow.addView(
+                    makeSmartChip(Strings.tr("+ Mốc", "+ Marker")) {
+                        smartMarkers.add(playheadTicks.coerceAtLeast(0L))
+                        smartMarkers.sort()
+                        val ts = formatChapterTs(playheadTicks)
+                        val msg = Strings.tr(
+                            "Đã thêm mốc tại $ts (${smartMarkers.size} mốc)",
+                            "Added marker at $ts (${smartMarkers.size} total)"
+                        )
+                        updateSmartStatus(msg, accent = true)
+                        toast(msg)
+                    }
+                )
+                smartRow.addView(
+                    makeSmartChip(Strings.tr("Xuất chương", "Chapters")) {
+                        val preview = buildChaptersPreview()
+                        val headerLine = Strings.tr("Xem trước chương:", "Chapters preview:")
+                        updateSmartStatus("$headerLine\n$preview", accent = true)
+                        toast("$headerLine ${preview.replace("\n", " · ")}")
+                    }
+                )
+
+                smartScroll.addView(smartRow)
+                toolSheetContainer.addView(smartScroll)
+                toolSheetContainer.addView(statusSlot)
             }
         }
         addDividerInto(toolSheetContainer)

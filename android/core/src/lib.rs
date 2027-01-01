@@ -28,8 +28,12 @@ pub mod beats;
 pub mod json;
 #[path = "../../../app/lang.rs"]
 pub mod lang;
+#[path = "../../../app/loudness.rs"]
+pub mod loudness;
 #[path = "../../../app/lut.rs"]
 pub mod lut;
+#[path = "../../../app/markers.rs"]
+pub mod markers;
 #[path = "../../../app/motion.rs"]
 pub mod motion;
 #[path = "../../../app/mp3.rs"]
@@ -42,6 +46,8 @@ pub mod project;
 pub mod ramp;
 #[path = "../../../app/recent.rs"]
 pub mod recent;
+#[path = "../../../app/silence.rs"]
+pub mod silence;
 #[path = "../../../app/srt.rs"]
 pub mod srt;
 #[path = "../../../app/stretch.rs"]
@@ -156,6 +162,60 @@ pub extern "C" fn fc_core_validate_cube(ptr: *const c_char, len: usize) -> i32 {
         Ok(cube) => i32::try_from(cube.size).unwrap_or(0),
         Err(_) => 0,
     }
+}
+
+/// Returns the integer percentage (`0..=100`) of dead air removable using
+/// `silence::SilenceConfig::default()`, or `0` on invalid arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn fc_core_silence_saved_pct(
+    samples: *const f32,
+    frames: usize,
+    channels: usize,
+    sample_rate: u32,
+) -> i32 {
+    if samples.is_null() || frames == 0 || channels == 0 || sample_rate == 0 {
+        return 0;
+    }
+    let Some(total_samples) = frames.checked_mul(channels) else {
+        return 0;
+    };
+    let buf = unsafe { slice::from_raw_parts(samples, total_samples) };
+    let cfg = silence::SilenceConfig::default();
+    let spans = silence::detect_keep_spans(buf, channels, sample_rate, &cfg);
+    let ratio = silence::saved_ratio(&spans, frames);
+    (ratio * 100.0).round().clamp(0.0, 100.0) as i32
+}
+
+/// Measures integrated loudness (LUFS-lite) for interleaved PCM `f32` audio
+/// using `loudness::measure_loudness`, returning `-120.0` on invalid arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn fc_core_measure_lufs(
+    samples: *const f32,
+    frames: usize,
+    channels: usize,
+    sample_rate: u32,
+    target_lufs: f32,
+) -> f32 {
+    if samples.is_null() || frames == 0 || channels == 0 || sample_rate == 0 {
+        return -120.0;
+    }
+    let Some(total_samples) = frames.checked_mul(channels) else {
+        return -120.0;
+    };
+    let buf = unsafe { slice::from_raw_parts(samples, total_samples) };
+    loudness::measure_loudness(buf, channels, sample_rate, target_lufs).lufs
+}
+
+/// Builds a `markers::MarkerList::from_beats` from `beats_100ns` and returns
+/// the UTF-8 byte length of its exported YouTube/TikTok chapter text.
+#[unsafe(no_mangle)]
+pub extern "C" fn fc_core_markers_chapters_len(beats_100ns: *const i64, count: usize) -> usize {
+    if beats_100ns.is_null() || count == 0 {
+        return 0;
+    }
+    let beats = unsafe { slice::from_raw_parts(beats_100ns, count) };
+    let list = markers::MarkerList::from_beats(beats, 1, markers::MARKER_COLORS[0]);
+    list.export_chapters().len()
 }
 
 // ---------------------------------------------------------------------------
@@ -463,5 +523,49 @@ mod tests {
             assert!(t >= prev_time, "time_at must be non-decreasing");
             prev_time = t;
         }
+    }
+
+    #[test]
+    fn silence_saved_pct_uses_real_app_silence_module() {
+        let sr = 1000u32;
+        let mut samples = vec![0.0_f32; 500];
+        samples.extend(std::iter::repeat_n(0.5_f32, 500));
+        samples.extend(std::iter::repeat_n(0.0_f32, 1000));
+        let pct = fc_core_silence_saved_pct(samples.as_ptr(), samples.len(), 1, sr);
+        assert!(pct > 40 && pct < 80, "expected ~67% saved with padding, got {pct}%");
+
+        assert_eq!(fc_core_silence_saved_pct(ptr::null(), 100, 1, sr), 0);
+        assert_eq!(fc_core_silence_saved_pct(samples.as_ptr(), 0, 1, sr), 0);
+        assert_eq!(fc_core_silence_saved_pct(samples.as_ptr(), samples.len(), 0, sr), 0);
+        assert_eq!(fc_core_silence_saved_pct(samples.as_ptr(), samples.len(), 1, 0), 0);
+    }
+
+    #[test]
+    fn measure_lufs_uses_real_app_loudness_module() {
+        let sr = 48_000u32;
+        let frames = sr as usize;
+        let mut tone = Vec::with_capacity(frames);
+        for i in 0..frames {
+            tone.push(0.25 * (2.0 * std::f32::consts::PI * 1_000.0 * i as f32 / sr as f32).sin());
+        }
+        let lufs = fc_core_measure_lufs(tone.as_ptr(), frames, 1, sr, loudness::TARGET_SOCIAL_LUFS);
+        assert!(lufs.is_finite() && lufs > -30.0 && lufs < 0.0, "unexpected LUFS: {lufs}");
+
+        assert_eq!(fc_core_measure_lufs(ptr::null(), frames, 1, sr, -14.0), -120.0);
+        assert_eq!(fc_core_measure_lufs(tone.as_ptr(), 0, 1, sr, -14.0), -120.0);
+        assert_eq!(fc_core_measure_lufs(tone.as_ptr(), frames, 0, sr, -14.0), -120.0);
+        assert_eq!(fc_core_measure_lufs(tone.as_ptr(), frames, 1, 0, -14.0), -120.0);
+    }
+
+    #[test]
+    fn markers_chapters_len_uses_real_app_markers_module() {
+        let sec = 10_000_000i64;
+        let beats = [15 * sec, 45 * sec, 90 * sec];
+        let expected = markers::MarkerList::from_beats(&beats, 1, markers::MARKER_COLORS[0]).export_chapters();
+        assert!(expected.starts_with("00:00 Intro\n00:15 Beat 1"));
+        assert_eq!(fc_core_markers_chapters_len(beats.as_ptr(), beats.len()), expected.len());
+
+        assert_eq!(fc_core_markers_chapters_len(ptr::null(), 3), 0);
+        assert_eq!(fc_core_markers_chapters_len(beats.as_ptr(), 0), 0);
     }
 }

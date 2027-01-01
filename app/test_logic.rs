@@ -5,7 +5,9 @@ mod beats;
 mod export;
 mod json;
 mod lang;
+mod loudness;
 mod lut;
+mod markers;
 mod mixer;
 mod motion;
 mod mp3;
@@ -16,6 +18,7 @@ mod project;
 mod ramp;
 mod recent;
 mod sequence;
+mod silence;
 mod source;
 mod srt;
 mod stretch;
@@ -1454,6 +1457,33 @@ fn project_v18_tests() {
     assert_eq!(std::mem::align_of::<platform::CompParams>(), 8);
 }
 
+fn smart_tools_tests() {
+    // Silence detection + saved ratio: 1 s silence, 1 s 100 Hz tone, 1 s silence.
+    let sr = 1000u32;
+    let mut pcm = vec![0.0f32; 3000];
+    for i in 1000..2000 {
+        pcm[i] = 0.25 * (2.0 * std::f32::consts::PI * 100.0 * i as f32 / sr as f32).sin();
+    }
+    let spans = silence::detect_keep_spans(&pcm, 1, sr, &silence::SilenceConfig::default());
+    assert_eq!(spans.len(), 1);
+    let saved = silence::saved_ratio(&spans, pcm.len());
+    assert!(saved > 0.5 && saved < 0.75, "unexpected saved_ratio: {saved}");
+
+    // Loudness measurement + duck envelope.
+    let rep = loudness::measure_loudness(&pcm, 1, sr, loudness::TARGET_SOCIAL_LUFS);
+    assert!(rep.lufs > -70.0 && rep.gain_lin.is_finite());
+    let env = loudness::duck_envelope(&pcm, 1, sr, 50, -30.0, -12.0, 20, 100);
+    assert_eq!(env.len(), 60);
+    assert!(env[0] > 0.99 && env[30] < 0.5);
+
+    // Beat markers + chapter export (markers use 100 ns units).
+    let beats = [to_100ns(2 * TICKS), to_100ns(4 * TICKS), to_100ns(6 * TICKS), to_100ns(8 * TICKS)];
+    let list = markers::MarkerList::from_beats(&beats, 2, markers::MARKER_COLORS[0]);
+    assert_eq!(list.items().len(), 2);
+    let chapters = list.export_chapters();
+    assert_eq!(chapters, "00:00 Intro\n00:02 Beat 1\n00:06 Beat 2");
+}
+
 fn main() {
     caption_lines();
     lanes();
@@ -1469,6 +1499,7 @@ fn main() {
     ramp_and_stretch_tests();
     motion_mask_tests();
     project_v18_tests();
+    smart_tools_tests();
     joins();
     paths();
     times();
