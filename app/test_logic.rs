@@ -17,6 +17,7 @@ mod player;
 mod project;
 mod ramp;
 mod recent;
+mod scopes;
 mod sequence;
 mod silence;
 mod source;
@@ -1484,6 +1485,21 @@ fn smart_tools_tests() {
     assert_eq!(chapters, "00:00 Intro\n00:02 Beat 1\n00:06 Beat 2");
 }
 
+fn scopes_tests() {
+    let mut img = vec![0u8; 8 * 4 * 4];
+    for i in 0..(8 * 4) {
+        let v = if i < 16 { 0 } else { 255 };
+        img[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+    }
+    let s = scopes::analyze_rgba(&img, 8, 4);
+    assert_eq!(s.samples, 32);
+    assert_eq!(s.hist_y[0], 16);
+    assert_eq!(s.hist_y[scopes::HIST_BINS - 1], 16);
+    assert!((s.clip_high_ratio() - 0.5).abs() < 1e-6);
+    assert!((s.clip_low_ratio() - 0.5).abs() < 1e-6);
+    assert!(s.wave_max() > 0 && s.vector_max() > 0);
+}
+
 fn main() {
     caption_lines();
     lanes();
@@ -1500,6 +1516,7 @@ fn main() {
     motion_mask_tests();
     project_v18_tests();
     smart_tools_tests();
+    scopes_tests();
     joins();
     paths();
     times();

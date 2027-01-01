@@ -2900,8 +2900,37 @@ impl Editor {
             }
         }
 
+        // 5b. Live mini SpeedRamp curve preview graph
+        if let Some(ramp) = &pro.speed_ramp {
+            let gr = Rect::new(r.x + 12.0 * k, r.y + 412.0 * k, r.w - 24.0 * k, 40.0 * k);
+            self.canvas.box_border(gr, SURFACE_LO, BORDER_HI, 5.0 * k);
+            let y_for = |sp: f64| -> f32 {
+                let norm = ((sp.clamp(25.0, 400.0) - 25.0) / 375.0) as f32;
+                gr.y + gr.h - 4.0 * k - norm * (gr.h - 8.0 * k)
+            };
+            // Subtle 1.0x (100%) baseline reference
+            let y1x = y_for(100.0);
+            self.canvas.rect(Rect::new(gr.x + 4.0 * k, y1x, gr.w - 8.0 * k, 1.0 * k), BORDER, 0.0);
+            let cols = 32usize;
+            for s in 0..cols {
+                let u = (s as f64 / (cols - 1) as f64) * 10_000.0;
+                let sp = ramp.speed_at(u);
+                let cx = gr.x + 6.0 * k + (s as f32 / (cols - 1) as f32) * (gr.w - 12.0 * k);
+                let cy = y_for(sp);
+                let bar_h = (gr.y + gr.h - 4.0 * k - cy).max(1.5 * k);
+                self.canvas.rect(Rect::new(cx - 1.2 * k, cy, 2.4 * k, bar_h), with_alpha(TRACK_VIDEO, 0.22), 0.0);
+                self.canvas.rect(Rect::new(cx - 1.5 * k, cy - 1.5 * k, 3.0 * k, 3.0 * k), ACCENT, 1.5 * k);
+            }
+            for pt in &ramp.points {
+                let px = gr.x + 6.0 * k + (pt.u as f32 / 10_000.0) * (gr.w - 12.0 * k);
+                let py = y_for(pt.speed as f64);
+                self.canvas.rect(Rect::new(px - 3.0 * k, py - 3.0 * k, 6.0 * k, 6.0 * k), TEXT, 3.0 * k);
+            }
+        }
+
         // 6. Reset Pro
-        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + 414.0 * k, r.w - 24.0 * k, 28.0 * k), tr("Đặt lại Pro", "Reset Pro"), tr("Đưa mọi thiết lập Pro về mặc định", "Clear all Pro settings to defaults"), !pro.is_default(), false) {
+        let reset_y = if pro.speed_ramp.is_some() { 458.0 } else { 414.0 };
+        if self.canvas.button(Rect::new(r.x + 12.0 * k, r.y + reset_y * k, r.w - 24.0 * k, 28.0 * k), tr("Đặt lại Pro", "Reset Pro"), tr("Đưa mọi thiết lập Pro về mặc định", "Clear all Pro settings to defaults"), !pro.is_default(), false) {
             pro = ClipPro::default();
             changed = true;
         }
@@ -2909,7 +2938,8 @@ impl Editor {
         if changed {
             self.project.set_clip_pro(c.id, pro);
         }
-        self.panel_tip(r, 476.0, tr("Mẹo: Nhấp đúp thanh trượt đặt lại · Ctrl+Z hoàn tác", "Tip: Double-click slider to reset · Ctrl+Z undo"));
+        let tip_y = if self.project.clip_pro(c.id).is_some_and(|p| p.speed_ramp.is_some()) { 504.0 } else { 476.0 };
+        self.panel_tip(r, tip_y, tr("Mẹo: Nhấp đúp thanh trượt đặt lại · Ctrl+Z hoàn tác", "Tip: Double-click slider to reset · Ctrl+Z undo"));
     }
     /// In place of the files: which part of the picture is left.
     fn crop_panel(&mut self, r: Rect, c: Clip) {

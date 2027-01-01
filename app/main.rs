@@ -26,6 +26,7 @@ mod project;
 mod ramp;
 mod recent;
 mod reverse;
+mod scopes;
 mod sequence;
 mod silence;
 mod source;

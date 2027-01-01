@@ -19,6 +19,7 @@ mod player;
 mod project;
 mod ramp;
 mod reverse;
+mod scopes;
 mod sequence;
 mod silence;
 mod source;

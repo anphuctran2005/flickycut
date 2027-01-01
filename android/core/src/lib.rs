@@ -46,6 +46,8 @@ pub mod project;
 pub mod ramp;
 #[path = "../../../app/recent.rs"]
 pub mod recent;
+#[path = "../../../app/scopes.rs"]
+pub mod scopes;
 #[path = "../../../app/silence.rs"]
 pub mod silence;
 #[path = "../../../app/srt.rs"]
@@ -567,5 +569,18 @@ mod tests {
 
         assert_eq!(fc_core_markers_chapters_len(ptr::null(), 3), 0);
         assert_eq!(fc_core_markers_chapters_len(beats.as_ptr(), 0), 0);
+    }
+
+    #[test]
+    fn scopes_analyze_uses_real_app_scopes_module() {
+        let mut rgba = vec![0u8; 8 * 4 * 4];
+        for i in 0..(8 * 4) {
+            let v = if i < 16 { 0 } else { 255 };
+            rgba[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+        let s = scopes::analyze_rgba(&rgba, 8, 4);
+        assert_eq!(s.samples, 32);
+        assert!((s.clip_high_ratio() - 0.5).abs() < 1e-6);
+        assert!((s.clip_low_ratio() - 0.5).abs() < 1e-6);
     }
 }
