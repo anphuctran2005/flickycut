@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -37,9 +38,36 @@ class EditorScreen(
     private val onExportClick: () -> Unit
 ) : LinearLayout(context) {
 
+    private data class TextPreset(
+        val id: String,
+        val vi: String,
+        val en: String,
+        val swatchColor: Int,
+        val textColor: Int,
+        val bgColor: Int? = null,
+        val bold: Boolean = true,
+        val italic: Boolean = false,
+        val serif: Boolean = false,
+        val glowColor: Int? = null
+    ) {
+        fun label(): String = Strings.tr(vi, en)
+    }
+
+    private val textPresets = listOf(
+        TextPreset("bold_reel", "Chữ đậm Reel", "Bold Reel", 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), bold = true),
+        TextPreset("neon_glow", "Phát sáng Neon", "Neon Glow", 0xFF3DF5FF.toInt(), 0xFFE8FDFF.toInt(), bold = true, glowColor = 0xFF00E5FF.toInt()),
+        TextPreset("clean_sub", "Phụ đề sạch", "Clean Sub", 0xFF9AA3AD.toInt(), 0xFFFFFFFF.toInt(), bgColor = 0xB8101214.toInt(), bold = false),
+        TextPreset("cinema_serif", "Điện ảnh", "Cinema Serif", 0xFFE8DEC4.toInt(), 0xFFF5EFE0.toInt(), bold = false, italic = true, serif = true),
+        TextPreset("karaoke_pop", "Karaoke nổi", "Karaoke Pop", 0xFFFFD60A.toInt(), 0xFFFFD60A.toInt(), bold = true),
+        TextPreset("breaking_news", "Tin nóng", "Breaking News", 0xFFD92626.toInt(), 0xFFFFFFFF.toInt(), bgColor = 0xF2D92626.toInt(), bold = true)
+    )
+
     private var playheadTicks: Long = 0L
     private var playing: Boolean = false
     private var activeTool: String? = null
+    private var selectedTextPreset: TextPreset? = null
+    private var sheetAnimSeq: Int = 0
+    private val sheetInterpolator = DecelerateInterpolator()
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastFrameNs: Long = 0L
@@ -94,6 +122,7 @@ class EditorScreen(
                 setPlaying(false)
                 onBackHome()
             }
+            FlickyTheme.attachPressScale(this, 0.92f)
         }
         val projTitle = TextView(context).apply {
             text = project.name
@@ -115,6 +144,7 @@ class EditorScreen(
                 marginEnd = dp(6)
             }
             setOnClickListener { onToggleLanguage() }
+            FlickyTheme.attachPressScale(this, 0.94f)
         }
         val exportTopBtn = TextView(context).apply {
             text = Strings.tr("Xuất", "Export")
@@ -124,6 +154,7 @@ class EditorScreen(
             background = FlickyTheme.ripple(context, FlickyTheme.ACCENT, FlickyTheme.RADIUS_SM)
             setPadding(dp(12), dp(7), dp(12), dp(7))
             setOnClickListener { onExportClick() }
+            FlickyTheme.attachPressScale(this, 0.94f)
         }
 
         topBar.addView(backBtn)
@@ -155,6 +186,7 @@ class EditorScreen(
             background = FlickyTheme.ripple(context, FlickyTheme.ACCENT, FlickyTheme.RADIUS_PILL)
             layoutParams = LayoutParams(dp(40), dp(34)).apply { marginEnd = dp(10) }
             setOnClickListener { setPlaying(!playing) }
+            FlickyTheme.attachPressScale(this, 0.92f)
         }
 
         timecodeLabel = TextView(context).apply {
@@ -198,6 +230,7 @@ class EditorScreen(
                 text = project.aspect.id
                 previewView.invalidate()
             }
+            FlickyTheme.attachPressScale(this, 0.94f)
         }
 
         transport.addView(playBtn)
@@ -249,7 +282,7 @@ class EditorScreen(
             "pro" to Pair("◆", Strings.tr("Pro+", "Pro+")),
             "fx" to Pair("✦", Strings.tr("FX", "FX")),
             "text" to Pair("T", Strings.tr("Chữ", "Text")),
-            "sticker" to Pair("◈", Strings.tr("Sticker", "Sticker")),
+            "sticker" to Pair("◈", Strings.tr("Nhãn dán", "Sticker")),
             "audio" to Pair("♪", Strings.tr("Âm thanh", "Audio")),
             "export" to Pair("⇧", Strings.tr("Xuất", "Export"))
         )
@@ -283,6 +316,7 @@ class EditorScreen(
                         toggleToolSheet(id, meta.second)
                     }
                 }
+                FlickyTheme.attachPressScale(this, 0.94f)
             }
             val icon = TextView(context).apply {
                 text = meta.first
@@ -309,15 +343,47 @@ class EditorScreen(
         project.clips.firstOrNull { playheadTicks in it.startTicks..it.endTicks }
             ?: project.clips.firstOrNull()
 
+    private fun closeToolSheet() {
+        activeTool = null
+        val seq = ++sheetAnimSeq
+        if (toolSheetContainer.visibility != VISIBLE) return
+        toolSheetContainer.animate().cancel()
+        toolSheetContainer.animate()
+            .alpha(0f)
+            .translationY(dpf(10f))
+            .setDuration(120L)
+            .setInterpolator(sheetInterpolator)
+            .withEndAction {
+                if (seq == sheetAnimSeq) {
+                    toolSheetContainer.visibility = GONE
+                    toolSheetContainer.alpha = 1f
+                    toolSheetContainer.translationY = 0f
+                }
+            }
+            .start()
+    }
+
+    private fun animateSheetIn() {
+        sheetAnimSeq++
+        toolSheetContainer.animate().cancel()
+        toolSheetContainer.alpha = 0f
+        toolSheetContainer.translationY = dpf(12f)
+        toolSheetContainer.visibility = VISIBLE
+        toolSheetContainer.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(150L)
+            .setInterpolator(sheetInterpolator)
+            .start()
+    }
+
     private fun toggleToolSheet(toolId: String, label: String) {
         if (activeTool == toolId) {
-            activeTool = null
-            toolSheetContainer.visibility = GONE
+            closeToolSheet()
             return
         }
         activeTool = toolId
         toolSheetContainer.removeAllViews()
-        toolSheetContainer.visibility = VISIBLE
         toolSheetContainer.setPadding(dp(14), dp(10), dp(14), dp(10))
 
         val header = LinearLayout(context).apply {
@@ -336,10 +402,7 @@ class EditorScreen(
             setTextColor(FlickyTheme.DIM)
             textSize = 15f
             setPadding(dp(8), dp(2), dp(2), dp(2))
-            setOnClickListener {
-                activeTool = null
-                toolSheetContainer.visibility = GONE
-            }
+            setOnClickListener { closeToolSheet() }
         }
         header.addView(title)
         header.addView(close)
@@ -399,11 +462,96 @@ class EditorScreen(
                         toast(action)
                     }
                 )
+                toolSheetContainer.addView(sectionLabel(Strings.tr("Mẫu chữ nhanh", "Quick Text Presets")))
+                val presetScroll = HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(4)
+                    }
+                }
+                val presetRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+                val chipViews = mutableListOf<Pair<TextPreset, LinearLayout>>()
+                fun refreshPresetHighlight() {
+                    val activeId = selectedTextPreset?.id
+                    chipViews.forEach { (preset, chip) ->
+                        val isSelected = preset.id == activeId
+                        chip.background = FlickyTheme.ripple(
+                            context,
+                            if (isSelected) FlickyTheme.ACCENT_SOFT else FlickyTheme.CARD,
+                            FlickyTheme.RADIUS_SM,
+                            if (isSelected) FlickyTheme.ACCENT_HI else FlickyTheme.BORDER,
+                            1f
+                        )
+                    }
+                }
+                textPresets.forEach { preset ->
+                    val chip = LinearLayout(context).apply {
+                        orientation = HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(10), dp(7), dp(11), dp(7))
+                        layoutParams = LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(8)
+                        }
+                        setOnClickListener {
+                            selectedTextPreset = preset
+                            refreshPresetHighlight()
+                            previewView.invalidate()
+                            toast("${Strings.tr("Mẫu chữ", "Text preset")}: ${preset.label()}")
+                        }
+                        FlickyTheme.attachPressScale(this, 0.94f)
+                    }
+                    val swatch = View(context).apply {
+                        background = FlickyTheme.rounded(
+                            context,
+                            preset.swatchColor,
+                            FlickyTheme.RADIUS_PILL,
+                            FlickyTheme.withAlpha(FlickyTheme.TEXT, 0.35f),
+                            0.8f
+                        )
+                        layoutParams = LayoutParams(dp(10), dp(10)).apply {
+                            marginEnd = dp(6)
+                        }
+                    }
+                    val lbl = TextView(context).apply {
+                        text = preset.label()
+                        setTextColor(FlickyTheme.TEXT)
+                        textSize = 11.5f
+                        typeface = Typeface.create(
+                            if (preset.serif) Typeface.SERIF else Typeface.DEFAULT,
+                            when {
+                                preset.bold && preset.italic -> Typeface.BOLD_ITALIC
+                                preset.bold -> Typeface.BOLD
+                                preset.italic -> Typeface.ITALIC
+                                else -> Typeface.NORMAL
+                            }
+                        )
+                    }
+                    chip.addView(swatch)
+                    chip.addView(lbl)
+                    chipViews.add(preset to chip)
+                    presetRow.addView(chip)
+                }
+                refreshPresetHighlight()
+                presetScroll.addView(presetRow)
+                toolSheetContainer.addView(presetScroll)
+
+                val tip = FlickyTheme.tipCard(
+                    context,
+                    Strings.tr(
+                        "Chọn mẫu để xem trước kiểu chữ trực tiếp trên khung hình.",
+                        "Tap a preset to preview its typography live on the stage."
+                    )
+                ).apply {
+                    layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(8)
+                    }
+                }
+                toolSheetContainer.addView(tip)
             }
             "sticker" -> {
                 toolSheetContainer.addView(
                     quickChips(listOf("★ Star", "🔥 Fire", "➜ Arrow", "✓ Check")) { s ->
-                        toast("${Strings.tr("Đã thêm sticker", "Sticker ready")}: $s")
+                        toast("${Strings.tr("Đã thêm nhãn dán", "Sticker ready")}: $s")
                     }
                 )
             }
@@ -430,6 +578,7 @@ class EditorScreen(
             }
         }
         addDividerInto(toolSheetContainer)
+        animateSheetIn()
     }
 
     private fun buildProPanel(parent: LinearLayout) {
@@ -479,10 +628,7 @@ class EditorScreen(
                 setTextColor(FlickyTheme.DIM)
                 textSize = 15f
                 setPadding(dp(8), dp(2), dp(2), dp(2))
-                setOnClickListener {
-                    activeTool = null
-                    toolSheetContainer.visibility = GONE
-                }
+                setOnClickListener { closeToolSheet() }
             })
             parent.addView(header)
             buildProPanel(parent)
@@ -750,6 +896,7 @@ class EditorScreen(
         background = FlickyTheme.ripple(context, FlickyTheme.CARD, FlickyTheme.RADIUS_SM, FlickyTheme.BORDER, 1f)
         layoutParams = LayoutParams(dp(34), dp(32)).apply { marginStart = dp(4) }
         setOnClickListener { onClick() }
+        FlickyTheme.attachPressScale(this, 0.92f)
     }
 
     private fun addDivider() {
@@ -823,6 +970,15 @@ class EditorScreen(
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
+        private val presetTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = FlickyTheme.TEXT
+            textSize = dpf(15f)
+            textAlign = Paint.Align.CENTER
+        }
+        private val presetBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val presetPillRect = RectF()
         private val frameRect = RectF()
         private val safeRect = RectF()
 
@@ -888,12 +1044,43 @@ class EditorScreen(
             }
 
             if (activeTitle != null) {
-                canvas.drawText(
-                    activeTitle.text,
-                    cx,
-                    frameRect.bottom - insetY - dpf(10f),
-                    titlePaint
-                )
+                val preset = selectedTextPreset
+                val ty = frameRect.bottom - insetY - dpf(12f)
+                if (preset == null) {
+                    canvas.drawText(activeTitle.text, cx, ty, titlePaint)
+                } else {
+                    presetTitlePaint.color = preset.textColor
+                    presetTitlePaint.typeface = Typeface.create(
+                        if (preset.serif) Typeface.SERIF else Typeface.DEFAULT,
+                        when {
+                            preset.bold && preset.italic -> Typeface.BOLD_ITALIC
+                            preset.bold -> Typeface.BOLD
+                            preset.italic -> Typeface.ITALIC
+                            else -> Typeface.NORMAL
+                        }
+                    )
+                    if (preset.glowColor != null) {
+                        presetTitlePaint.setShadowLayer(dpf(8f), 0f, 0f, preset.glowColor)
+                    } else {
+                        presetTitlePaint.setShadowLayer(dpf(2f), 0f, dpf(1.5f), 0xCC000000.toInt())
+                    }
+                    preset.bgColor?.let { bg ->
+                        val tw = presetTitlePaint.measureText(activeTitle.text)
+                        val fm = presetTitlePaint.fontMetrics
+                        val padX = dpf(10f)
+                        val padY = dpf(4f)
+                        presetPillRect.set(
+                            cx - tw * 0.5f - padX,
+                            ty + fm.ascent - padY,
+                            cx + tw * 0.5f + padX,
+                            ty + fm.descent + padY
+                        )
+                        presetBgPaint.color = bg
+                        canvas.drawRoundRect(presetPillRect, dpf(6f), dpf(6f), presetBgPaint)
+                    }
+                    canvas.drawText(activeTitle.text, cx, ty, presetTitlePaint)
+                    presetTitlePaint.clearShadowLayer()
+                }
             }
         }
     }

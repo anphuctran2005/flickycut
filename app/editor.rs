@@ -1543,14 +1543,17 @@ impl Editor {
         self.dragged();
         if self.dialog != Dialog::None { self.toast = None; self.dialogs(); }
         else if self.shortcuts { self.toast = None; self.shortcuts_overlay(); }
-        if let Some((s, _)) = &self.toast {
+        if let Some((s, started)) = &self.toast {
             let s = s.clone();
-            let a = self.canvas.anim_from(id_hash(&s, 0.0, 0.0) ^ 0x9911, 0.0, 1.0, 16.0);
-            let tw = self.canvas.width(&s, 14.0) + 32.0 * k;
-            let slide = (1.0 - a) * 10.0 * k;
+            let dur_ms = 2500.max(s.chars().count() as u128 * 70) as f32;
+            let age_ms = started.elapsed().as_secs_f32() * 1000.0;
+            let enter = self.canvas.anim_from(id_hash(&s, 0.0, 0.0) ^ 0x9911, 0.0, 1.0, 16.0);
+            let exit = if age_ms > dur_ms - 260.0 { ((dur_ms - age_ms) / 260.0).clamp(0.0, 1.0) } else { 1.0 };
+            let a = (enter * exit).clamp(0.0, 1.0);
+            let tw = (self.canvas.width(&s, 13.5) + 34.0 * k).min(w - 32.0 * k);
+            let slide = (1.0 - enter) * 10.0 * k + (1.0 - exit) * 6.0 * k;
             let r = Rect::new((w - tw) / 2.0, h - foot - 96.0 * k + slide, tw, 36.0 * k);
-            self.canvas.box_border(r, with_alpha(0xF20C_0A09, a), with_alpha(BORDER, a), 8.0 * k);
-            self.canvas.centered(&s, 14.0, r, with_alpha(TEXT, a));
+            self.canvas.toast_card(r, &s, 13.5, a, false);
         }
         // Subtle fade-in when entering the editor from Home.
         let fade = self.canvas.anim_from(0xED17_0001, 1.0, 0.0, 14.0);
@@ -1679,10 +1682,10 @@ impl Editor {
                 self.canvas.label(&rec.name.clone(), 14.0, ox + 66.0 * k, ry + 20.0 * k + lift, max_w - 220.0 * k, TEXT);
                 let meta = format!("{} clip · {} · {}", rec.clips, time(rec.duration), recent::ago(rec.opened, now));
                 self.canvas.label(&meta, 11.5, ox + 66.0 * k, ry + 39.0 * k + lift, max_w - 220.0 * k, DIM);
-                let del_clicked = self.canvas.button(Rect::new(del_r.x, del_r.y + lift, del_r.w, del_r.h), "×", tr("Gỡ khỏi danh sách gần đây", "Remove from recent"), true, false);
-                if del_clicked { remove_path = Some(self.recents[i].path.clone()); }
+                if self.canvas.button(Rect::new(del_r.x, del_r.y + lift, del_r.w, del_r.h), "×", tr("Gỡ khỏi danh sách gần đây", "Remove from recent"), true, false) { remove_path = Some(self.recents[i].path.clone()); }
                 else if clicked && !over_del { open_path = Some(self.recents[i].path.clone()); }
             }
+            self.canvas.scrollbar(Rect::new(ox + max_w + 4.0 * k, y, 6.0 * k, list_h), self.home_scroll, list_h, total, false);
             if let Some(p) = remove_path {
                 recent::remove(&mut self.recents, &p);
                 if let Some(d) = &self.folder { recent::save(d, &self.recents); }
@@ -1695,13 +1698,17 @@ impl Editor {
                 }
             }
         }
-        if let Some((s, _)) = &self.toast {
+        if let Some((s, started)) = &self.toast {
             let s = s.clone();
-            let a = self.canvas.anim_from(id_hash(&s, 1.0, 1.0) ^ 0x9922, 0.0, 1.0, 16.0);
-            let tw = self.canvas.width(&s, 14.0) + 32.0 * k;
-            let r = Rect::new((w - tw) / 2.0, h - 56.0 * k + (1.0 - a) * 10.0 * k, tw, 36.0 * k);
-            self.canvas.box_border(r, with_alpha(0xF20C_0A09, a), with_alpha(BORDER, a), 8.0 * k);
-            self.canvas.centered(&s, 14.0, r, with_alpha(TEXT, a));
+            let dur_ms = 2500.max(s.chars().count() as u128 * 70) as f32;
+            let age_ms = started.elapsed().as_secs_f32() * 1000.0;
+            let enter = self.canvas.anim_from(id_hash(&s, 1.0, 1.0) ^ 0x9922, 0.0, 1.0, 16.0);
+            let exit = if age_ms > dur_ms - 260.0 { ((dur_ms - age_ms) / 260.0).clamp(0.0, 1.0) } else { 1.0 };
+            let a = (enter * exit).clamp(0.0, 1.0);
+            let tw = (self.canvas.width(&s, 13.5) + 34.0 * k).min(w - 32.0 * k);
+            let slide = (1.0 - enter) * 10.0 * k + (1.0 - exit) * 6.0 * k;
+            let r = Rect::new((w - tw) / 2.0, h - 56.0 * k + slide, tw, 36.0 * k);
+            self.canvas.toast_card(r, &s, 13.5, a, false);
         }
     }
 
@@ -1726,7 +1733,7 @@ impl Editor {
         if self.canvas.button(b(46.0, 52.0), tr("Mở", "Open"), tr("Mở project (Ctrl+O)", "Open a project (Ctrl+O)"), true, false) { self.choose_project(); }
         if self.canvas.button(b(104.0, 52.0), tr("Lưu", "Save"), tr("Lưu project (Ctrl+S)", "Save the project (Ctrl+S)"), true, false) { self.save(false); }
         let name = format!("{}{}", self.name(), if self.unsaved() { " *" } else { "" });
-        let room = r.w - 586.0 * k;
+        let room = r.w - 620.0 * k;
         self.canvas.label(&name, 13.0, 168.0 * k, r.h / 2.0, room, DIM);
         if let Some(p) = self.percent {
             let used = self.canvas.width(&name, 13.0) + 24.0 * k;
@@ -1734,12 +1741,17 @@ impl Editor {
         }
         let right = r.w / k;
         let some = !self.project.track.clips.is_empty();
-        if self.canvas.button(b(right - 404.0, 80.0), tr("Phụ đề", "Captions"), tr("Tự động làm phụ đề từ lời nói tiếng Việt", "Make captions from Vietnamese speech"), some, false) { self.caption(); }
+        let mut row = Row::new((right - 438.0) * k, 8.0 * k, 28.0 * k, 6.0 * k);
+        if self.canvas.button(row.take(80.0 * k), tr("Phụ đề", "Captions"), tr("Tự động làm phụ đề từ lời nói tiếng Việt", "Make captions from Vietnamese speech"), some, false) { self.caption(); }
         // Named in the other language, for who doesn't read this one.
-        if self.canvas.button(b(right - 316.0, 36.0), tr("EN", "VI"), tr("Switch to English", "Chuyển sang tiếng Việt"), true, false) {
+        if self.canvas.button(row.take(36.0 * k), tr("EN", "VI"), tr("Switch to English", "Chuyển sang tiếng Việt"), true, false) {
             lang::choose(!lang::is_english());
             if let Some(p) = &self.language { let _ = write_whole(p, tr("vi", "en")); }
         }
+        if self.canvas.button(row.take(28.0 * k), "?", tr("Phím tắt (F1 / ?)", "Keyboard shortcuts (F1 / ?)"), true, self.shortcuts) {
+            self.shortcuts = !self.shortcuts;
+        }
+        row.skip(2.0 * k);
         let (undo, redo) = (self.project.history.can_undo(), self.project.history.can_redo());
         let undo_tip = match self.project.history.next(true) {
             Some(e) => format!("{}: {} (Ctrl+Z)", tr("Hoàn tác", "Undo"), edit_name(e, true)),
@@ -1749,9 +1761,10 @@ impl Editor {
             Some(e) => format!("{}: {} (Ctrl+Y)", tr("Làm lại", "Redo"), edit_name(e, false)),
             None => String::from(tr("Làm lại (Ctrl+Y)", "Redo (Ctrl+Y)")),
         };
-        if self.canvas.button(b(right - 272.0, 80.0), tr("Hoàn tác", "Undo"), &undo_tip, undo, false) { self.history(true); }
-        if self.canvas.button(b(right - 186.0, 74.0), tr("Làm lại", "Redo"), &redo_tip, redo, false) { self.history(false); }
-        if self.canvas.button(b(right - 96.0, 84.0), tr("Xuất", "Export"), tr("Xuất video MP4 (Ctrl+E)", "Export to MP4 (Ctrl+E)"), some, true) { self.options(); }
+        if self.canvas.button(row.take(80.0 * k), tr("Hoàn tác", "Undo"), &undo_tip, undo, false) { self.history(true); }
+        if self.canvas.button(row.take(74.0 * k), tr("Làm lại", "Redo"), &redo_tip, redo, false) { self.history(false); }
+        row.skip(10.0 * k);
+        if self.canvas.button(row.take(84.0 * k), tr("Xuất", "Export"), tr("Xuất video MP4 (Ctrl+E)", "Export to MP4 (Ctrl+E)"), some, true) { self.options(); }
     }
 
     fn preview(&mut self, r: Rect) {
@@ -2065,32 +2078,30 @@ impl Editor {
                     }
                 }
 
-                let y = r.y + 194.0 * k;
+                let y = r.y + 190.0 * k;
                 for (i, c) in COLORS.iter().enumerate() {
-                    let sw = Rect::new(r.x + (12.0 + i as f32 * 34.0) * k, y, 26.0 * k, 26.0 * k);
+                    let sw = Rect::new(r.x + (12.0 + i as f32 * 34.0) * k, y, 26.0 * k, 24.0 * k);
                     if t.color == *c { self.canvas.rect(sw.inset(-3.0 * k), ACCENT, 9.0 * k); self.canvas.rect(sw.inset(-1.0 * k), PANEL, 7.0 * k); }
                     self.canvas.rect(sw, 0xFF00_0000 | (*c & 255) << 16 | (*c & 0xFF00) | *c >> 16, 6.0 * k);
                     if self.canvas.over(sw) { self.canvas.cursor = 2; }
                     if self.canvas.click(sw) { let color = *c; self.project.run(Edit::SetTitle { title: Title { color, ..t.clone() } }); }
                 }
 
-                // 4 quick style presets.
-                let presets: [(&str, &str, u32, u32, u8, u8, u32, u8); 4] = [
-                    ("Cơ bản", "Classic", 0xFF_FFFF, STROKE_AUTO, DEFAULT_STROKE, 0, 0x00_0000, 0),
-                    ("Phụ đề", "Caption", 0xFF_FFFF, STROKE_AUTO, 0, 0, 0x00_0000, 75),
-                    ("Vàng nổi", "Pop", 0xFF_D60A, 0x00_0000, 55, 50, 0x00_0000, 0),
-                    ("Hộp sáng", "Box", 0x10_1010, STROKE_AUTO, 0, 25, 0xFF_FFFF, 92),
-                ];
-                for (i, &(vn, en, color, stroke_color, stroke_width, shadow, bg_color, bg_alpha)) in presets.iter().enumerate() {
-                    let on = t.color == color && t.stroke_color == stroke_color && t.stroke_width == stroke_width && t.shadow == shadow && t.bg_color == bg_color && t.bg_alpha == bg_alpha;
-                    if self.canvas.button(b(i, 4, 228.0, 28.0), tr(vn, en), tr("Áp dụng mẫu chữ nhanh", "Apply quick text style"), true, on) {
-                        self.project.run(Edit::SetTitle { title: Title { color, stroke_color, stroke_width, shadow, bg_color, bg_alpha, ..t.clone() } });
+                // 6 CapCut-style title presets (2x3 grid) from `crate::title::PRESETS`.
+                for (i, preset) in crate::title::PRESETS.iter().enumerate() {
+                    let on = preset.matches(&t);
+                    let cell = b(i % 3, 3, 220.0 + (i / 3) as f32 * 28.0, 24.0);
+                    if self.canvas.button(cell, tr(preset.vi, preset.en), tr("Áp dụng mẫu chữ nhanh", "Apply quick text preset"), true, on) {
+                        let mut next = t.clone();
+                        crate::title::apply_preset(&mut next, preset);
+                        self.project.run(Edit::SetTitle { title: next });
+                        self.say(&format!("{}: {}", tr("Đã áp dụng mẫu", "Applied preset"), tr(preset.vi, preset.en)));
                     }
                 }
-                if self.canvas.button(b(0, 2, 262.0, 26.0), tr("Nhập SRT…", "Import SRT…"), tr("Nhập phụ đề từ file .srt (hoặc kéo thả .srt vào cửa sổ)", "Import subtitles from a .srt file (or drag & drop .srt)"), !self.project.track.clips.is_empty(), false) {
+                if self.canvas.button(b(0, 2, 278.0, 24.0), tr("Nhập SRT…", "Import SRT…"), tr("Nhập phụ đề từ file .srt (hoặc kéo thả .srt vào cửa sổ)", "Import subtitles from a .srt file (or drag & drop .srt)"), !self.project.track.clips.is_empty(), false) {
                     if let Some(p) = platform::open_srt() { self.import_srt(&p); }
                 }
-                if self.canvas.button(b(1, 2, 262.0, 26.0), tr("Xuất SRT…", "Export SRT…"), tr("Xuất toàn bộ chữ và phụ đề ra file .srt", "Export all titles and captions to a .srt file"), !self.project.track.titles.is_empty(), false) {
+                if self.canvas.button(b(1, 2, 278.0, 24.0), tr("Xuất SRT…", "Export SRT…"), tr("Xuất toàn bộ chữ và phụ đề ra file .srt", "Export all titles and captions to a .srt file"), !self.project.track.titles.is_empty(), false) {
                     self.export_srt();
                 }
             }
@@ -2283,6 +2294,16 @@ impl Editor {
                 }
             }
         }
+        self.panel_tip(r, 326.0, tr("Mẹo: Nhấp đúp thanh trượt đặt lại · F1 phím tắt", "Tip: Double-click slider to reset · F1 shortcuts"));
+    }
+
+    /// Subtle contextual shortcut hint pinned at the bottom of a side panel when vertical space allows.
+    fn panel_tip(&mut self, r: Rect, min_h: f32, text: &str) {
+        let k = self.canvas.k;
+        if r.h < min_h * k { return; }
+        let y = r.y + r.h - 24.0 * k;
+        self.canvas.rect(Rect::new(r.x + 12.0 * k, y, r.w - 24.0 * k, 1.0), BORDER, 0.0);
+        self.canvas.label(text, 10.5, r.x + 12.0 * k, y + 12.0 * k, r.w - 24.0 * k, DIM);
     }
 
     /// In place of the files while a transition is selected.
@@ -2829,6 +2850,7 @@ impl Editor {
         if changed {
             self.project.set_clip_pro(c.id, pro);
         }
+        self.panel_tip(r, 476.0, tr("Mẹo: Nhấp đúp thanh trượt đặt lại · Ctrl+Z hoàn tác", "Tip: Double-click slider to reset · Ctrl+Z undo"));
     }
     /// In place of the files: which part of the picture is left.
     fn crop_panel(&mut self, r: Rect, c: Clip) {
@@ -2930,7 +2952,7 @@ impl Editor {
     fn sticker_panel(&mut self, r: Rect) {
         let k = self.canvas.k;
         self.canvas.rect(r, PANEL, 0.0);
-        self.canvas.label("Sticker", 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 120.0 * k, TEXT);
+        self.canvas.label(tr("Nhãn dán", "Sticker"), 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 120.0 * k, TEXT);
         if self.canvas.button(Rect::new(r.x + r.w - 80.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), tr("Xong", "Done"), tr("Trở lại các file", "Back to the files"), true, true) { self.side = Side::Files; return; }
         let b = |i: usize, of: usize, y: f32, h: f32| {
             let w = (r.w - 24.0 * k - 4.0 * k * (of - 1) as f32) / of as f32;
@@ -2960,6 +2982,7 @@ impl Editor {
                 let row_h = 28.0 * k;
                 let total = stickers::EXTRAS.len() as f32 * row_h;
                 let max_s = (total - list_area.h).max(0.0);
+                let item_w = if max_s > 0.0 { list_area.w - 10.0 * k } else { list_area.w };
                 if self.canvas.over(list_area) && self.canvas.wheel != 0.0 { self.sticker_scroll = limit(self.sticker_scroll - self.canvas.wheel * 48.0 * k, 0.0, max_s); }
                 let first = (self.sticker_scroll / row_h).floor() as usize;
                 let count = (list_area.h / row_h).ceil() as usize + 1;
@@ -2971,7 +2994,7 @@ impl Editor {
                     let busy = self.sticker_fetch.as_ref().is_some_and(|f| f.file == extra.file);
                     let name = tr(extra.vn, extra.en);
                     let label = if busy { format!("…  {}", name) } else if have { format!("✓  {}", name) } else { format!("↓  {}", name) };
-                    let cell = Rect::new(list_area.x, y, list_area.w, row_h - 3.0 * k);
+                    let cell = Rect::new(list_area.x, y, item_w, row_h - 3.0 * k);
                     let tip = if have { tr("Đã tải sẵn (Fluent UI Emoji, MIT)", "Downloaded (Fluent UI Emoji, MIT)") } else { tr("Bấm để tải theo nhu cầu (Fluent UI Emoji, MIT)", "Click to download on demand (Fluent UI Emoji, MIT)") };
                     if self.canvas.button(cell, &label, tip, self.sticker_fetch.is_none() || have, false) {
                         if have {
@@ -2981,6 +3004,7 @@ impl Editor {
                         }
                     }
                 }
+                self.canvas.scrollbar(Rect::new(list_area.x + list_area.w - 6.0 * k, list_area.y, 6.0 * k, list_area.h), self.sticker_scroll, list_area.h, total, false);
             }
         }
     }
@@ -2991,7 +3015,9 @@ impl Editor {
         let count = self.project.media.len();
         let top = r.y + 48.0 * k;
         let rows = (count + 1) / 2;
-        let extra = rows as f32 * step + 8.0 * k - (r.h - 48.0 * k);
+        let total = rows as f32 * step + 8.0 * k;
+        let view = (r.h - 48.0 * k).max(0.0);
+        let extra = total - view;
         if self.canvas.over(r) && self.canvas.wheel != 0.0 { self.media_scroll -= self.canvas.wheel * 60.0 * k; }
         self.media_scroll = limit(self.media_scroll, 0.0, if extra > 0.0 { extra } else { 0.0 });
         self.canvas.rect(r, PANEL, 0.0);
@@ -3032,17 +3058,35 @@ impl Editor {
                 self.drag = Drag::Media { id, x: self.canvas.mx, y: self.canvas.my, moved: false };
             }
         }
+        self.canvas.scrollbar(Rect::new(r.x + r.w - 8.0 * k, top + 4.0 * k, 6.0 * k, (view - 28.0 * k).max(0.0)), self.media_scroll, view, total, false);
         // Over what scrolled under it.
         self.canvas.rect(Rect::new(r.x, r.y, r.w, 48.0 * k), PANEL, 0.0);
-        self.canvas.label(if self.waiting.is_empty() { "Media" } else { tr("Đang đọc…", "Reading…") }, 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 54.0 * k, TEXT);
+        self.canvas.label(if self.waiting.is_empty() { tr("Tư liệu", "Media") } else { tr("Đang đọc…", "Reading…") }, 14.0, r.x + 12.0 * k, r.y + 24.0 * k, 56.0 * k, TEXT);
         let has_clips = !self.project.track.clips.is_empty();
-        if self.canvas.button(Rect::new(r.x + 68.0 * k, r.y + 10.0 * k, 64.0 * k, 28.0 * k), tr("+ Chữ", "+ Title"), tr("Thêm chữ tại đầu phát", "Add a title at the playhead"), has_clips, false) { self.add_title(); }
-        if self.canvas.button(Rect::new(r.x + 136.0 * k, r.y + 10.0 * k, 68.0 * k, 28.0 * k), "Sticker", tr("Thêm nhãn dán tại đầu phát", "Add a sticker at the playhead"), has_clips, false) { self.side = Side::Stickers; }
-        if self.canvas.button(Rect::new(r.x + 208.0 * k, r.y + 10.0 * k, 72.0 * k, 28.0 * k), tr("+ Thêm", "+ Add"), tr("Thêm video, ảnh, nhạc (Ctrl+I)", "Add videos, pictures or music (Ctrl+I)"), true, false) {
+        let mut hrow = Row::new(r.x + 70.0 * k, r.y + 10.0 * k, 28.0 * k, 4.0 * k);
+        if self.canvas.button(hrow.take(58.0 * k), tr("+ Chữ", "+ Title"), tr("Thêm chữ tại đầu phát", "Add a title at the playhead"), has_clips, false) { self.add_title(); }
+        if self.canvas.button(hrow.take(76.0 * k), tr("Nhãn dán", "Sticker"), tr("Thêm nhãn dán tại đầu phát", "Add a sticker at the playhead"), has_clips, false) { self.side = Side::Stickers; }
+        if self.canvas.button(hrow.take(68.0 * k), tr("+ Thêm", "+ Add"), tr("Thêm video, ảnh, nhạc (Ctrl+I)", "Add videos, pictures or music (Ctrl+I)"), true, false) {
             let all = platform::open_videos();
             self.add_files(all, None, 0);
         }
-        if count == 0 && self.waiting.is_empty() { self.canvas.label(tr("Chưa có video hay ảnh nào", "No videos or pictures yet"), 13.0, r.x + 12.0 * k, top + 16.0 * k, r.w, DIM); }
+        if count == 0 && self.waiting.is_empty() {
+            let card_h = (164.0 * k).min((r.h - 48.0 * k - 40.0 * k).max(122.0 * k));
+            let card = Rect::new(r.x + 12.0 * k, top + 12.0 * k, r.w - 24.0 * k, card_h);
+            self.canvas.shadow_soft(card, 10.0 * k, 8.0 * k, 0.35);
+            self.canvas.box_border(card, SURFACE_LO, BORDER_HI, 10.0 * k);
+            let badge = Rect::new(card.x + (card.w - 34.0 * k) / 2.0, card.y + 14.0 * k, 34.0 * k, 34.0 * k);
+            self.canvas.box_border(badge, ACCENT_SOFT, BORDER_HI, 9.0 * k);
+            self.canvas.centered("↓", 18.0, badge, ACCENT);
+            self.canvas.centered(tr("Chưa có tư liệu", "No media yet"), 13.0, Rect::new(card.x + 8.0 * k, card.y + 54.0 * k, card.w - 16.0 * k, 20.0 * k), TEXT);
+            self.canvas.centered(tr("Kéo thả video, ảnh, nhạc hoặc .srt vào đây", "Drop video, image, audio, or .srt here"), 11.0, Rect::new(card.x + 8.0 * k, card.y + 74.0 * k, card.w - 16.0 * k, 24.0 * k), TEXT_SUB);
+            let btn = Rect::new(card.x + 24.0 * k, card.y + card.h - 44.0 * k, card.w - 48.0 * k, 30.0 * k);
+            if self.canvas.button(btn, tr("+ Nhập tư liệu", "+ Import media"), tr("Chọn video, ảnh, nhạc hoặc .srt (Ctrl+I)", "Choose videos, images, audio, or .srt (Ctrl+I)"), true, true) {
+                let all = platform::open_videos();
+                self.add_files(all, None, 0);
+            }
+        }
+        self.panel_tip(r, 260.0, tr("Mẹo: Giữ Alt khi kéo tắt hít cạnh · F1 phím tắt", "Tip: Hold Alt to bypass snap · F1 shortcuts"));
     }
     /// The picture nearest to `time` of `duration`, or 0.
     fn picture(&self, media: u32, time: i64, duration: i64) -> u64 {
@@ -3230,14 +3274,26 @@ impl Editor {
         let steps = [1i64, 2, 5, 10, 30, 60, 300, 600, 1800, 3600];
         let mut step = 7200;
         for s in steps.iter().rev() { if *s as f32 * self.zoom >= 70.0 { step = *s; } }
+        let sub: i64 = if step == 1 && self.zoom >= 300.0 { 10 } else if step == 1 && self.zoom >= 180.0 { 5 } else if step == 1 && self.zoom >= 100.0 { 2 } else { 0 };
         let first = self.time_at(0.0) / TICKS / step * step;
         let mut t = if first < 0 { 0 } else { first };
         loop {
             let x = self.x_of(t * TICKS);
             if x > r.w { break; }
-            self.canvas.rect(Rect::new(x.floor(), r.y + 18.0 * k, 1.0, 8.0 * k), 0xFF5A_5450, 0.0);
+            self.canvas.rect(Rect::new(x.floor(), r.y + 16.0 * k, 1.0, 10.0 * k), 0xFF5A_5450, 0.0);
             let s = if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{:02}:{:02}", t / 60, t % 60) };
-            self.canvas.label(&s, 11.0, x + 4.0 * k, r.y + 13.0 * k, 60.0 * k, DIM);
+            self.canvas.label(&s, 11.0, x + 4.0 * k, r.y + 12.0 * k, 60.0 * k, DIM);
+            if sub > 0 {
+                for m in 1..sub {
+                    let mx = self.x_of(t * TICKS + m * TICKS / sub);
+                    if mx > r.w { break; }
+                    if mx < 0.0 { continue; }
+                    let mid = sub == 10 && m == 5;
+                    let th = if mid { 7.0 * k } else { 4.5 * k };
+                    let col = if mid { 0xFF4E_4844 } else { 0xFF3E_3936 };
+                    self.canvas.rect(Rect::new(mx.floor(), r.y + 26.0 * k - th, 1.0, th), col, 0.0);
+                }
+            }
             t += step;
         }
     }

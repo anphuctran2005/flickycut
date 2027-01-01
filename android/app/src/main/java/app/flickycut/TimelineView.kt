@@ -36,7 +36,7 @@ class TimelineView(context: Context) : View(context) {
 
     private var pxPerSec: Float = dpf(58f)
     private val minPxPerSec: Float = dpf(24f)
-    private val maxPxPerSec: Float = dpf(220f)
+    private val maxPxPerSec: Float = dpf(260f)
     private var scrollPx: Float = 0f
 
     private val headerWidth: Float = dpf(38f)
@@ -67,8 +67,12 @@ class TimelineView(context: Context) : View(context) {
         strokeWidth = dpf(1f)
     }
     private val minorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = FlickyTheme.withAlpha(FlickyTheme.DIM, 0.45f)
+        color = FlickyTheme.withAlpha(FlickyTheme.DIM, 0.55f)
         strokeWidth = dpf(1f)
+    }
+    private val subTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = FlickyTheme.withAlpha(FlickyTheme.DIM, 0.30f)
+        strokeWidth = dpf(0.85f)
     }
     private val rulerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = FlickyTheme.DIM
@@ -410,22 +414,50 @@ class TimelineView(context: Context) : View(context) {
 
     private fun drawRulerTicks(canvas: Canvas, viewW: Float) {
         val majorStepSec = when {
-            pxPerSec >= dpf(120f) -> 1
+            pxPerSec >= dpf(110f) -> 1
             pxPerSec >= dpf(55f) -> 2
             else -> 5
         }
+        val subStepsPerSec = when {
+            pxPerSec >= dpf(200f) -> 10 // 0.1s ticks
+            pxPerSec >= dpf(145f) -> 5  // 0.2s ticks
+            pxPerSec >= dpf(95f) -> 2   // 0.5s ticks
+            else -> 1                   // whole seconds only
+        }
         val startSec = floor((scrollPx / pxPerSec).toDouble()).toInt().coerceAtLeast(0)
         val endSec = ceil(((scrollPx + viewW - headerWidth) / pxPerSec).toDouble()).toInt() + 2
-        for (sec in startSec..endSec) {
-            val x = headerWidth + sec * pxPerSec - scrollPx
+        val startStep = startSec * subStepsPerSec
+        val endStep = endSec * subStepsPerSec
+        val showHalfLabels = pxPerSec >= dpf(210f) && subStepsPerSec == 10
+
+        for (step in startStep..endStep) {
+            val sec = step / subStepsPerSec
+            val sub = step % subStepsPerSec
+            val timeSec = step.toFloat() / subStepsPerSec
+            val x = headerWidth + timeSec * pxPerSec - scrollPx
             if (x < headerWidth - dpf(24f) || x > viewW + dpf(24f)) continue
-            if (sec % majorStepSec == 0) {
-                canvas.drawLine(x, rulerHeight - dpf(10f), x, rulerHeight, tickPaint)
-                val mm = sec / 60
-                val ss = sec % 60
-                canvas.drawText(String.format("%02d:%02d", mm, ss), x + dpf(3f), dpf(12f), rulerTextPaint)
-            } else {
-                canvas.drawLine(x, rulerHeight - dpf(5f), x, rulerHeight, minorTickPaint)
+
+            when {
+                sub == 0 && sec % majorStepSec == 0 -> {
+                    canvas.drawLine(x, rulerHeight - dpf(11f), x, rulerHeight, tickPaint)
+                    val mm = sec / 60
+                    val ss = sec % 60
+                    canvas.drawText(String.format("%02d:%02d", mm, ss), x + dpf(3f), dpf(12f), rulerTextPaint)
+                }
+                sub == 0 -> {
+                    canvas.drawLine(x, rulerHeight - dpf(6f), x, rulerHeight, minorTickPaint)
+                }
+                subStepsPerSec == 10 && sub == 5 -> {
+                    canvas.drawLine(x, rulerHeight - dpf(6f), x, rulerHeight, minorTickPaint)
+                    if (showHalfLabels) {
+                        val mm = sec / 60
+                        val ss = sec % 60
+                        canvas.drawText(String.format("%02d:%02d.5", mm, ss), x + dpf(2.5f), dpf(12f), rulerTextPaint)
+                    }
+                }
+                else -> {
+                    canvas.drawLine(x, rulerHeight - dpf(3.5f), x, rulerHeight, subTickPaint)
+                }
             }
         }
     }

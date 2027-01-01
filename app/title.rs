@@ -142,3 +142,234 @@ fn nth_token_range(text: &str, target: usize) -> Option<(usize, usize)> {
     if let Some(s) = start { if count == target { return Some((s, text.len())); } }
     None
 }
+
+/// CapCut-inspired title style preset mapping directly onto existing `Title` fields.
+/// Applying a preset never changes `.flicky v18` serialization or default render output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TitlePreset {
+    pub id: &'static str,
+    pub vi: &'static str,
+    pub en: &'static str,
+    pub font: &'static str,
+    pub bold: bool,
+    pub italic: bool,
+    pub size: u32,
+    /// `0xRRGGBB` text fill color.
+    pub color: u32,
+    /// `0xRRGGBB` outline color, or `STROKE_AUTO` for automatic dark/light contrast.
+    pub stroke_color: u32,
+    /// Outline thickness in `0..=100`.
+    pub stroke_width: u8,
+    /// Drop shadow strength in `0..=100` (`0` = off).
+    pub shadow: u8,
+    /// `0xRRGGBB` background pill color.
+    pub bg_color: u32,
+    /// Background pill opacity in `0..=100` (`0` = off).
+    pub bg_alpha: u8,
+    /// Optional karaoke word-highlight color (`0xRRGGBB`).
+    pub highlight: Option<u32>,
+}
+
+impl TitlePreset {
+    /// Returns `true` when `t`'s style fields match this preset.
+    pub fn matches(&self, t: &Title) -> bool {
+        t.font == self.font
+            && t.bold == self.bold
+            && t.italic == self.italic
+            && t.size == self.size
+            && t.color == self.color
+            && t.stroke_color == self.stroke_color
+            && t.stroke_width == self.stroke_width
+            && t.shadow == self.shadow
+            && t.bg_color == self.bg_color
+            && t.bg_alpha == self.bg_alpha
+            && t.highlight == self.highlight
+    }
+}
+
+/// 6 built-in Vietnamese-diacritic-friendly presets using Windows 11 `QUICK` fonts.
+pub const PRESETS: [TitlePreset; 6] = [
+    TitlePreset {
+        id: "bold_reel",
+        vi: "Chữ đậm Reel",
+        en: "Bold Reel",
+        font: "Segoe UI",
+        bold: true,
+        italic: false,
+        size: 78,
+        color: 0xFF_FFFF,
+        stroke_color: 0x00_0000,
+        stroke_width: 65,
+        shadow: 45,
+        bg_color: 0x00_0000,
+        bg_alpha: 0,
+        highlight: None,
+    },
+    TitlePreset {
+        id: "neon_glow",
+        vi: "Phát sáng Neon",
+        en: "Neon Glow",
+        font: "Bahnschrift",
+        bold: true,
+        italic: false,
+        size: 72,
+        color: 0x00_F5FF,
+        stroke_color: 0x7A_00FF,
+        stroke_width: 50,
+        shadow: 85,
+        bg_color: 0x00_0000,
+        bg_alpha: 0,
+        highlight: None,
+    },
+    TitlePreset {
+        id: "clean_sub",
+        vi: "Phụ đề sạch",
+        en: "Clean Sub",
+        font: "Segoe UI",
+        bold: false,
+        italic: false,
+        size: 46,
+        color: 0xFF_FFFF,
+        stroke_color: STROKE_AUTO,
+        stroke_width: 0,
+        shadow: 0,
+        bg_color: 0x0D_0F12,
+        bg_alpha: 72,
+        highlight: None,
+    },
+    TitlePreset {
+        id: "cinema_serif",
+        vi: "Điện ảnh",
+        en: "Cinema Serif",
+        font: "Georgia",
+        bold: false,
+        italic: true,
+        size: 58,
+        color: 0xF7_EFE2,
+        stroke_color: STROKE_AUTO,
+        stroke_width: 0,
+        shadow: 55,
+        bg_color: 0x00_0000,
+        bg_alpha: 0,
+        highlight: None,
+    },
+    TitlePreset {
+        id: "karaoke_pop",
+        vi: "Karaoke nổi",
+        en: "Karaoke Pop",
+        font: "Bahnschrift",
+        bold: true,
+        italic: false,
+        size: 64,
+        color: 0xFF_FFFF,
+        stroke_color: 0x00_0000,
+        stroke_width: 55,
+        shadow: 40,
+        bg_color: 0x00_0000,
+        bg_alpha: 0,
+        highlight: Some(0xFF_D60A),
+    },
+    TitlePreset {
+        id: "breaking_news",
+        vi: "Tin nóng",
+        en: "Breaking News",
+        font: "Arial",
+        bold: true,
+        italic: false,
+        size: 52,
+        color: 0xFF_FFFF,
+        stroke_color: STROKE_AUTO,
+        stroke_width: 0,
+        shadow: 30,
+        bg_color: 0xD9_2626,
+        bg_alpha: 95,
+        highlight: None,
+    },
+];
+
+/// Applies `preset`'s style fields to `t`, preserving text, timing, position, lane, id, and animations.
+pub fn apply_preset(t: &mut Title, preset: &TitlePreset) {
+    t.font = String::from(preset.font);
+    t.bold = preset.bold;
+    t.italic = preset.italic;
+    t.size = preset.size;
+    t.color = preset.color;
+    t.stroke_color = preset.stroke_color;
+    t.stroke_width = preset.stroke_width;
+    t.shadow = preset.shadow;
+    t.bg_color = preset.bg_color;
+    t.bg_alpha = preset.bg_alpha;
+    t.highlight = preset.highlight;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_metadata_and_ranges_are_valid() {
+        assert_eq!(PRESETS.len(), 6);
+        let mut ids = Vec::with_capacity(PRESETS.len());
+        for p in &PRESETS {
+            assert!(!p.id.is_empty(), "preset id must not be empty");
+            assert!(!ids.contains(&p.id), "duplicate preset id: {}", p.id);
+            ids.push(p.id);
+            assert!(!p.vi.trim().is_empty(), "missing vi name for {}", p.id);
+            assert!(!p.en.trim().is_empty(), "missing en name for {}", p.id);
+            assert!(!p.font.trim().is_empty(), "missing font for {}", p.id);
+            assert!((24..=120).contains(&p.size), "size out of range for {}", p.id);
+            assert!(p.color <= 0xFF_FFFF, "invalid rgb color for {}", p.id);
+            assert!(
+                p.stroke_color == STROKE_AUTO || p.stroke_color <= 0xFF_FFFF,
+                "invalid stroke_color for {}",
+                p.id
+            );
+            assert!(p.stroke_width <= 100, "stroke_width > 100 for {}", p.id);
+            assert!(p.shadow <= 100, "shadow > 100 for {}", p.id);
+            assert!(p.bg_color <= 0xFF_FFFF, "invalid bg_color for {}", p.id);
+            assert!(p.bg_alpha <= 100, "bg_alpha > 100 for {}", p.id);
+            if let Some(h) = p.highlight {
+                assert!(h <= 0xFF_FFFF, "invalid highlight color for {}", p.id);
+            }
+        }
+        assert!(PRESETS.iter().any(|p| p.id == "karaoke_pop" && p.highlight.is_some()));
+        assert!(PRESETS.iter().any(|p| p.id == "breaking_news" && p.bg_alpha > 0));
+        assert!(PRESETS.iter().any(|p| p.id == "clean_sub" && p.bg_alpha > 0));
+    }
+
+    #[test]
+    fn apply_preset_updates_style_and_preserves_identity_and_timing() {
+        let orig = Title::plain(
+            42,
+            1_200,
+            3_400,
+            String::from("Xin chào Việt Nam"),
+            40,
+            0x11_2233,
+            500,
+            820,
+            2,
+            true,
+        );
+        for p in &PRESETS {
+            let mut t = orig.clone();
+            apply_preset(&mut t, p);
+            assert_eq!(t.id, orig.id);
+            assert_eq!(t.start, orig.start);
+            assert_eq!(t.len, orig.len);
+            assert_eq!(t.text, orig.text);
+            assert_eq!(t.x, orig.x);
+            assert_eq!(t.y, orig.y);
+            assert_eq!(t.lane, orig.lane);
+            assert_eq!(t.caption, orig.caption);
+            assert_eq!(t.align, orig.align);
+            assert!(p.matches(&t), "preset {} should match after apply_preset", p.id);
+            for other in &PRESETS {
+                if other.id != p.id {
+                    assert!(!other.matches(&t), "preset {} must not match {}", other.id, p.id);
+                }
+            }
+        }
+    }
+}
+

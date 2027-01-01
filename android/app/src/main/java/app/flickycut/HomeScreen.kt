@@ -95,6 +95,7 @@ class HomeScreen(
             )
             setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { onToggleLanguage() }
+            FlickyTheme.attachPressScale(this, 0.94f)
         }
 
         header.addView(logo)
@@ -149,6 +150,22 @@ class HomeScreen(
         )
         root.addView(row3)
 
+        // Contextual tip card beneath the 6-card grid
+        val tip = FlickyTheme.tipCard(
+            context,
+            Strings.tr(
+                "Tương thích tệp .flicky với FlickyCut Windows. Chạm một tỷ lệ khung hình bên trên để tạo nhanh.",
+                "Seamless .flicky project compatibility with FlickyCut Windows. Tap an aspect ratio above to start fast."
+            ),
+            accent = true
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        root.addView(tip)
+
         // Recent Projects
         val sectionRecent = TextView(context).apply {
             text = Strings.tr("Dự án gần đây", "Recent Projects")
@@ -194,6 +211,7 @@ class HomeScreen(
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { bottomMargin = dp(8) }
                     setOnClickListener { onOpenRecent(entry) }
+                    FlickyTheme.attachPressScale(this)
                 }
 
                 val pill = TextView(context).apply {
@@ -267,6 +285,7 @@ class HomeScreen(
             )
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { onNewProject(aspect) }
+            FlickyTheme.attachPressScale(this)
         }
 
         val top = LinearLayout(context).apply {
@@ -320,6 +339,7 @@ class HomeScreen(
             background = FlickyTheme.ripple(context, bg, FlickyTheme.RADIUS_MD, stroke, 1f)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { onClick() }
+            FlickyTheme.attachPressScale(this)
         }
 
         val badgeTv = TextView(context).apply {

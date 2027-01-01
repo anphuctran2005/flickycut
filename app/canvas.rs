@@ -16,6 +16,11 @@ pub const ACCENT_HI: u32 = 0xFFED_C65A;
 pub const TEXT: u32 = 0xFFF4_F2F0;
 pub const DIM: u32 = 0xFFA4_9C96;
 pub const WARN: u32 = 0xFF5A_6BF0;
+pub const SURFACE_LO: u32 = 0xFF19_1715;
+pub const SURFACE_HI: u32 = 0xFF3B_3632;
+pub const BORDER_HI: u32 = 0xFF5C_544E;
+pub const TEXT_SUB: u32 = 0xFFC8_C0BA;
+pub const ACCENT_SOFT: u32 = 0x33E0_B43A;
 /// Texts kept as textures; the one used longest ago goes first.
 const TEXTS: usize = 160;
 
@@ -25,6 +30,18 @@ impl Rect {
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
     pub fn has(&self, x: f32, y: f32) -> bool { x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h }
     pub fn inset(&self, d: f32) -> Rect { Rect { x: self.x + d, y: self.y + d, w: self.w - 2.0 * d, h: self.h - 2.0 * d } }
+}
+/// Horizontal flow layout cursor for placing toolbar controls without overlapping offsets.
+#[derive(Clone, Copy)]
+pub struct Row { pub x: f32, pub y: f32, pub h: f32, pub gap: f32 }
+impl Row {
+    pub fn new(x: f32, y: f32, h: f32, gap: f32) -> Row { Row { x, y, h, gap } }
+    pub fn take(&mut self, w: f32) -> Rect {
+        let r = Rect::new(self.x, self.y, w, self.h);
+        self.x += w + self.gap;
+        r
+    }
+    pub fn skip(&mut self, w: f32) { self.x += w; }
 }
 struct Text { s: String, px: f32, tex: u64, w: f32, h: f32, used: u64 }
 struct AnimVal { id: u64, val: f32, seen: u64 }
@@ -76,13 +93,15 @@ pub struct Canvas {
     pub quiet: bool,
     pub cursor: u32,
     tip: Option<(String, Rect)>,
+    tip_id: u64,
+    tip_since: Option<Instant>,
 }
 
 impl Canvas {
     pub fn new() -> Canvas {
         Canvas { quads: Vec::new(), texts: Vec::new(), anims: Vec::new(), frame_id: 0, last_frame: Instant::now(), dt: 1.0 / 60.0, moving: false,
             tick: 0, w: 0.0, h: 0.0, k: 1.0, mx: -1.0, my: -1.0,
-            pressed: false, released: false, held: false, wheel: 0.0, ctrl: false, alt: false, double_click: false, live: true, quiet: false, cursor: 0, tip: None }
+            pressed: false, released: false, held: false, wheel: 0.0, ctrl: false, alt: false, double_click: false, live: true, quiet: false, cursor: 0, tip: None, tip_id: 0, tip_since: None }
     }
     /// Lets go of every texture. They are made again when they are needed.
     pub fn forget(&mut self) {
@@ -140,6 +159,45 @@ impl Canvas {
         let b = if self.k > 1.5 { 1.5 } else { 1.0 };
         self.rect(r, border, radius);
         self.rect(r.inset(b), fill, (radius - b).max(0.0));
+    }
+    /// Layered subtle rounded dark drop shadow for floating dialogs, tooltips, toasts, and popup cards.
+    pub fn shadow_soft(&mut self, r: Rect, rad: f32, spread: f32, alpha: f32) {
+        if alpha <= 0.004 || spread <= 0.0 || r.w <= 0.0 || r.h <= 0.0 { return; }
+        let a = alpha.clamp(0.0, 1.0);
+        for (mul, dy_mul, layer_a) in [(1.0, 0.36, 0.16), (0.62, 0.24, 0.24), (0.30, 0.12, 0.32)] {
+            let s = spread * mul;
+            let sr = Rect::new(r.x - s, r.y - s * 0.65 + s * dy_mul, r.w + 2.0 * s, r.h + 1.65 * s + s * dy_mul);
+            self.rect(sr, with_alpha(0xFF00_0000, a * layer_a), rad + s * 0.6);
+        }
+    }
+    /// Draws a crisp outer keyboard-focus ring without painting over the control interior.
+    pub fn focus_ring(&mut self, r: Rect, rad: f32) {
+        if r.w <= 0.0 || r.h <= 0.0 { return; }
+        let k = self.k;
+        let t = (1.5 * k).max(1.0);
+        let pad = 2.0 * k;
+        let c = with_alpha(ACCENT, 0.88);
+        let rr = rad.clamp(0.0, 4.0 * k);
+        let outer = Rect::new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad);
+        self.rect(Rect::new(outer.x, outer.y, outer.w, t), c, rr.min(t));
+        self.rect(Rect::new(outer.x, outer.y + outer.h - t, outer.w, t), c, rr.min(t));
+        self.rect(Rect::new(outer.x, outer.y, t, outer.h), c, rr.min(t));
+        self.rect(Rect::new(outer.x + outer.w - t, outer.y, t, outer.h), c, rr.min(t));
+    }
+    /// Draws a sleek thin pill scrollbar thumb only when `total > view`, auto-brightening on hover or when `active`.
+    pub fn scrollbar(&mut self, track: Rect, offset: f32, view: f32, total: f32, active: bool) {
+        if total <= view || view <= 0.0 || track.w <= 0.0 || track.h <= 0.0 { return; }
+        let k = self.k;
+        let hot = active || self.over(track);
+        let t = self.anim(id_hash("sb", track.x, track.y), if hot { 1.0 } else { 0.0 }, 18.0);
+        let thumb_w = (4.0 * k + 2.0 * k * t).min(track.w);
+        let thumb_h = (track.h * (view / total)).clamp((18.0 * k).min(track.h), track.h);
+        let max_off = (total - view).max(1e-3);
+        let frac = (offset / max_off).clamp(0.0, 1.0);
+        let ty = track.y + frac * (track.h - thumb_h);
+        let tx = track.x + (track.w - thumb_w) / 2.0;
+        let col = lerp_color(with_alpha(BORDER_HI, 0.55), with_alpha(TEXT_SUB, 0.88), t);
+        self.rect(Rect::new(tx, ty, thumb_w, thumb_h), col, thumb_w / 2.0);
     }
     /// Draws a premultiplied RGBA texture (`kind = 5`, e.g., vector logo) with smooth alpha.
     pub fn sprite(&mut self, tex: u64, r: Rect, alpha: f32) {
@@ -233,11 +291,11 @@ impl Canvas {
         let pr = self.anim(id ^ 0x33CC, if over && on && self.held { 1.0 } else { 0.0 }, 26.0);
         let draw_r = if pr > 0.01 { r.inset(pr * 0.8 * self.k) } else { r };
         let back = if !on { 0xFF28_2523 }
-            else if strong { lerp_color(ACCENT, ACCENT_HI, hv) }
-            else { lerp_color(RAISED, HOVER, hv) };
+            else if strong { lerp_color(lerp_color(ACCENT, ACCENT_HI, hv), 0xFF9E_7A20, pr * 0.25) }
+            else { lerp_color(lerp_color(RAISED, HOVER, hv), SURFACE_LO, pr * 0.35) };
         let border = if !on { 0xFF30_2C29 }
-            else if strong { lerp_color(ACCENT, ACCENT_HI, hv) }
-            else { lerp_color(BORDER, 0xFF60_5852, hv) };
+            else if strong { lerp_color(lerp_color(ACCENT, ACCENT_HI, hv), ACCENT_HI, pr * 0.5) }
+            else { lerp_color(lerp_color(BORDER, BORDER_HI, hv), with_alpha(ACCENT, 0.85), pr * 0.55) };
         self.box_border(draw_r, back, border, 6.0 * self.k);
         let color = if !on { 0xFF70_6A66 } else if strong { 0xFF14_1210 } else { TEXT };
         self.centered(name, 13.0, draw_r, color);
@@ -245,21 +303,49 @@ impl Canvas {
         if over && on { self.cursor = 2; }
         on && self.click(r)
     }
-    /// Tooltips go over everything, so they are drawn last, with smooth fade-in.
+    /// Clean floating toast card with soft drop shadow, crisp border, and left accent bar.
+    pub fn toast_card(&mut self, r: Rect, text: &str, size: f32, alpha: f32, warn: bool) {
+        if alpha <= 0.004 || r.w <= 0.0 || r.h <= 0.0 { return; }
+        let k = self.k;
+        let accent = if warn { WARN } else { ACCENT };
+        self.shadow_soft(r, 8.0 * k, 12.0 * k, alpha * 0.72);
+        self.box_border(r, with_alpha(SURFACE_LO, 0.96 * alpha), with_alpha(if warn { WARN } else { BORDER_HI }, alpha), 8.0 * k);
+        let bar_w = (3.0 * k).max(2.0);
+        let bar_pad_y = (6.0 * k).min(r.h * 0.25);
+        self.rect(Rect::new(r.x + 1.0, r.y + bar_pad_y, bar_w, (r.h - 2.0 * bar_pad_y).max(0.0)), with_alpha(accent, alpha), bar_w / 2.0);
+        let pad_l = 12.0 * k;
+        let pad_r = 10.0 * k;
+        self.label(text, size, r.x + pad_l, r.y + r.h / 2.0, (r.w - pad_l - pad_r).max(0.0), with_alpha(TEXT, alpha));
+    }
+    /// Tooltips go over everything, so they are drawn last, after a ~300 ms delay with smooth fade-in.
     pub fn end(&mut self) {
         if let Some((s, r)) = self.tip.take() {
-            let k = self.k;
-            let a = self.anim_from(id_hash(&s, r.x, r.y) ^ 0x7777, 0.0, 1.0, 18.0);
-            let w = self.width(&s, 12.0) + 16.0 * k;
-            let x = r.x + r.w / 2.0 - w / 2.0;
-            let x = if x + w > self.w - 4.0 { self.w - 4.0 - w } else { x };
-            let x = if x < 4.0 { 4.0 } else { x };
-            let below = r.y + r.h + 34.0 * k < self.h;
-            let slide = (1.0 - a) * 4.0 * k;
-            let y = if below { r.y + r.h + 6.0 * k - slide } else { r.y - 32.0 * k + slide };
-            let b = Rect::new(x, y, w, 26.0 * k);
-            self.box_border(b, with_alpha(0xFF0C_0A09, a), with_alpha(BORDER, a), 5.0 * k);
-            self.centered(&s, 12.0, b, with_alpha(TEXT, a));
+            let id = id_hash(&s, r.x, r.y);
+            if self.tip_id != id {
+                self.tip_id = id;
+                self.tip_since = Some(self.last_frame);
+            }
+            let elapsed = self.tip_since.map_or(0.0, |t| self.last_frame.saturating_duration_since(t).as_secs_f32());
+            if elapsed < 0.30 {
+                self.moving = true;
+            } else {
+                let k = self.k;
+                let a = self.anim_from(id ^ 0x7777, 0.0, 1.0, 18.0);
+                let w = self.width(&s, 12.0) + 16.0 * k;
+                let x = r.x + r.w / 2.0 - w / 2.0;
+                let x = if x + w > self.w - 4.0 { self.w - 4.0 - w } else { x };
+                let x = if x < 4.0 { 4.0 } else { x };
+                let below = r.y + r.h + 34.0 * k < self.h;
+                let slide = (1.0 - a) * 4.0 * k;
+                let y = if below { r.y + r.h + 6.0 * k - slide } else { r.y - 32.0 * k + slide };
+                let b = Rect::new(x, y, w, 26.0 * k);
+                self.shadow_soft(b, 5.0 * k, 8.0 * k, a * 0.65);
+                self.box_border(b, with_alpha(0xFF0C_0A09, a), with_alpha(BORDER_HI, a), 5.0 * k);
+                self.centered(&s, 12.0, b, with_alpha(TEXT, a));
+            }
+        } else {
+            self.tip_id = 0;
+            self.tip_since = None;
         }
         platform::set_cursor(self.cursor);
     }
