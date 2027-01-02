@@ -52,10 +52,14 @@ pub mod scopes;
 pub mod silence;
 #[path = "../../../app/srt.rs"]
 pub mod srt;
+#[path = "../../../app/stabilize.rs"]
+pub mod stabilize;
 #[path = "../../../app/stretch.rs"]
 pub mod stretch;
 #[path = "../../../app/timeline.rs"]
 pub mod timeline;
+#[path = "../../../app/track.rs"]
+pub mod track;
 #[path = "../../../app/words.rs"]
 pub mod words;
 

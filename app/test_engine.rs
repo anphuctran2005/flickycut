@@ -23,9 +23,11 @@ mod scopes;
 mod sequence;
 mod silence;
 mod source;
+mod stabilize;
 mod stretch;
 mod timeline;
 mod title;
+mod track;
 mod words;
 
 use export::{Export, Outcome, Size};

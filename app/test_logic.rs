@@ -22,9 +22,11 @@ mod sequence;
 mod silence;
 mod source;
 mod srt;
+mod stabilize;
 mod stretch;
 mod timeline;
 mod title;
+mod track;
 mod words;
 
 use export::{wav_header, AudioFormat, ExportMode, ExportOpts, Size, VideoCodec};

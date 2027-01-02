@@ -31,10 +31,12 @@ mod sequence;
 mod silence;
 mod source;
 mod srt;
+mod stabilize;
 mod stickers;
 mod stretch;
 mod timeline;
 mod title;
+mod track;
 mod words;
 
 use editor::Editor;
