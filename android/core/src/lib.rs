@@ -24,6 +24,8 @@ mod platform {
 // Re-export FlickyCut's pure-Rust, Windows-independent modules directly from `app/`.
 #[path = "../../../app/beats.rs"]
 pub mod beats;
+#[path = "../../../app/compound.rs"]
+pub mod compound;
 #[path = "../../../app/json.rs"]
 pub mod json;
 #[path = "../../../app/lang.rs"]
@@ -42,6 +44,8 @@ pub mod mp3;
 pub mod mp4;
 #[path = "../../../app/project.rs"]
 pub mod project;
+#[path = "../../../app/queue.rs"]
+pub mod queue;
 #[path = "../../../app/ramp.rs"]
 pub mod ramp;
 #[path = "../../../app/recent.rs"]

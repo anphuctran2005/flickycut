@@ -3,6 +3,7 @@
 
 mod beats;
 mod cache;
+mod compound;
 mod export;
 mod json;
 mod lang;
@@ -17,6 +18,7 @@ mod mp4;
 mod platform;
 mod player;
 mod project;
+mod queue;
 mod ramp;
 mod reverse;
 mod scopes;

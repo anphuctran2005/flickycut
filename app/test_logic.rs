@@ -2,6 +2,7 @@
 //! Tests of the parts that need no window: the track, its history, times and project files.
 
 mod beats;
+mod compound;
 mod export;
 mod json;
 mod lang;
@@ -15,6 +16,7 @@ mod mp4;
 mod platform;
 mod player;
 mod project;
+mod queue;
 mod ramp;
 mod recent;
 mod scopes;
